@@ -51,33 +51,46 @@ if (Test-Path $PluginDest) {
     Remove-Item -LiteralPath $PluginDest -Recurse -Force
 }
 New-Item -ItemType Directory -Path $PluginDest -Force | Out-Null
+New-Item -ItemType Directory -Path $DistDir -Force | Out-Null
+if (Test-Path $ZipPath) {
+    Remove-Item -LiteralPath $ZipPath -Force
+}
 
-$ZipScript = @"
-import zipfile
-from pathlib import Path
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 
-src = Path(r'$RepoDir')
-dest = Path(r'$PluginDest')
-out_zip = Path(r'$ZipPath')
-out_zip.parent.mkdir(parents=True, exist_ok=True)
-plugin_name = '$PluginName'
+$ExcludeDirs = @('.git', '__pycache__', '.pytest_cache', 'tests', 'dist')
+$ExcludeFiles = @('.gitignore', 'reinstall.ps1', 'reinstall.bat', 'REVIEW_BUNDLE.md', 'TODO.md')
+$ExcludeExts = @('.pyc', '.pyo')
 
-with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
-    for p in sorted(src.rglob('*')):
-        if not p.is_file():
-            continue
-        rel = p.relative_to(src)
-        if any(part in ('.git', '__pycache__', '.pytest_cache', 'tests', 'dist') for part in rel.parts) or rel.name in ('.gitignore', 'reinstall.ps1', 'reinstall.bat', 'REVIEW_BUNDLE.md', 'TODO.md') or p.suffix in ('.pyc', '.pyo'):
-            continue
-        target = dest / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(p.read_bytes())
-        zf.write(p, Path(plugin_name) / rel)
+$zip = [System.IO.Compression.ZipFile]::Open($ZipPath, [System.IO.Compression.ZipArchiveMode]::Create)
+try {
+    $files = Get-ChildItem -LiteralPath $RepoDir -Recurse -File | Sort-Object FullName
+    foreach ($f in $files) {
+        $rel = $f.FullName.Substring($RepoDir.Length).TrimStart('\', '/')
+        $parts = $rel -split '[\\/]'
+        $skipDir = $false
+        foreach ($part in $parts) {
+            if ($ExcludeDirs -contains $part) { $skipDir = $true; break }
+        }
+        if ($skipDir) { continue }
+        if ($ExcludeFiles -contains $f.Name) { continue }
+        if ($ExcludeExts -contains $f.Extension.ToLower()) { continue }
 
-print('Deployed and packaged:', out_zip)
-"@
-& $PythonExe -c $ZipScript
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $destFile = Join-Path $PluginDest $rel
+        $destParent = Split-Path -Parent $destFile
+        if (-not (Test-Path $destParent)) {
+            New-Item -ItemType Directory -Path $destParent -Force | Out-Null
+        }
+        [System.IO.File]::Copy($f.FullName, $destFile, $true)
+
+        $entryName = "$PluginName/" + ($rel -replace '\\', '/')
+        [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $f.FullName, $entryName) | Out-Null
+    }
+} finally {
+    $zip.Dispose()
+}
+Write-Host "Deployed and packaged: $ZipPath"
 
 if ($Push) {
     if (Test-Path (Join-Path $RepoDir ".git")) {
