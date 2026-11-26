@@ -9,7 +9,8 @@ $ErrorActionPreference = "Stop"
 $RepoDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $PluginName = "geol_route_mapper"
 $PluginDest = Join-Path $env:APPDATA "QGIS\QGIS3\profiles\$Profile\python\plugins\$PluginName"
-$ZipPath = Join-Path (Split-Path -Parent $RepoDir) "$PluginName.zip"
+$DistDir = Join-Path $RepoDir "dist"
+$ZipPath = Join-Path $DistDir "$PluginName.zip"
 
 function Resolve-QgisPython {
     param([string]$ExplicitPath)
@@ -58,6 +59,7 @@ from pathlib import Path
 src = Path(r'$RepoDir')
 dest = Path(r'$PluginDest')
 out_zip = Path(r'$ZipPath')
+out_zip.parent.mkdir(parents=True, exist_ok=True)
 plugin_name = '$PluginName'
 
 with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
@@ -65,7 +67,7 @@ with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
         if not p.is_file():
             continue
         rel = p.relative_to(src)
-        if any(part in ('.git', '__pycache__', '.pytest_cache', 'tests') for part in rel.parts) or rel.name in ('.gitignore', 'reinstall.ps1', 'reinstall.bat', 'REVIEW_BUNDLE.md') or p.suffix in ('.pyc', '.pyo'):
+        if any(part in ('.git', '__pycache__', '.pytest_cache', 'tests', 'dist') for part in rel.parts) or rel.name in ('.gitignore', 'reinstall.ps1', 'reinstall.bat', 'REVIEW_BUNDLE.md', 'TODO.md') or p.suffix in ('.pyc', '.pyo'):
             continue
         target = dest / rel
         target.parent.mkdir(parents=True, exist_ok=True)

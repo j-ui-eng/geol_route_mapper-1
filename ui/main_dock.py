@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
-"""DockWidget UI for GeolRouteMapper with 3 tabs and exclusive hypothesis toggle."""
+"""DockWidget UI for GeolRouteMapper with 3 tabs, trial JSON persistence, and exclusive toggle."""
 
 import os
+import tempfile
 
 from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtWidgets import (
+    QApplication,
     QButtonGroup,
     QCheckBox,
     QComboBox,
@@ -42,13 +44,18 @@ from ..core.basemap_generator import (
     extract_streams,
     fetch_osm_roads,
     generate_contours,
+    generate_hillshade,
 )
-from ..core.exporter import export_layers_to_geojson, export_to_mbtiles
+from ..core.exporter import export_layers_to_vector, export_to_mbtiles
 from ..core.structure_modeler import (
     create_curved_stratum_raster,
+    create_dip_constrained_stratum_raster,
     create_planar_stratum_raster,
+    default_trials_dir,
     extract_stratum_contours_and_boundary,
+    load_trial_json,
     register_hypothesis_group,
+    save_trial_json,
 )
 from ..core.utils import ensure_projected_dem, log_error, notify_user
 
@@ -56,14 +63,25 @@ from ..core.utils import ensure_projected_dem, log_error, notify_user
 class GeolRouteMapperDockWidget(QDockWidget):
     """Main DockWidget providing Basemap, Structure Modeling, and Export tabs."""
 
+    TRIAL_GROUP_PREFIX = "試行_"
+
     def __init__(self, iface, parent=None):
         super().__init__("GeolRouteMapper", parent)
         self.iface = iface
         self.setObjectName("GeolRouteMapperDockWidget")
         self._hypothesis_counter = 0
-        self._hypothesis_groups = []  # list of group names
 
         self._build_ui()
+        self._connect_layer_tree_sync()
+        self.sync_hypothesis_groups()
+
+    def _connect_layer_tree_sync(self):
+        root = QgsProject.instance().layerTreeRoot()
+        root.removedChildren.connect(self._on_layer_tree_changed)
+        root.addedChildren.connect(self._on_layer_tree_changed)
+
+    def _on_layer_tree_changed(self, *args):
+        self.sync_hypothesis_groups()
 
     def _build_ui(self):
         container = QWidget(self)
@@ -106,6 +124,12 @@ class GeolRouteMapperDockWidget(QDockWidget):
         self.bm_stream_threshold.setSuffix(" cells")
         form.addRow("集水域閾値 (沢):", self.bm_stream_threshold)
 
+        self.bm_add_hillshade = QCheckBox(
+            "陰影起伏ラスタを追加（不透明度40%）", tab
+        )
+        self.bm_add_hillshade.setChecked(True)
+        form.addRow(self.bm_add_hillshade)
+
         self.bm_fetch_roads = QCheckBox("Overpass API (OSM) から道路を取得する", tab)
         self.bm_fetch_roads.setChecked(True)
         form.addRow(self.bm_fetch_roads)
@@ -130,15 +154,23 @@ class GeolRouteMapperDockWidget(QDockWidget):
         if dem is None:
             notify_user(self.iface, "GeolRouteMapper", "DEMレイヤを選択してください。")
             return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             proj_dem = ensure_projected_dem(dem, iface=self.iface)
+            c_interval = self.bm_contour_interval.value()
+            i_interval = self.bm_index_interval.value()
             contours = generate_contours(
                 proj_dem,
-                interval=self.bm_contour_interval.value(),
-                index_interval=self.bm_index_interval.value(),
+                interval=c_interval,
+                index_interval=i_interval,
             )
             streams = extract_streams(
                 proj_dem, threshold=self.bm_stream_threshold.value()
+            )
+            hillshade = (
+                generate_hillshade(proj_dem, opacity=0.40)
+                if self.bm_add_hillshade.isChecked()
+                else None
             )
             roads = None
             if self.bm_fetch_roads.isChecked():
@@ -148,7 +180,13 @@ class GeolRouteMapperDockWidget(QDockWidget):
                     iface=self.iface,
                     fallback_file_picker=self._pick_local_road_file,
                 )
-            create_basemap_groups(contours, stream_layer=streams, road_layer=roads)
+            create_basemap_groups(
+                contours,
+                stream_layer=streams,
+                road_layer=roads,
+                hillshade_layer=hillshade,
+                index_interval=i_interval,
+            )
             notify_user(
                 self.iface,
                 "GeolRouteMapper",
@@ -164,6 +202,8 @@ class GeolRouteMapperDockWidget(QDockWidget):
                 f"ベースマップ生成エラー: {exc}",
                 level=Qgis.Critical,
             )
+        finally:
+            QApplication.restoreOverrideCursor()
 
     # ------------------------------------------------------------------
     # Tab 2: Structure Modeling & Exclusive Hypothesis Comparison
@@ -204,9 +244,14 @@ class GeolRouteMapperDockWidget(QDockWidget):
         )
         vbox.addWidget(self.st_stack)
 
+        action_row = QHBoxLayout()
         self.st_run_btn = QPushButton("地層等高線・境界線 (ΔZ=0) を作図", tab)
         self.st_run_btn.clicked.connect(self._on_run_structure_model)
-        vbox.addWidget(self.st_run_btn)
+        self.st_load_json_btn = QPushButton("試行JSONから再読込・再描画", tab)
+        self.st_load_json_btn.clicked.connect(self._on_load_trial_json)
+        action_row.addWidget(self.st_run_btn)
+        action_row.addWidget(self.st_load_json_btn)
+        vbox.addLayout(action_row)
 
         # Hypothesis exclusive visibility list
         hyp_box = QGroupBox("仮説グループ排他的表示切替", tab)
@@ -261,15 +306,25 @@ class GeolRouteMapperDockWidget(QDockWidget):
         page = QWidget()
         vbox = QVBoxLayout(page)
 
-        rbf_row = QHBoxLayout()
-        rbf_row.addWidget(QLabel("RBF補間関数:", page))
-        self.cv_rbf_combo = QComboBox(page)
-        self.cv_rbf_combo.addItems(["thin_plate", "multiquadric", "cubic", "linear"])
-        rbf_row.addWidget(self.cv_rbf_combo)
-        vbox.addLayout(rbf_row)
+        method_row = QHBoxLayout()
+        method_row.addWidget(QLabel("補間手法:", page))
+        self.cv_method_combo = QComboBox(page)
+        self.cv_method_combo.addItems(
+            [
+                "dip_constrained (走向・傾斜制約付き加重最小二乗)",
+                "thin_plate (RBF)",
+                "multiquadric (RBF)",
+                "cubic (RBF)",
+                "linear (RBF)",
+            ]
+        )
+        method_row.addWidget(self.cv_method_combo)
+        vbox.addLayout(method_row)
 
-        self.cv_table = QTableWidget(3, 3, page)
-        self.cv_table.setHorizontalHeaderLabels(["X", "Y", "Z (m)"])
+        self.cv_table = QTableWidget(3, 5, page)
+        self.cv_table.setHorizontalHeaderLabels(
+            ["X", "Y", "Z (m)", "走向 (RHR°)", "傾斜 (°)"]
+        )
         self.cv_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         vbox.addWidget(self.cv_table)
 
@@ -289,72 +344,162 @@ class GeolRouteMapperDockWidget(QDockWidget):
         if row >= 0 and self.cv_table.rowCount() > 3:
             self.cv_table.removeRow(row)
 
-    def _read_control_points(self):
+    def _read_curved_rows(self, require_attitudes=False):
+        """Read outcrop rows from cv_table, skipping completely blank rows.
+
+        Raises ValueError with the 1-based row number on partial/invalid rows.
+        """
         pts = []
+        attitudes = []
         for r in range(self.cv_table.rowCount()):
-            x_item = self.cv_table.item(r, 0)
-            y_item = self.cv_table.item(r, 1)
-            z_item = self.cv_table.item(r, 2)
-            if x_item and y_item and z_item:
-                pts.append(
-                    (float(x_item.text()), float(y_item.text()), float(z_item.text()))
+            texts = []
+            for c in range(5):
+                item = self.cv_table.item(r, c)
+                texts.append(item.text().strip() if item is not None else "")
+
+            if all(t == "" for t in texts):
+                continue
+
+            if any(t == "" for t in texts[:3]):
+                raise ValueError(
+                    f"露頭テーブル {r + 1} 行目に未入力の座標 (X, Y, Z) があります。"
                 )
-        return pts
+            try:
+                x, y, z = float(texts[0]), float(texts[1]), float(texts[2])
+            except ValueError as exc:
+                raise ValueError(
+                    f"露頭テーブル {r + 1} 行目の座標が数値ではありません: {exc}"
+                ) from exc
+            pts.append((x, y, z))
+
+            has_strike = texts[3] != ""
+            has_dip = texts[4] != ""
+            if require_attitudes or has_strike or has_dip:
+                if not (has_strike and has_dip):
+                    raise ValueError(
+                        f"露頭テーブル {r + 1} 行目の走向または傾斜が片方のみ未入力です。"
+                    )
+                try:
+                    strike = float(texts[3])
+                    dip = float(texts[4])
+                except ValueError as exc:
+                    raise ValueError(
+                        f"露頭テーブル {r + 1} 行目の走向・傾斜が数値ではありません: {exc}"
+                    ) from exc
+                attitudes.append((x, y, z, strike, dip))
+
+        return pts, attitudes
+
+    def _execute_structure_trial(self, dem, trial_data, save_json=True):
+        """Execute planar/curved modeling, register group, and optionally save JSON."""
+        proj_dem = ensure_projected_dem(dem, iface=self.iface)
+        self._hypothesis_counter += 1
+        model_name = (trial_data.get("model_name") or "仮説").strip()
+        group_name = f"{self.TRIAL_GROUP_PREFIX}{self._hypothesis_counter:02d}_{model_name}"
+
+        work_dir = tempfile.mkdtemp(prefix="geol_hyp_")
+        stratum_path = os.path.join(work_dir, f"{group_name}_stratum.tif")
+        mode = trial_data["mode"]
+
+        if mode == "planar":
+            p = trial_data["params"]
+            create_planar_stratum_raster(
+                proj_dem.source(),
+                stratum_path,
+                x0=p["x0"],
+                y0=p["y0"],
+                z0=p["z0"],
+                strike_deg=p["strike_deg"],
+                dip_deg=p["dip_deg"],
+            )
+        else:
+            p = trial_data["params"]
+            method = p.get("interpolation", "thin_plate")
+            if method == "dip_constrained":
+                create_dip_constrained_stratum_raster(
+                    proj_dem.source(),
+                    stratum_path,
+                    outcrop_attitudes=p["outcrop_attitudes"],
+                )
+            else:
+                create_curved_stratum_raster(
+                    proj_dem.source(),
+                    stratum_path,
+                    control_points=p["control_points"],
+                    rbf_function=method,
+                )
+
+        res = extract_stratum_contours_and_boundary(
+            proj_dem.source(),
+            stratum_path,
+            output_dir=work_dir,
+            contour_interval=trial_data.get("contour_interval", 10.0),
+            model_name=group_name,
+        )
+        register_hypothesis_group(
+            group_name,
+            res["stratum_contours_layer"],
+            res["boundary_layer"],
+        )
+        self.sync_hypothesis_groups(active_group_name=group_name)
+
+        if save_json:
+            payload = dict(trial_data)
+            payload["group_name"] = group_name
+            payload["dem_source"] = dem.source()
+            save_trial_json(
+                payload,
+                trials_dir=default_trials_dir(),
+                trial_index=self._hypothesis_counter,
+            )
+
+        return group_name
 
     def _on_run_structure_model(self):
         dem = self.st_dem_combo.currentLayer()
         if dem is None:
             notify_user(self.iface, "GeolRouteMapper", "DEMレイヤを選択してください。")
             return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            proj_dem = ensure_projected_dem(dem, iface=self.iface)
-            self._hypothesis_counter += 1
             model_name = self.st_model_name.text().strip() or "仮説"
-            group_name = f"試行_{self._hypothesis_counter:02d}_{model_name}"
-
-            import tempfile
-
-            work_dir = tempfile.mkdtemp(prefix="geol_hyp_")
-            stratum_path = os.path.join(work_dir, f"{group_name}_stratum.tif")
-
+            c_interval = self.st_contour_interval.value()
             if self.st_radio_planar.isChecked():
-                create_planar_stratum_raster(
-                    proj_dem.source(),
-                    stratum_path,
-                    x0=self.pl_x0.value(),
-                    y0=self.pl_y0.value(),
-                    z0=self.pl_z0.value(),
-                    strike_deg=self.pl_strike.value(),
-                    dip_deg=self.pl_dip.value(),
-                )
+                trial_data = {
+                    "model_name": model_name,
+                    "mode": "planar",
+                    "contour_interval": c_interval,
+                    "params": {
+                        "x0": self.pl_x0.value(),
+                        "y0": self.pl_y0.value(),
+                        "z0": self.pl_z0.value(),
+                        "strike_deg": self.pl_strike.value(),
+                        "dip_deg": self.pl_dip.value(),
+                    },
+                    "style": {"boundary_color": "#D32F2F", "contour_color": "#7B1FA2"},
+                }
             else:
-                pts = self._read_control_points()
-                create_curved_stratum_raster(
-                    proj_dem.source(),
-                    stratum_path,
-                    control_points=pts,
-                    rbf_function=self.cv_rbf_combo.currentText(),
+                method_key = self.cv_method_combo.currentText().split(" ", 1)[0]
+                pts, attitudes = self._read_curved_rows(
+                    require_attitudes=(method_key == "dip_constrained")
                 )
+                trial_data = {
+                    "model_name": model_name,
+                    "mode": "curved",
+                    "contour_interval": c_interval,
+                    "params": {
+                        "interpolation": method_key,
+                        "control_points": [list(pt) for pt in pts],
+                        "outcrop_attitudes": [list(att) for att in attitudes],
+                    },
+                    "style": {"boundary_color": "#D32F2F", "contour_color": "#7B1FA2"},
+                }
 
-            res = extract_stratum_contours_and_boundary(
-                proj_dem.source(),
-                stratum_path,
-                output_dir=work_dir,
-                contour_interval=self.st_contour_interval.value(),
-                model_name=group_name,
-            )
-            register_hypothesis_group(
-                group_name,
-                res["stratum_contours_layer"],
-                res["boundary_layer"],
-            )
-            self._add_hypothesis_radio(group_name)
-            self.set_exclusive_hypothesis_visibility(group_name)
-
+            group_name = self._execute_structure_trial(dem, trial_data, save_json=True)
             notify_user(
                 self.iface,
                 "GeolRouteMapper",
-                f"仮説グループ「{group_name}」を作成しました。",
+                f"仮説グループ「{group_name}」を作成・保存しました。",
                 level=Qgis.Success,
                 duration=5,
             )
@@ -366,40 +511,139 @@ class GeolRouteMapperDockWidget(QDockWidget):
                 f"地層モデル作図エラー: {exc}",
                 level=Qgis.Critical,
             )
+        finally:
+            QApplication.restoreOverrideCursor()
 
-    def _add_hypothesis_radio(self, group_name):
-        if group_name not in self._hypothesis_groups:
-            self._hypothesis_groups.append(group_name)
-        item = QListWidgetItem(self.st_hyp_list)
-        radio = QRadioButton(group_name, self.st_hyp_list)
-        radio.setChecked(True)
-        radio.toggled.connect(
-            lambda checked, name=group_name: self.set_exclusive_hypothesis_visibility(name)
-            if checked
-            else None
+    def _on_load_trial_json(self):
+        json_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "試行パラメータJSONを選択",
+            default_trials_dir(),
+            "JSON Files (*.json);;All Files (*)",
         )
-        self.st_hyp_btn_group.addButton(radio)
-        self.st_hyp_list.addItem(item)
-        self.st_hyp_list.setItemWidget(item, radio)
+        if not json_path:
+            return
+        dem = self.st_dem_combo.currentLayer()
+        if dem is None:
+            notify_user(self.iface, "GeolRouteMapper", "再描画先のDEMレイヤを選択してください。")
+            return
+
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            trial_data = load_trial_json(json_path)
+            self._apply_trial_data_to_ui(trial_data)
+            group_name = self._execute_structure_trial(dem, trial_data, save_json=False)
+            notify_user(
+                self.iface,
+                "GeolRouteMapper",
+                f"試行JSONから「{group_name}」を再描画しました。",
+                level=Qgis.Success,
+                duration=5,
+            )
+        except Exception as exc:
+            log_error("Failed to reload trial JSON", exc)
+            notify_user(
+                self.iface,
+                "GeolRouteMapper",
+                f"試行JSON読込エラー: {exc}",
+                level=Qgis.Critical,
+            )
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    def _apply_trial_data_to_ui(self, trial_data):
+        self.st_model_name.setText(str(trial_data.get("model_name", "仮説")))
+        self.st_contour_interval.setValue(float(trial_data.get("contour_interval", 10.0)))
+        p = trial_data.get("params", {})
+        if trial_data.get("mode") == "planar":
+            self.st_radio_planar.setChecked(True)
+            self.pl_x0.setValue(float(p.get("x0", 0.0)))
+            self.pl_y0.setValue(float(p.get("y0", 0.0)))
+            self.pl_z0.setValue(float(p.get("z0", 0.0)))
+            self.pl_strike.setValue(float(p.get("strike_deg", 0.0)))
+            self.pl_dip.setValue(float(p.get("dip_deg", 30.0)))
+        else:
+            self.st_radio_curved.setChecked(True)
+            interp = p.get("interpolation", "thin_plate")
+            for idx in range(self.cv_method_combo.count()):
+                if self.cv_method_combo.itemText(idx).startswith(interp):
+                    self.cv_method_combo.setCurrentIndex(idx)
+                    break
+            rows = p.get("outcrop_attitudes") or p.get("control_points") or []
+            self.cv_table.setRowCount(max(3, len(rows)))
+            self.cv_table.clearContents()
+            for r_idx, row_vals in enumerate(rows):
+                for c_idx, val in enumerate(row_vals[:5]):
+                    self.cv_table.setItem(r_idx, c_idx, QTableWidgetItem(str(val)))
+
+    def sync_hypothesis_groups(self, active_group_name=None):
+        """Dynamically scan layerTreeRoot for 試行_* groups and sync radio list."""
+        root = QgsProject.instance().layerTreeRoot()
+        found_groups = [
+            child.name()
+            for child in root.children()
+            if hasattr(child, "findLayers")
+            and child.name().startswith(self.TRIAL_GROUP_PREFIX)
+        ]
+
+        if active_group_name is None:
+            for name in found_groups:
+                grp = root.findGroup(name)
+                if grp is not None and grp.isVisible():
+                    active_group_name = name
+                    break
+            if active_group_name is None and found_groups:
+                active_group_name = found_groups[-1]
+
+        for btn in list(self.st_hyp_btn_group.buttons()):
+            self.st_hyp_btn_group.removeButton(btn)
+            btn.deleteLater()
+        self.st_hyp_list.clear()
+
+        for name in found_groups:
+            item = QListWidgetItem(self.st_hyp_list)
+            radio = QRadioButton(name, self.st_hyp_list)
+            radio.setChecked(name == active_group_name)
+            radio.toggled.connect(
+                lambda checked, gname=name: self.set_exclusive_hypothesis_visibility(
+                    gname
+                )
+                if checked
+                else None
+            )
+            self.st_hyp_btn_group.addButton(radio)
+            self.st_hyp_list.addItem(item)
+            self.st_hyp_list.setItemWidget(item, radio)
+
+        if active_group_name is not None:
+            self.set_exclusive_hypothesis_visibility(active_group_name)
 
     def set_exclusive_hypothesis_visibility(self, active_group_name):
-        """Show only the selected hypothesis group and hide all other 試行_* groups."""
+        """Show only the selected 試行_* group and hide all other 試行_* groups."""
         root = QgsProject.instance().layerTreeRoot()
-        for name in self._hypothesis_groups:
-            grp = root.findGroup(name)
-            if grp is not None:
-                grp.setItemVisibilityChecked(name == active_group_name)
+        for child in root.children():
+            if hasattr(child, "findLayers") and child.name().startswith(
+                self.TRIAL_GROUP_PREFIX
+            ):
+                child.setItemVisibilityChecked(child.name() == active_group_name)
 
     # ------------------------------------------------------------------
-    # Tab 3: Mobile App Export (GeoJSON EPSG:4326 & MBTiles)
+    # Tab 3: Mobile App Export (GeoJSON / FlatGeobuf & MBTiles)
     # ------------------------------------------------------------------
     def _build_export_tab(self):
         tab = QWidget()
         vbox = QVBoxLayout(tab)
 
-        # GeoJSON batch export
-        gj_box = QGroupBox("GeoJSON 一括出力 (EPSG:4326 / UTF-8)", tab)
+        # Vector batch export
+        gj_box = QGroupBox("ベクタ一括出力 (EPSG:4326 / UTF-8 / スタイル属性付与)", tab)
         gj_layout = QVBoxLayout(gj_box)
+
+        fmt_row = QHBoxLayout()
+        fmt_row.addWidget(QLabel("出力形式:", gj_box))
+        self.ex_vector_format = QComboBox(gj_box)
+        self.ex_vector_format.addItems(["GeoJSON", "FlatGeobuf"])
+        fmt_row.addWidget(self.ex_vector_format)
+        gj_layout.addLayout(fmt_row)
 
         dir_row = QHBoxLayout()
         self.ex_geojson_dir = QLineEdit(gj_box)
@@ -410,8 +654,8 @@ class GeolRouteMapperDockWidget(QDockWidget):
         dir_row.addWidget(dir_btn)
         gj_layout.addLayout(dir_row)
 
-        self.ex_geojson_btn = QPushButton("表示中の全ベクタレイヤをGeoJSON出力", gj_box)
-        self.ex_geojson_btn.clicked.connect(self._on_export_geojson)
+        self.ex_geojson_btn = QPushButton("表示中の全ベクタレイヤを出力", gj_box)
+        self.ex_geojson_btn.clicked.connect(self._on_export_vector)
         gj_layout.addWidget(self.ex_geojson_btn)
         vbox.addWidget(gj_box)
 
@@ -451,7 +695,7 @@ class GeolRouteMapperDockWidget(QDockWidget):
         return tab
 
     def _browse_geojson_dir(self):
-        d = QFileDialog.getExistingDirectory(self, "GeoJSON出力先フォルダを選択")
+        d = QFileDialog.getExistingDirectory(self, "ベクタ出力先フォルダを選択")
         if d:
             self.ex_geojson_dir.setText(d)
 
@@ -462,11 +706,12 @@ class GeolRouteMapperDockWidget(QDockWidget):
         if p:
             self.ex_mbtiles_path.setText(p)
 
-    def _on_export_geojson(self):
+    def _on_export_vector(self):
         out_dir = self.ex_geojson_dir.text().strip()
         if not out_dir:
             notify_user(self.iface, "GeolRouteMapper", "出力先フォルダを指定してください。")
             return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             root = QgsProject.instance().layerTreeRoot()
             visible_vectors = [
@@ -479,28 +724,37 @@ class GeolRouteMapperDockWidget(QDockWidget):
                     self.iface, "GeolRouteMapper", "表示中のベクタレイヤがありません。"
                 )
                 return
-            paths = export_layers_to_geojson(visible_vectors, out_dir)
+            driver = self.ex_vector_format.currentText()
+            paths = export_layers_to_vector(
+                visible_vectors,
+                out_dir,
+                driver_name=driver,
+                stratum_name=self.st_model_name.text().strip() or None,
+            )
             notify_user(
                 self.iface,
                 "GeolRouteMapper",
-                f"{len(paths)} 件のGeoJSONを出力しました。",
+                f"{len(paths)} 件の {driver} を出力しました。",
                 level=Qgis.Success,
                 duration=5,
             )
         except Exception as exc:
-            log_error("GeoJSON export failed", exc)
+            log_error("Vector export failed", exc)
             notify_user(
                 self.iface,
                 "GeolRouteMapper",
-                f"GeoJSON出力エラー: {exc}",
+                f"ベクタ出力エラー: {exc}",
                 level=Qgis.Critical,
             )
+        finally:
+            QApplication.restoreOverrideCursor()
 
     def _on_export_mbtiles(self):
         out_path = self.ex_mbtiles_path.text().strip()
         if not out_path:
             notify_user(self.iface, "GeolRouteMapper", "MBTiles出力先を指定してください。")
             return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             dem = self.ex_mb_dem_combo.currentLayer()
             if dem is not None:
@@ -533,3 +787,5 @@ class GeolRouteMapperDockWidget(QDockWidget):
                 f"MBTiles出力エラー: {exc}",
                 level=Qgis.Critical,
             )
+        finally:
+            QApplication.restoreOverrideCursor()

@@ -8,8 +8,11 @@ Strike and Dip Convention (Right-Hand Rule, RHR):
     - Dip (0-90 deg): Angle of steepest descent below the horizontal plane.
 """
 
+import datetime
+import json
 import math
 import os
+import re
 import tempfile
 
 import numpy as np
@@ -145,23 +148,92 @@ def create_planar_stratum_raster(
     return output_path
 
 
+def create_dip_constrained_stratum_raster(
+    dem_path,
+    output_path,
+    outcrop_attitudes,
+    power=2.0,
+):
+    """Generate a curved stratum raster constrained by outcrop positions and RHR dip/strike.
+
+    Uses inverse-distance weighted least-squares blending of local tangent planes:
+        P_i(x, y) = z_i - (nx_i * (x - x_i) + ny_i * (y - y_i)) / nz_i
+        z(x, y)   = sum(w_i * P_i(x, y)) / sum(w_i),  w_i = 1 / (d_i^2 + eps)^(power/2)
+
+    At every outcrop (x_i, y_i), z(x_i, y_i) equals z_i and the local gradient
+    matches the measured RHR strike and dip.
+
+    Args:
+        dem_path (str): Path to reference projected DEM GeoTIFF.
+        output_path (str): Output GeoTIFF path for Z_stratum.
+        outcrop_attitudes (list[tuple[float, float, float, float, float]]):
+            List of (x, y, z, strike_deg, dip_deg) tuples (>= 1).
+        power (float): Distance decay exponent (default 2.0).
+
+    Returns:
+        str: Path to the generated stratum elevation GeoTIFF.
+    """
+    if not outcrop_attitudes:
+        raise ValueError("At least 1 outcrop attitude (x, y, z, strike, dip) is required.")
+
+    terrain, nodata, gt, proj, x_grid, y_grid = _read_dem_grid(dem_path)
+    num_acc = np.zeros_like(x_grid, dtype=np.float64)
+    den_acc = np.zeros_like(x_grid, dtype=np.float64)
+    eps = 1e-6
+    exp = float(power) / 2.0
+
+    for x_i, y_i, z_i, strike_deg, dip_deg in outcrop_attitudes:
+        nx, ny, nz = strike_dip_to_normal(float(strike_deg), float(dip_deg))
+        dx = x_grid - float(x_i)
+        dy = y_grid - float(y_i)
+        plane_z = float(z_i) - (nx * dx + ny * dy) / nz
+        w = 1.0 / np.power(dx * dx + dy * dy + eps, exp)
+        num_acc += w * plane_z
+        den_acc += w
+
+    z_stratum = num_acc / den_acc
+
+    out_nodata = nodata if nodata is not None else -9999.0
+    if nodata is not None:
+        mask = np.isnan(terrain) if np.isnan(nodata) else (terrain == nodata)
+        z_stratum = np.where(mask, out_nodata, z_stratum)
+
+    _write_float_geotiff(output_path, z_stratum, gt, proj, nodata=out_nodata)
+    log_info(
+        f"Created dip-constrained stratum raster ({len(outcrop_attitudes)} outcrops) at {output_path}"
+    )
+    return output_path
+
+
 def create_curved_stratum_raster(
     dem_path,
     output_path,
     control_points,
     rbf_function="thin_plate",
+    outcrop_attitudes=None,
 ):
-    """Generate a curved (folded) stratum elevation raster via scipy.interpolate.Rbf.
+    """Generate a curved (folded) stratum elevation raster.
+
+    If ``outcrop_attitudes`` (x, y, z, strike_deg, dip_deg) are provided, uses
+    dip-constrained weighted least-squares plane blending; otherwise falls back
+    to ``scipy.interpolate.Rbf`` over ``control_points``.
 
     Args:
         dem_path (str): Path to reference projected DEM GeoTIFF.
         output_path (str): Output GeoTIFF path for Z_stratum.
-        control_points (list[tuple[float, float, float]]): List of (x, y, z) points (>= 3).
+        control_points (list[tuple[float, float, float]]): List of (x, y, z) points (>= 3 for RBF).
         rbf_function (str): Radial basis function name (default 'thin_plate').
+        outcrop_attitudes (list[tuple[float, float, float, float, float]], optional):
+            Optional list of (x, y, z, strike_deg, dip_deg) constraints.
 
     Returns:
         str: Path to the generated stratum elevation GeoTIFF.
     """
+    if outcrop_attitudes:
+        return create_dip_constrained_stratum_raster(
+            dem_path, output_path, outcrop_attitudes
+        )
+
     if len(control_points) < 3:
         raise ValueError(
             f"At least 3 control points are required for RBF interpolation, got {len(control_points)}"
@@ -322,3 +394,168 @@ def register_hypothesis_group(
         grp.addLayer(stratum_contours_layer)
 
     return grp
+
+
+def _bilinear_sample(array, nodata, gt, xs, ys):
+    """Bilinearly sample a north-up raster array at world coordinates (xs, ys)."""
+    rows, cols = array.shape
+    c_flt = (xs - gt[0]) / gt[1] - 0.5
+    r_flt = (ys - gt[3]) / gt[5] - 0.5
+
+    out = np.full(xs.shape, np.nan, dtype=np.float64)
+    for idx in range(len(xs)):
+        c = c_flt[idx]
+        r = r_flt[idx]
+        if c < 0.0 or c > cols - 1 or r < 0.0 or r > rows - 1:
+            continue
+        c0 = int(math.floor(c))
+        r0 = int(math.floor(r))
+        c1 = min(c0 + 1, cols - 1)
+        r1 = min(r0 + 1, rows - 1)
+        dc = c - c0
+        dr = r - r0
+        vals = np.array(
+            [array[r0, c0], array[r0, c1], array[r1, c0], array[r1, c1]],
+            dtype=np.float64,
+        )
+        if nodata is not None:
+            if np.isnan(nodata):
+                if np.any(np.isnan(vals)):
+                    continue
+            elif np.any(vals == nodata):
+                continue
+        out[idx] = (
+            vals[0] * (1.0 - dc) * (1.0 - dr)
+            + vals[1] * dc * (1.0 - dr)
+            + vals[2] * (1.0 - dc) * dr
+            + vals[3] * dc * dr
+        )
+    return out
+
+
+def extract_cross_section_profile(
+    dem_path,
+    stratum_path,
+    start_xy,
+    end_xy,
+    num_samples=100,
+):
+    """Sample terrain and stratum elevation profiles along a 2-point section line.
+
+    Args:
+        dem_path (str): Path to terrain DEM GeoTIFF.
+        stratum_path (str): Path to stratum elevation GeoTIFF.
+        start_xy (tuple[float, float]): Section start (x1, y1) in map units.
+        end_xy (tuple[float, float]): Section end (x2, y2) in map units.
+        num_samples (int): Number of sample points along the line (default 100).
+
+    Returns:
+        dict: Keys ``distances``, ``x``, ``y``, ``z_terrain``, ``z_stratum``,
+              ``delta_z``, and ``zero_crossings`` (list of interpolated DeltaZ=0 points).
+    """
+    if num_samples < 2:
+        raise ValueError("num_samples must be at least 2.")
+
+    terrain, t_nodata, gt, _, _, _ = _read_dem_grid(dem_path)
+    stratum, s_nodata, s_gt, _, _, _ = _read_dem_grid(stratum_path)
+
+    x1, y1 = float(start_xy[0]), float(start_xy[1])
+    x2, y2 = float(end_xy[0]), float(end_xy[1])
+    t = np.linspace(0.0, 1.0, int(num_samples))
+    xs = x1 + t * (x2 - x1)
+    ys = y1 + t * (y2 - y1)
+    total_len = math.hypot(x2 - x1, y2 - y1)
+    distances = t * total_len
+
+    z_terrain = _bilinear_sample(terrain, t_nodata, gt, xs, ys)
+    z_stratum = _bilinear_sample(stratum, s_nodata, s_gt, xs, ys)
+    delta_z = z_terrain - z_stratum
+
+    zero_crossings = []
+    for i in range(len(delta_z) - 1):
+        d0, d1 = delta_z[i], delta_z[i + 1]
+        if np.isnan(d0) or np.isnan(d1):
+            continue
+        if d0 == 0.0:
+            zero_crossings.append(
+                {
+                    "distance": float(distances[i]),
+                    "x": float(xs[i]),
+                    "y": float(ys[i]),
+                    "z_terrain": float(z_terrain[i]),
+                    "z_stratum": float(z_stratum[i]),
+                }
+            )
+        elif (d0 < 0.0 < d1) or (d0 > 0.0 > d1):
+            frac = -d0 / (d1 - d0)
+            zt = float(z_terrain[i] + frac * (z_terrain[i + 1] - z_terrain[i]))
+            zs = float(z_stratum[i] + frac * (z_stratum[i + 1] - z_stratum[i]))
+            zero_crossings.append(
+                {
+                    "distance": float(distances[i] + frac * (distances[i + 1] - distances[i])),
+                    "x": float(xs[i] + frac * (xs[i + 1] - xs[i])),
+                    "y": float(ys[i] + frac * (ys[i + 1] - ys[i])),
+                    "z_terrain": zt,
+                    "z_stratum": zs,
+                }
+            )
+
+    return {
+        "distances": distances,
+        "x": xs,
+        "y": ys,
+        "z_terrain": z_terrain,
+        "z_stratum": z_stratum,
+        "delta_z": delta_z,
+        "zero_crossings": zero_crossings,
+    }
+
+
+def default_trials_dir():
+    """Return the default directory for persisting trial JSON files (geol_trials/)."""
+    plugin_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(os.path.dirname(plugin_root), "geol_trials")
+
+
+def save_trial_json(trial_data, trials_dir=None, trial_index=None):
+    """Save structural modeling trial parameters to ``trial_NN.json`` (UTF-8 / LF).
+
+    Args:
+        trial_data (dict): Trial parameters (model_name, mode, params, etc.).
+        trials_dir (str, optional): Target directory (defaults to ``geol_trials/``).
+        trial_index (int, optional): Explicit trial number NN; auto-incremented if omitted.
+
+    Returns:
+        str: Path to the saved JSON file.
+    """
+    out_dir = trials_dir or default_trials_dir()
+    os.makedirs(out_dir, exist_ok=True)
+
+    if trial_index is None:
+        existing_nums = []
+        for fname in os.listdir(out_dir):
+            m = re.match(r"^trial_(\d+)\.json$", fname)
+            if m:
+                existing_nums.append(int(m.group(1)))
+        trial_index = (max(existing_nums) + 1) if existing_nums else 1
+
+    payload = dict(trial_data)
+    payload.setdefault("trial_index", int(trial_index))
+    payload.setdefault(
+        "created_at", datetime.datetime.now().isoformat(timespec="seconds")
+    )
+
+    out_path = os.path.join(out_dir, f"trial_{int(trial_index):02d}.json")
+    with open(out_path, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=2)
+    log_info(f"Saved trial JSON: {out_path}")
+    return out_path
+
+
+def load_trial_json(json_path):
+    """Load structural modeling trial parameters from a ``trial_NN.json`` file."""
+    with open(json_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict) or "mode" not in data:
+        raise ValueError(f"Invalid trial JSON format: {json_path}")
+    return data

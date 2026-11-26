@@ -1,16 +1,19 @@
 # -*- coding: utf-8 -*-
-"""Export geological vectors to EPSG:4326 GeoJSON and basemap/boundaries to MBTiles."""
+"""Export geological vectors (GeoJSON / FlatGeobuf) with style attributes and MBTiles."""
 
 import os
-import tempfile
 
 import processing
+from qgis.PyQt.QtCore import QVariant
 from qgis.core import (
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
+    QgsFeature,
+    QgsField,
     QgsProject,
     QgsVectorFileWriter,
     QgsVectorLayer,
+    QgsWkbTypes,
 )
 
 from .utils import log_error, log_info, resolve_algorithm_id
@@ -23,49 +26,152 @@ def _sanitize_filename(name):
     return cleaned or "layer"
 
 
-def export_layers_to_geojson(layers, output_dir, project=None):
-    """Batch-export vector layers to EPSG:4326 UTF-8 GeoJSON using writeAsVectorFormatV3.
+def _extract_layer_style_attrs(layer, stratum_name=None):
+    """Extract stroke color, stroke width, and stratum name from a vector layer."""
+    color_hex = "#333333"
+    width_val = 0.5
+    renderer = layer.renderer()
+    if renderer is not None:
+        sym = None
+        if hasattr(renderer, "symbol") and renderer.symbol() is not None:
+            sym = renderer.symbol()
+        elif hasattr(renderer, "rootRule") and renderer.rootRule() is not None:
+            children = renderer.rootRule().children()
+            if children and children[0].symbol() is not None:
+                sym = children[0].symbol()
+        if sym is not None:
+            try:
+                color_hex = sym.color().name()
+            except Exception:
+                pass
+            try:
+                if hasattr(sym, "width"):
+                    width_val = float(sym.width())
+            except Exception:
+                pass
+
+    resolved_name = stratum_name if stratum_name is not None else layer.name()
+    return str(color_hex), float(width_val), str(resolved_name)
+
+
+def _clone_with_style_attributes(layer, stratum_name=None):
+    """Create a temporary memory copy of ``layer`` with style attribute fields."""
+    geom_str = QgsWkbTypes.displayString(layer.wkbType())
+    crs_auth = layer.crs().authid()
+    uri = f"{geom_str}?crs={crs_auth}" if crs_auth else geom_str
+    mem_layer = QgsVectorLayer(uri, layer.name(), "memory")
+    prov = mem_layer.dataProvider()
+
+    existing_fields = list(layer.fields())
+    existing_names = {f.name() for f in existing_fields}
+    new_fields = list(existing_fields)
+    if "stroke_color" not in existing_names:
+        new_fields.append(QgsField("stroke_color", QVariant.String, len=16))
+    if "stroke_width" not in existing_names:
+        new_fields.append(QgsField("stroke_width", QVariant.Double))
+    if "stratum_name" not in existing_names:
+        new_fields.append(QgsField("stratum_name", QVariant.String, len=128))
+
+    prov.addAttributes(new_fields)
+    mem_layer.updateFields()
+
+    color_hex, width_val, s_name = _extract_layer_style_attrs(
+        layer, stratum_name=stratum_name
+    )
+    target_fields = mem_layer.fields()
+    feats = []
+    for src_feat in layer.getFeatures():
+        dst_feat = QgsFeature(target_fields)
+        dst_feat.setGeometry(src_feat.geometry())
+        for f in existing_fields:
+            dst_feat.setAttribute(f.name(), src_feat[f.name()])
+        dst_feat.setAttribute("stroke_color", color_hex)
+        dst_feat.setAttribute("stroke_width", width_val)
+        dst_feat.setAttribute("stratum_name", s_name)
+        feats.append(dst_feat)
+
+    if feats:
+        prov.addFeatures(feats)
+    mem_layer.updateExtents()
+    return mem_layer
+
+
+def export_layers_to_vector(
+    layers,
+    output_dir,
+    driver_name="GeoJSON",
+    project=None,
+    stratum_name=None,
+):
+    """Batch-export vector layers to EPSG:4326 UTF-8 GeoJSON or FlatGeobuf.
+
+    Adds ``stroke_color``, ``stroke_width``, and ``stratum_name`` attribute
+    fields to each exported feature using ``QgsVectorFileWriter.writeAsVectorFormatV3``.
 
     Args:
         layers (list[QgsVectorLayer]): Vector layers to export.
         output_dir (str): Destination directory.
+        driver_name (str): OGR driver name (``'GeoJSON'`` or ``'FlatGeobuf'``).
         project (QgsProject, optional): Project providing transform context.
+        stratum_name (str, optional): Stratum/model name recorded in ``stratum_name``.
 
     Returns:
-        list[str]: Paths of exported GeoJSON files.
+        list[str]: Paths of exported vector files.
     """
+    ext_map = {
+        "GeoJSON": ".geojson",
+        "FlatGeobuf": ".fgb",
+    }
+    if driver_name not in ext_map:
+        raise ValueError(
+            f"Unsupported vector driver '{driver_name}'. Expected one of {list(ext_map)}"
+        )
+
     os.makedirs(output_dir, exist_ok=True)
     proj = project or QgsProject.instance()
     target_crs = QgsCoordinateReferenceSystem("EPSG:4326")
     exported_paths = []
+    ext = ext_map[driver_name]
 
     for layer in layers:
         if not isinstance(layer, QgsVectorLayer) or not layer.isValid():
             continue
 
-        out_path = os.path.join(output_dir, f"{_sanitize_filename(layer.name())}.geojson")
+        styled_copy = _clone_with_style_attributes(layer, stratum_name=stratum_name)
+        out_path = os.path.join(output_dir, f"{_sanitize_filename(layer.name())}{ext}")
         options = QgsVectorFileWriter.SaveVectorOptions()
-        options.driverName = "GeoJSON"
+        options.driverName = driver_name
         options.fileEncoding = "UTF-8"
         options.ct = QgsCoordinateTransform(
-            layer.crs(), target_crs, proj.transformContext()
+            styled_copy.crs(), target_crs, proj.transformContext()
         )
 
         err, err_msg, new_filename, _ = QgsVectorFileWriter.writeAsVectorFormatV3(
-            layer,
+            styled_copy,
             out_path,
             proj.transformContext(),
             options,
         )
         if err != QgsVectorFileWriter.NoError:
-            log_error(f"GeoJSON export failed for {layer.name()}: {err_msg}")
+            log_error(f"{driver_name} export failed for {layer.name()}: {err_msg}")
             raise RuntimeError(f"Failed to export {layer.name()}: {err_msg}")
 
         final_path = new_filename or out_path
         exported_paths.append(final_path)
-        log_info(f"Exported GeoJSON (EPSG:4326): {final_path}")
+        log_info(f"Exported {driver_name} (EPSG:4326): {final_path}")
 
     return exported_paths
+
+
+def export_layers_to_geojson(layers, output_dir, project=None, stratum_name=None):
+    """Batch-export vector layers to EPSG:4326 UTF-8 GeoJSON with style attributes."""
+    return export_layers_to_vector(
+        layers,
+        output_dir,
+        driver_name="GeoJSON",
+        project=project,
+        stratum_name=stratum_name,
+    )
 
 
 def export_to_mbtiles(
@@ -78,11 +184,11 @@ def export_to_mbtiles(
 ):
     """Package visible map layers into a single offline MBTiles file.
 
-    Generates XYZ tiles via ``qgis:tilesxyzdirectory`` (or ``native:tilesxyzdirectory``)
-    and converts them to MBTiles via ``gdal:translate`` (with GDAL_WMS XML descriptor).
+    Uses ``native:tilesxyzmbtiles`` (or ``qgis:tilesxyzmbtiles``) directly
+    for the requested extent and zoom range without global WMS scanning.
 
     Args:
-        output_mbtiles (str): Destination .mbtiles file path.
+        output_mbtiles (str): Destination ``.mbtiles`` file path.
         extent (QgsRectangle): Export spatial extent.
         crs (QgsCoordinateReferenceSystem): CRS of ``extent``.
         min_zoom (int): Minimum zoom level (default 12).
@@ -93,20 +199,16 @@ def export_to_mbtiles(
         str: Path to the generated MBTiles file.
     """
     os.makedirs(os.path.dirname(os.path.abspath(output_mbtiles)), exist_ok=True)
-    tmp_dir = tempfile.mkdtemp(prefix="geol_xyz_")
-    xyz_dir = os.path.join(tmp_dir, "tiles")
-    os.makedirs(xyz_dir, exist_ok=True)
-
-    alg_xyz = resolve_algorithm_id(
-        ["qgis:tilesxyzdirectory", "native:tilesxyzdirectory"]
+    alg_mbtiles = resolve_algorithm_id(
+        ["native:tilesxyzmbtiles", "qgis:tilesxyzmbtiles"]
     )
     extent_str = (
         f"{extent.xMinimum()},{extent.xMaximum()},"
         f"{extent.yMinimum()},{extent.yMaximum()} [{crs.authid()}]"
     )
 
-    processing.run(
-        alg_xyz,
+    result = processing.run(
+        alg_mbtiles,
         {
             "EXTENT": extent_str,
             "ZOOM_MIN": int(min_zoom),
@@ -115,52 +217,10 @@ def export_to_mbtiles(
             "TILE_FORMAT": 0,  # PNG
             "QUALITY": 75,
             "METATILESIZE": 4,
-            "TILE_WIDTH": 256,
-            "TILE_HEIGHT": 256,
-            "TMS_CONVENTION": False,
-            "OUTPUT_DIRECTORY": xyz_dir,
+            "OUTPUT_FILE": output_mbtiles,
         },
     )
 
-    # Build a local GDAL_WMS XML pointing to the generated XYZ directory for gdal:translate
-    xyz_url_base = xyz_dir.replace("\\", "/")
-    wms_xml_path = os.path.join(tmp_dir, "local_xyz.xml")
-    wms_xml = f"""<GDAL_WMS>
-  <Service name="TMS">
-    <ServerUrl>file:///{xyz_url_base}/${{z}}/${{x}}/${{y}}.png</ServerUrl>
-  </Service>
-  <DataWindow>
-    <UpperLeftX>-20037508.34</UpperLeftX>
-    <UpperLeftY>20037508.34</UpperLeftY>
-    <LowerRightX>20037508.34</LowerRightX>
-    <LowerRightY>-20037508.34</LowerRightY>
-    <TileLevel>{int(max_zoom)}</TileLevel>
-    <TileCountX>1</TileCountX>
-    <TileCountY>1</TileCountY>
-    <YOrigin>top</YOrigin>
-  </DataWindow>
-  <Projection>EPSG:3857</Projection>
-  <BlockSizeX>256</BlockSizeX>
-  <BlockSizeY>256</BlockSizeY>
-  <BandsCount>4</BandsCount>
-</GDAL_WMS>
-"""
-    with open(wms_xml_path, "w", encoding="utf-8", newline="\n") as f:
-        f.write(wms_xml)
-
-    processing.run(
-        "gdal:translate",
-        {
-            "INPUT": wms_xml_path,
-            "TARGET_CRS": None,
-            "NODATA": None,
-            "COPY_SUBDATASETS": False,
-            "OPTIONS": "",
-            "EXTRA": "-of MBTILES",
-            "DATA_TYPE": 0,
-            "OUTPUT": output_mbtiles,
-        },
-    )
-
-    log_info(f"Exported MBTiles (Z{min_zoom}-Z{max_zoom}): {output_mbtiles}")
-    return output_mbtiles
+    out_file = result.get("OUTPUT_FILE") or output_mbtiles
+    log_info(f"Exported MBTiles (Z{min_zoom}-Z{max_zoom}): {out_file}")
+    return out_file

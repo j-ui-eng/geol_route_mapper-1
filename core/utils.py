@@ -2,7 +2,9 @@
 """Shared utilities for GeolRouteMapper."""
 
 import os
+import re
 import tempfile
+import uuid
 import processing
 from qgis.core import (
     Qgis,
@@ -89,7 +91,10 @@ def ensure_projected_dem(dem_layer, output_dir=None, iface=None):
     target_crs = compute_utm_crs(center.x(), center.y())
     target_dir = output_dir or tempfile.mkdtemp(prefix="geol_dem_")
     os.makedirs(target_dir, exist_ok=True)
-    reproj_path = os.path.join(target_dir, "dem_projected_utm.tif")
+    safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", dem_layer.name()).strip("_") or "dem"
+    reproj_path = os.path.join(
+        target_dir, f"{safe_name}_utm_{uuid.uuid4().hex[:6]}.tif"
+    )
 
     log_info(
         f"Input DEM is geographic ({crs.authid()}); reprojecting to {target_crs.authid()}."

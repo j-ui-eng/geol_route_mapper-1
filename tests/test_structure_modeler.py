@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 from osgeo import gdal, osr
@@ -21,15 +22,31 @@ _PROCESSING_PATH = os.path.join(_QGIS_PREFIX, "python", "plugins")
 if os.path.isdir(_PROCESSING_PATH) and _PROCESSING_PATH not in sys.path:
     sys.path.append(_PROCESSING_PATH)
 
-from qgis.core import QgsApplication  # noqa: E402
+from qgis.core import (  # noqa: E402
+    QgsApplication,
+    QgsCoordinateReferenceSystem,
+    QgsProject,
+    QgsRasterLayer,
+    QgsRectangle,
+    QgsVectorLayer,
+)
 from processing.core.Processing import Processing  # noqa: E402
 
+from geol_route_mapper.core.exporter import (  # noqa: E402
+    export_layers_to_vector,
+    export_to_mbtiles,
+)
 from geol_route_mapper.core.structure_modeler import (  # noqa: E402
     create_curved_stratum_raster,
+    create_dip_constrained_stratum_raster,
     create_planar_stratum_raster,
+    extract_cross_section_profile,
     extract_stratum_contours_and_boundary,
+    load_trial_json,
+    save_trial_json,
     strike_dip_to_normal,
 )
+from geol_route_mapper.core.utils import ensure_projected_dem  # noqa: E402
 
 
 def _create_v_valley_dem(dem_path, cols=101, rows=101, cell_size=10.0):
@@ -219,6 +236,157 @@ class TestStructureModeler(unittest.TestCase):
         self.assertTrue(res["stratum_contours_layer"].isValid())
         self.assertTrue(res["boundary_layer"].isValid())
         self.assertGreater(res["boundary_layer"].featureCount(), 0)
+
+    def test_consecutive_geographic_dem_reprojection_no_lock(self):
+        """Two geographic DEMs reprojected consecutively produce unique files without lock."""
+        def _write_geo_dem(path):
+            driver = gdal.GetDriverByName("GTiff")
+            ds = driver.Create(path, 20, 20, 1, gdal.GDT_Float32)
+            ds.SetGeoTransform((139.0, 0.001, 0.0, 35.5, 0.0, -0.001))
+            srs = osr.SpatialReference()
+            srs.ImportFromEPSG(4326)
+            ds.SetProjection(srs.ExportToWkt())
+            ds.GetRasterBand(1).WriteArray(np.full((20, 20), 100.0, dtype=np.float32))
+            ds.FlushCache()
+            ds = None
+
+        geo1 = os.path.join(self.tmp_dir, "geo_one.tif")
+        geo2 = os.path.join(self.tmp_dir, "geo_two.tif")
+        _write_geo_dem(geo1)
+        _write_geo_dem(geo2)
+
+        layer1 = QgsRasterLayer(geo1, "geo_one")
+        layer2 = QgsRasterLayer(geo2, "geo_two")
+        out_dir = os.path.join(self.tmp_dir, "utm_shared")
+
+        proj1 = ensure_projected_dem(layer1, output_dir=out_dir)
+        proj2 = ensure_projected_dem(layer2, output_dir=out_dir)
+
+        self.assertTrue(proj1.isValid())
+        self.assertTrue(proj2.isValid())
+        self.assertFalse(proj1.crs().isGeographic())
+        self.assertFalse(proj2.crs().isGeographic())
+        self.assertNotEqual(proj1.source(), proj2.source())
+
+    def test_dip_constrained_and_cross_section_profile(self):
+        """Dip-constrained model and cross-section profile match z_terrain==z_stratum at DeltaZ=0."""
+        attitudes = [
+            (300.0, 500.0, 220.0, 90.0, 25.0),
+            (700.0, 500.0, 220.0, 90.0, 25.0),
+            (500.0, 300.0, 140.0, 90.0, 35.0),
+        ]
+        stratum_path = os.path.join(self.tmp_dir, "stratum_dip_constrained.tif")
+        create_dip_constrained_stratum_raster(
+            self.dem_path, stratum_path, outcrop_attitudes=attitudes
+        )
+
+        profile = extract_cross_section_profile(
+            self.dem_path,
+            stratum_path,
+            start_xy=(500.0, 100.0),
+            end_xy=(500.0, 900.0),
+            num_samples=81,
+        )
+        self.assertEqual(len(profile["distances"]), 81)
+        self.assertGreater(len(profile["zero_crossings"]), 0)
+        for zc in profile["zero_crossings"]:
+            self.assertAlmostEqual(zc["z_terrain"], zc["z_stratum"], places=5)
+
+    def test_export_vector_with_style_and_mbtiles(self):
+        """GeoJSON, FlatGeobuf (with style attributes), and MBTiles export succeed."""
+        stratum_path = os.path.join(self.tmp_dir, "stratum_export.tif")
+        create_planar_stratum_raster(
+            self.dem_path,
+            stratum_path,
+            x0=500.0,
+            y0=500.0,
+            z0=200.0,
+            strike_deg=90.0,
+            dip_deg=30.0,
+        )
+        res = extract_stratum_contours_and_boundary(
+            self.dem_path,
+            stratum_path,
+            output_dir=self.tmp_dir,
+            contour_interval=20.0,
+            model_name="export_test",
+        )
+        bd_layer = res["boundary_layer"]
+
+        gj_dir = os.path.join(self.tmp_dir, "out_geojson")
+        fgb_dir = os.path.join(self.tmp_dir, "out_fgb")
+        gj_paths = export_layers_to_vector(
+            [bd_layer], gj_dir, driver_name="GeoJSON", stratum_name="export_test"
+        )
+        fgb_paths = export_layers_to_vector(
+            [bd_layer], fgb_dir, driver_name="FlatGeobuf", stratum_name="export_test"
+        )
+        self.assertEqual(len(gj_paths), 1)
+        self.assertEqual(len(fgb_paths), 1)
+        self.assertTrue(os.path.exists(gj_paths[0]))
+        self.assertTrue(os.path.exists(fgb_paths[0]))
+
+        reloaded = QgsVectorLayer(fgb_paths[0], "reloaded_fgb", "ogr")
+        self.assertTrue(reloaded.isValid())
+        self.assertEqual(reloaded.crs().authid(), "EPSG:4326")
+        field_names = {f.name() for f in reloaded.fields()}
+        self.assertTrue({"stroke_color", "stroke_width", "stratum_name"}.issubset(field_names))
+        feat = next(reloaded.getFeatures())
+        self.assertEqual(feat["stratum_name"], "export_test")
+
+        mbtiles_path = os.path.join(self.tmp_dir, "test_out.mbtiles")
+        with patch("geol_route_mapper.core.exporter.processing.run") as mock_run:
+            mock_run.return_value = {"OUTPUT_FILE": mbtiles_path}
+            out_mb = export_to_mbtiles(
+                mbtiles_path,
+                extent=QgsRectangle(0.0, 0.0, 1000.0, 1000.0),
+                crs=QgsCoordinateReferenceSystem("EPSG:32654"),
+                min_zoom=12,
+                max_zoom=15,
+            )
+            mock_run.assert_called_once()
+            alg_id, params = mock_run.call_args[0]
+            self.assertIn(alg_id, ("native:tilesxyzmbtiles", "qgis:tilesxyzmbtiles"))
+            self.assertEqual(params["ZOOM_MIN"], 12)
+            self.assertEqual(params["ZOOM_MAX"], 15)
+            self.assertEqual(params["OUTPUT_FILE"], mbtiles_path)
+            self.assertEqual(out_mb, mbtiles_path)
+
+    def test_trial_json_roundtrip_reproduces_boundary(self):
+        """Saving and reloading trial_NN.json reproduces identical parameters and boundary."""
+        trial_data = {
+            "model_name": "roundtrip_test",
+            "mode": "planar",
+            "contour_interval": 10.0,
+            "params": {
+                "x0": 500.0,
+                "y0": 500.0,
+                "z0": 200.0,
+                "strike_deg": 90.0,
+                "dip_deg": 30.0,
+            },
+        }
+        trials_dir = os.path.join(self.tmp_dir, "geol_trials")
+        json_path = save_trial_json(trial_data, trials_dir=trials_dir, trial_index=1)
+        self.assertTrue(os.path.basename(json_path) == "trial_01.json")
+
+        loaded = load_trial_json(json_path)
+        self.assertEqual(loaded["model_name"], trial_data["model_name"])
+        self.assertEqual(loaded["mode"], trial_data["mode"])
+        self.assertEqual(loaded["params"], trial_data["params"])
+
+        p1 = trial_data["params"]
+        p2 = loaded["params"]
+        s1 = os.path.join(self.tmp_dir, "s1.tif")
+        s2 = os.path.join(self.tmp_dir, "s2.tif")
+        create_planar_stratum_raster(self.dem_path, s1, **p1)
+        create_planar_stratum_raster(self.dem_path, s2, **p2)
+        r1 = extract_stratum_contours_and_boundary(self.dem_path, s1, output_dir=os.path.join(self.tmp_dir, "r1"), model_name="m1")
+        r2 = extract_stratum_contours_and_boundary(self.dem_path, s2, output_dir=os.path.join(self.tmp_dir, "r2"), model_name="m2")
+        self.assertEqual(r1["boundary_layer"].featureCount(), r2["boundary_layer"].featureCount())
+        wkt1 = [f.geometry().asWkt() for f in r1["boundary_layer"].getFeatures()]
+        wkt2 = [f.geometry().asWkt() for f in r2["boundary_layer"].getFeatures()]
+        self.assertEqual(wkt1, wkt2)
 
 
 if __name__ == "__main__":

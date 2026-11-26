@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
-"""Basemap generation from DEM: contours, GRASS streams, and OSM/local roads."""
+"""Basemap generation from DEM: contours, hillshade, GRASS streams, and OSM/local roads."""
 
+import hashlib
 import json
 import os
 import tempfile
@@ -9,14 +10,13 @@ import urllib.parse
 import urllib.request
 
 import processing
-from qgis.PyQt.QtGui import QColor
 from qgis.core import (
     Qgis,
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
     QgsLineSymbol,
-    QgsProcessing,
     QgsProject,
+    QgsRasterLayer,
     QgsRuleBasedRenderer,
     QgsSingleSymbolRenderer,
     QgsVectorLayer,
@@ -64,19 +64,28 @@ def generate_contours(
     output_path=None,
     field_name="ELEV",
 ):
-    """Generate styled contour lines from a DEM using gdal:contour.
+    """Generate styled contour lines from a DEM into a physical GeoPackage via gdal:contour.
+
+    Always writes to a physical ``.gpkg`` file (never a memory layer) so that
+    multiple layer instances can safely reference the same geometry source.
 
     Args:
         dem_layer (QgsRasterLayer): Input DEM layer.
         interval (float): Contour interval in DEM vertical units (default 10 m).
         index_interval (float): Index contour interval (default 50 m).
-        output_path (str, optional): Output vector path; temporary if omitted.
+        output_path (str, optional): Output ``.gpkg`` path; temporary ``.gpkg`` if omitted.
         field_name (str): Attribute field name for elevation.
 
     Returns:
         QgsVectorLayer: Styled contour vector layer.
     """
-    out_target = output_path or QgsProcessing.TEMPORARY_OUTPUT
+    if output_path:
+        out_target = output_path
+        os.makedirs(os.path.dirname(os.path.abspath(out_target)), exist_ok=True)
+    else:
+        tmp_dir = tempfile.mkdtemp(prefix="geol_contours_")
+        out_target = os.path.join(tmp_dir, f"contours_{int(interval)}m.gpkg")
+
     result = processing.run(
         "gdal:contour",
         {
@@ -94,11 +103,7 @@ def generate_contours(
         },
     )
     out = result["OUTPUT"]
-    layer = (
-        out
-        if isinstance(out, QgsVectorLayer)
-        else QgsVectorLayer(out, f"等高線_{int(interval)}m", "ogr")
-    )
+    layer = QgsVectorLayer(out, f"等高線_{int(interval)}m", "ogr")
     if not layer.isValid():
         raise RuntimeError(f"Failed to load generated contour layer from {out}")
     layer.setName(f"等高線_{int(interval)}m")
@@ -106,13 +111,78 @@ def generate_contours(
     return layer
 
 
-def extract_streams(dem_layer, threshold=500, output_dir=None):
+def generate_hillshade(
+    dem_layer,
+    azimuth=315.0,
+    altitude=45.0,
+    opacity=0.40,
+    output_path=None,
+):
+    """Generate a hillshade raster layer from DEM using gdal:hillshade.
+
+    Args:
+        dem_layer (QgsRasterLayer): Input projected DEM layer.
+        azimuth (float): Light azimuth in degrees (default 315).
+        altitude (float): Light altitude in degrees (default 45).
+        opacity (float): Layer opacity in [0, 1] (default 0.40).
+        output_path (str, optional): Output GeoTIFF path; temporary if omitted.
+
+    Returns:
+        QgsRasterLayer: Styled hillshade raster layer.
+    """
+    if output_path:
+        out_target = output_path
+        os.makedirs(os.path.dirname(os.path.abspath(out_target)), exist_ok=True)
+    else:
+        tmp_dir = tempfile.mkdtemp(prefix="geol_hillshade_")
+        out_target = os.path.join(tmp_dir, "hillshade.tif")
+
+    result = processing.run(
+        "gdal:hillshade",
+        {
+            "INPUT": dem_layer.source(),
+            "BAND": 1,
+            "Z_FACTOR": 1.0,
+            "SCALE": 1.0,
+            "AZIMUTH": float(azimuth),
+            "ALTITUDE": float(altitude),
+            "COMPUTE_EDGES": True,
+            "ZEVENBERGEN": False,
+            "COMBINED": False,
+            "MULTIDIRECTIONAL": False,
+            "OPTIONS": "",
+            "EXTRA": "",
+            "OUTPUT": out_target,
+        },
+    )
+    layer = QgsRasterLayer(result["OUTPUT"], "陰影起伏")
+    if not layer.isValid():
+        raise RuntimeError(f"Failed to load hillshade layer from {result['OUTPUT']}")
+    if layer.renderer() is not None:
+        layer.renderer().setOpacity(float(opacity))
+    layer.triggerRepaint()
+    return layer
+
+
+def _dem_cache_key(dem_source):
+    """Compute a deterministic cache key from DEM path and modification time."""
+    norm = os.path.abspath(dem_source) if os.path.exists(dem_source) else str(dem_source)
+    mtime = os.path.getmtime(dem_source) if os.path.exists(dem_source) else 0.0
+    raw = f"{norm}|{mtime}".encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:12]
+
+
+def extract_streams(dem_layer, threshold=500, output_dir=None, use_cache=True):
     """Extract stream network from DEM via r.fill.dir -> r.watershed -> r.to.vect.
+
+    Caches the sink-filled DEM (``dem_filled_<hash>.tif``) keyed by DEM path and
+    mtime so repeated runs with different thresholds skip ``r.fill.dir``.
 
     Args:
         dem_layer (QgsRasterLayer): Input projected DEM layer.
         threshold (int): Minimum watershed accumulation threshold in cells.
         output_dir (str, optional): Directory for intermediate/output files.
+        use_cache (bool): Reuse cached filled DEM if available (default True).
 
     Returns:
         QgsVectorLayer: Styled stream LineString vector layer.
@@ -120,31 +190,42 @@ def extract_streams(dem_layer, threshold=500, output_dir=None):
     work_dir = output_dir or tempfile.mkdtemp(prefix="geol_streams_")
     os.makedirs(work_dir, exist_ok=True)
 
+    cache_dir = output_dir or os.path.join(
+        tempfile.gettempdir(), "geol_route_mapper_cache"
+    )
+    os.makedirs(cache_dir, exist_ok=True)
+    cache_key = _dem_cache_key(dem_layer.source())
+
     alg_fill = resolve_algorithm_id(["grass7:r.fill.dir", "grass:r.fill.dir"])
     alg_ws = resolve_algorithm_id(["grass7:r.watershed", "grass:r.watershed"])
     alg_tovect = resolve_algorithm_id(["grass7:r.to.vect", "grass:r.to.vect"])
 
-    filled_path = os.path.join(work_dir, "dem_filled.tif")
-    dir_path = os.path.join(work_dir, "flow_dir.tif")
-    areas_path = os.path.join(work_dir, "problem_areas.tif")
+    filled_path = os.path.join(cache_dir, f"dem_filled_{cache_key}.tif")
+    dir_path = os.path.join(cache_dir, f"flow_dir_{cache_key}.tif")
+    areas_path = os.path.join(cache_dir, f"problem_areas_{cache_key}.tif")
     stream_raster_path = os.path.join(work_dir, "streams.tif")
     stream_vect_path = os.path.join(work_dir, "streams.gpkg")
 
-    fill_res = processing.run(
-        alg_fill,
-        {
-            "input": dem_layer.source(),
-            "format": 0,
-            "output": filled_path,
-            "direction": dir_path,
-            "areas": areas_path,
-        },
-    )
+    if use_cache and os.path.exists(filled_path) and os.path.getsize(filled_path) > 0:
+        log_info(f"Reusing cached sink-filled DEM: {filled_path}")
+        filled_dem_src = filled_path
+    else:
+        fill_res = processing.run(
+            alg_fill,
+            {
+                "input": dem_layer.source(),
+                "format": 0,
+                "output": filled_path,
+                "direction": dir_path,
+                "areas": areas_path,
+            },
+        )
+        filled_dem_src = fill_res["output"]
 
     ws_res = processing.run(
         alg_ws,
         {
-            "elevation": fill_res["output"],
+            "elevation": filled_dem_src,
             "threshold": int(threshold),
             "stream": stream_raster_path,
         },
@@ -289,14 +370,24 @@ def create_basemap_groups(
     contour_layer,
     stream_layer=None,
     road_layer=None,
+    hillshade_layer=None,
+    index_interval=50.0,
+    field_name="ELEV",
     project=None,
 ):
     """Register 'ベースマップ_等高線のみ' and 'ベースマップ_沢・道入り' groups.
 
+    Creates a separate ``QgsVectorLayer`` instance from ``contour_layer.source()``
+    for the second group (avoiding ``clone()`` on memory layers) and re-applies
+    the contour renderer style.
+
     Args:
-        contour_layer (QgsVectorLayer): Styled contour layer.
+        contour_layer (QgsVectorLayer): Styled contour layer (file-backed).
         stream_layer (QgsVectorLayer, optional): Styled stream layer.
         road_layer (QgsVectorLayer, optional): Styled road layer.
+        hillshade_layer (QgsRasterLayer, optional): Hillshade raster (placed at bottom).
+        index_interval (float): Index contour interval for re-styling.
+        field_name (str): Elevation field name for re-styling.
         project (QgsProject, optional): Target QGIS project (defaults to instance()).
 
     Returns:
@@ -316,10 +407,18 @@ def create_basemap_groups(
     proj.addMapLayer(contour_layer, False)
     grp_contour.addLayer(contour_layer)
 
-    # Group 2: Contours + Streams + Roads (using a cloned contour layer)
+    # Group 2: Roads + Streams + Contours + Hillshade (bottom)
     grp_full = root.addGroup(group_names[1])
-    contour_clone = contour_layer.clone()
-    contour_clone.setName(contour_layer.name())
+    if contour_layer.providerType() == "ogr":
+        contour_copy = QgsVectorLayer(
+            contour_layer.source(), contour_layer.name(), "ogr"
+        )
+    else:
+        contour_copy = contour_layer.clone()
+        contour_copy.setName(contour_layer.name())
+    style_contour_layer(
+        contour_copy, index_interval=index_interval, field_name=field_name
+    )
 
     if road_layer is not None and road_layer.isValid():
         proj.addMapLayer(road_layer, False)
@@ -328,7 +427,11 @@ def create_basemap_groups(
         proj.addMapLayer(stream_layer, False)
         grp_full.addLayer(stream_layer)
 
-    proj.addMapLayer(contour_clone, False)
-    grp_full.addLayer(contour_clone)
+    proj.addMapLayer(contour_copy, False)
+    grp_full.addLayer(contour_copy)
+
+    if hillshade_layer is not None and hillshade_layer.isValid():
+        proj.addMapLayer(hillshade_layer, False)
+        grp_full.addLayer(hillshade_layer)
 
     return grp_contour, grp_full
