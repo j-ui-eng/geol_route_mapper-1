@@ -1,0 +1,13 @@
+[general]
+name=GeolRouteMapper
+qgisMinimumVersion=3.28
+description=Geological route map basemap generator, stratum structure modeler (planar/curved), and mobile GeoJSON/MBTiles exporter.
+version=0.1.0
+author=GeolRouteMapper Contributors
+email=
+about=Automates geological field survey basemap generation (contours, streams, OSM roads), stratum contour and geological boundary (delta Z = 0) modeling with exclusive hypothesis comparison, and GeoJSON/MBTiles export for mobile mapping apps.
+category=Vector
+icon=
+experimental=True
+deprecated=False
+hasProcessingProvider=no
