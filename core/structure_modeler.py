@@ -345,8 +345,8 @@ def extract_stratum_contours_and_boundary(
         log_error("Failed to extract stratum contours or boundary", exc)
         raise
 
-    sc_layer = QgsVectorLayer(sc_res["OUTPUT"], f"地層等高線_{model_name}", "ogr")
-    bd_layer = QgsVectorLayer(bd_res["OUTPUT"], f"地質境界線_{model_name}", "ogr")
+    sc_layer = QgsVectorLayer(sc_res["OUTPUT"], f"Stratum_Contours_{model_name}", "ogr")
+    bd_layer = QgsVectorLayer(bd_res["OUTPUT"], f"Geologic_Boundary_{model_name}", "ogr")
 
     if sc_layer.isValid():
         sc_sym = QgsLineSymbol.createSimple(

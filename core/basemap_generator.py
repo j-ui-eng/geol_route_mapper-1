@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import math
 import os
 import tempfile
 import urllib.error
@@ -15,25 +16,115 @@ from qgis.core import (
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
     QgsLineSymbol,
+    QgsPalLayerSettings,
     QgsProject,
     QgsRasterLayer,
+    QgsRuleBasedLabeling,
     QgsRuleBasedRenderer,
     QgsSingleSymbolRenderer,
+    QgsTextBufferSettings,
+    QgsTextFormat,
     QgsVectorLayer,
 )
+from qgis.PyQt.QtGui import QColor
 
 from .utils import log_error, log_info, notify_user, resolve_algorithm_id
 
-OVERPASS_ENDPOINT = "https://overpass-api.de/api/interpreter"
+OVERPASS_ENDPOINTS = (
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+)
+OVERPASS_ENDPOINT = OVERPASS_ENDPOINTS[0]
+MAX_RECOMMENDED_AREA_KM2 = 200.0
+
+BASEMAP_GROUP_NAMES = ("Basemap_Contours_Only", "Basemap_Streams_Roads")
+# Group names used before the layer names were switched to English.
+LEGACY_BASEMAP_GROUP_NAMES = ("ベースマップ_等高線のみ", "ベースマップ_沢・道入り")
+
+LOCAL_ROAD_FILE_FILTER = (
+    "Vector Files (*.geojson *.json *.gml *.gpkg *.shp *.fgb);;All Files (*)"
+)
+LOCAL_ROAD_FORMATS_TEXT = "GeoJSON / GML / GeoPackage / Shapefile / FlatGeobuf"
+
+LABEL_NONE = "none"
+LABEL_INDEX = "index"
+LABEL_ALL = "all"
+CONTOUR_LABEL_REPEAT_MM = 120.0
 
 
-def style_contour_layer(contour_layer, index_interval=50.0, field_name="ELEV"):
+def apply_contour_labels(
+    contour_layer,
+    index_interval=50.0,
+    field_name="ELEV",
+    mode=LABEL_INDEX,
+    repeat_distance_mm=CONTOUR_LABEL_REPEAT_MM,
+):
+    """Label contours with their elevation, repeated along each line.
+
+    Args:
+        contour_layer (QgsVectorLayer): Contour line layer.
+        index_interval (float): Index contour interval (used when ``mode`` is index).
+        field_name (str): Elevation attribute field name.
+        mode (str): ``LABEL_NONE``, ``LABEL_INDEX`` (index contours only) or ``LABEL_ALL``.
+        repeat_distance_mm (float): Distance between repeated labels on one line (mm).
+    """
+    if mode == LABEL_NONE:
+        contour_layer.setLabelsEnabled(False)
+        contour_layer.setLabeling(None)
+        contour_layer.triggerRepaint()
+        return
+
+    buffer = QgsTextBufferSettings()
+    buffer.setEnabled(True)
+    buffer.setSize(0.9)
+    buffer.setColor(QColor("#FFFFFF"))
+
+    text_format = QgsTextFormat()
+    text_format.setSize(8.0)
+    text_format.setColor(QColor("#5C4033"))
+    text_format.setBuffer(buffer)
+
+    settings = QgsPalLayerSettings()
+    settings.fieldName = f'to_int("{field_name}")'
+    settings.isExpression = True
+    settings.setFormat(text_format)
+    curved = (
+        Qgis.LabelPlacement.Curved
+        if hasattr(Qgis, "LabelPlacement")
+        else QgsPalLayerSettings.Curved
+    )
+    settings.placement = curved
+    settings.repeatDistance = float(repeat_distance_mm)
+    try:
+        settings.repeatDistanceUnit = Qgis.RenderUnit.Millimeters
+    except AttributeError:  # QGIS < 3.30
+        from qgis.core import QgsUnitTypes
+
+        settings.repeatDistanceUnit = QgsUnitTypes.RenderMillimeters
+
+    root = QgsRuleBasedLabeling.Rule(None)
+    rule = QgsRuleBasedLabeling.Rule(settings)
+    if mode == LABEL_INDEX:
+        rule.setFilterExpression(f'"{field_name}" % {int(index_interval)} = 0')
+    root.appendChild(rule)
+    contour_layer.setLabeling(QgsRuleBasedLabeling(root))
+    contour_layer.setLabelsEnabled(True)
+    contour_layer.triggerRepaint()
+
+
+def style_contour_layer(
+    contour_layer,
+    index_interval=50.0,
+    field_name="ELEV",
+    label_mode=LABEL_INDEX,
+):
     """Apply QgsRuleBasedRenderer to distinguish index and intermediate contours.
 
     Args:
         contour_layer (QgsVectorLayer): Contour line layer.
         index_interval (float): Interval for thick index contours (default 50 m).
         field_name (str): Elevation attribute field name.
+        label_mode (str): Elevation label mode (``LABEL_NONE`` / ``LABEL_INDEX`` / ``LABEL_ALL``).
     """
     root_rule = QgsRuleBasedRenderer.Rule(None)
 
@@ -41,7 +132,7 @@ def style_contour_layer(contour_layer, index_interval=50.0, field_name="ELEV"):
         {"color": "#5C4033", "width": "0.55", "line_style": "solid"}
     )
     index_rule = QgsRuleBasedRenderer.Rule(index_sym)
-    index_rule.setLabel(f"計曲線 ({int(index_interval)}m)")
+    index_rule.setLabel(f"Index contour ({int(index_interval)} m)")
     index_rule.setFilterExpression(f'"{field_name}" % {int(index_interval)} = 0')
     root_rule.appendChild(index_rule)
 
@@ -49,11 +140,17 @@ def style_contour_layer(contour_layer, index_interval=50.0, field_name="ELEV"):
         {"color": "#8B7355", "width": "0.22", "line_style": "solid"}
     )
     inter_rule = QgsRuleBasedRenderer.Rule(inter_sym)
-    inter_rule.setLabel("主曲線")
+    inter_rule.setLabel("Intermediate contour")
     inter_rule.setIsElse(True)
     root_rule.appendChild(inter_rule)
 
     contour_layer.setRenderer(QgsRuleBasedRenderer(root_rule))
+    apply_contour_labels(
+        contour_layer,
+        index_interval=index_interval,
+        field_name=field_name,
+        mode=label_mode,
+    )
     contour_layer.triggerRepaint()
 
 
@@ -63,6 +160,7 @@ def generate_contours(
     index_interval=50.0,
     output_path=None,
     field_name="ELEV",
+    label_mode=LABEL_INDEX,
 ):
     """Generate styled contour lines from a DEM into a physical GeoPackage via gdal:contour.
 
@@ -103,11 +201,16 @@ def generate_contours(
         },
     )
     out = result["OUTPUT"]
-    layer = QgsVectorLayer(out, f"等高線_{int(interval)}m", "ogr")
+    layer = QgsVectorLayer(out, f"Contours_{int(interval)}m", "ogr")
     if not layer.isValid():
         raise RuntimeError(f"Failed to load generated contour layer from {out}")
-    layer.setName(f"等高線_{int(interval)}m")
-    style_contour_layer(layer, index_interval=index_interval, field_name=field_name)
+    layer.setName(f"Contours_{int(interval)}m")
+    style_contour_layer(
+        layer,
+        index_interval=index_interval,
+        field_name=field_name,
+        label_mode=label_mode,
+    )
     return layer
 
 
@@ -155,7 +258,7 @@ def generate_hillshade(
             "OUTPUT": out_target,
         },
     )
-    layer = QgsRasterLayer(result["OUTPUT"], "陰影起伏")
+    layer = QgsRasterLayer(result["OUTPUT"], "Hillshade")
     if not layer.isValid():
         raise RuntimeError(f"Failed to load hillshade layer from {result['OUTPUT']}")
     if layer.renderer() is not None:
@@ -172,7 +275,82 @@ def _dem_cache_key(dem_source):
     return hashlib.sha256(raw).hexdigest()[:12]
 
 
-def extract_streams(dem_layer, threshold=500, output_dir=None, use_cache=True):
+def mask_flat_stream_cells(stream_raster_path, dem_path, output_path, min_slope_deg):
+    """Remove stream cells whose local DEM slope is below ``min_slope_deg``.
+
+    Flow accumulation on plains routes water along arbitrary paths, producing
+    stream lines where no real channel exists. Masking by slope drops them.
+    The DEM is resampled (bilinear) onto the stream raster grid before the slope
+    is computed, so the two rasters need not share a grid.
+
+    Args:
+        stream_raster_path (str): Stream raster (positive ids on stream cells).
+        dem_path (str): Projected DEM (horizontal and vertical units in metres).
+        output_path (str): Output Int32 GeoTIFF (masked cells are nodata = 0).
+        min_slope_deg (float): Slope threshold in degrees.
+
+    Returns:
+        int: Number of stream cells kept.
+    """
+    import numpy as np
+    from osgeo import gdal
+
+    stream_ds = gdal.Open(stream_raster_path)
+    if stream_ds is None:
+        raise RuntimeError(f"Cannot open stream raster: {stream_raster_path}")
+    band = stream_ds.GetRasterBand(1)
+    stream = band.ReadAsArray()
+    nodata = band.GetNoDataValue()
+    gt = stream_ds.GetGeoTransform()
+    cols, rows = stream_ds.RasterXSize, stream_ds.RasterYSize
+    xmin = gt[0]
+    ymax = gt[3]
+    xmax = xmin + gt[1] * cols
+    ymin = ymax + gt[5] * rows
+
+    dem_ds = gdal.Warp(
+        "",
+        dem_path,
+        format="MEM",
+        width=cols,
+        height=rows,
+        outputBounds=(xmin, ymin, xmax, ymax),
+        resampleAlg="bilinear",
+        dstNodata=-9999.0,
+        outputType=gdal.GDT_Float32,
+    )
+    if dem_ds is None:
+        raise RuntimeError(f"Cannot resample DEM onto stream grid: {dem_path}")
+    dem = dem_ds.GetRasterBand(1).ReadAsArray().astype("float64")
+    dem[dem <= -9998.0] = np.nan
+
+    dz_dy, dz_dx = np.gradient(dem, abs(gt[5]), gt[1])
+    slope_deg = np.degrees(np.arctan(np.hypot(dz_dx, dz_dy)))
+
+    is_stream = stream > 0
+    if nodata is not None:
+        is_stream &= stream != nodata
+    # NaN slope (nodata neighbourhood) compares False and is dropped.
+    keep = is_stream & (slope_deg >= float(min_slope_deg))
+
+    out = np.where(keep, stream, 0).astype("int32")
+    driver = gdal.GetDriverByName("GTiff")
+    out_ds = driver.Create(output_path, cols, rows, 1, gdal.GDT_Int32)
+    out_ds.SetGeoTransform(gt)
+    out_ds.SetProjection(stream_ds.GetProjection())
+    out_band = out_ds.GetRasterBand(1)
+    out_band.SetNoDataValue(0)
+    out_band.WriteArray(out)
+    out_band.FlushCache()
+    out_ds = None
+    stream_ds = None
+    dem_ds = None
+    return int(keep.sum())
+
+
+def extract_streams(
+    dem_layer, threshold=500, output_dir=None, use_cache=True, min_slope=2.0
+):
     """Extract stream network from DEM via r.fill.dir -> r.watershed -> r.to.vect.
 
     Caches the sink-filled DEM (``dem_filled_<hash>.tif``) keyed by DEM path and
@@ -183,6 +361,8 @@ def extract_streams(dem_layer, threshold=500, output_dir=None, use_cache=True):
         threshold (int): Minimum watershed accumulation threshold in cells.
         output_dir (str, optional): Directory for intermediate/output files.
         use_cache (bool): Reuse cached filled DEM if available (default True).
+        min_slope (float): Stream cells on terrain flatter than this slope
+            (degrees) are removed, so plains get no stream lines. 0 disables.
 
     Returns:
         QgsVectorLayer: Styled stream LineString vector layer.
@@ -231,10 +411,23 @@ def extract_streams(dem_layer, threshold=500, output_dir=None, use_cache=True):
         },
     )
 
+    stream_input = ws_res["stream"]
+    if min_slope and float(min_slope) > 0:
+        masked_path = os.path.join(work_dir, "streams_masked.tif")
+        kept = mask_flat_stream_cells(
+            stream_input, dem_layer.source(), masked_path, float(min_slope)
+        )
+        log_info(f"Stream cells kept after slope mask (>= {min_slope} deg): {kept}")
+        if kept == 0:
+            raise RuntimeError(
+                "平地除外の傾斜閾値で全ての沢が除外されました。閾値を下げてください。"
+            )
+        stream_input = masked_path
+
     vect_res = processing.run(
         alg_tovect,
         {
-            "input": ws_res["stream"],
+            "input": stream_input,
             "type": 0,  # line
             "column": "value",
             "-s": True,
@@ -242,7 +435,7 @@ def extract_streams(dem_layer, threshold=500, output_dir=None, use_cache=True):
         },
     )
 
-    layer = QgsVectorLayer(vect_res["output"], "沢・水系", "ogr")
+    layer = QgsVectorLayer(vect_res["output"], "Streams", "ogr")
     if not layer.isValid():
         raise RuntimeError(f"Failed to load stream vector layer from {vect_res['output']}")
 
@@ -284,6 +477,116 @@ def _overpass_json_to_geojson(overpass_data):
     return {"type": "FeatureCollection", "features": features}
 
 
+class OverpassError(RuntimeError):
+    """Raised when every Overpass endpoint failed."""
+
+
+def _bbox_area_km2(bbox):
+    """Approximate area (km2) of a WGS84 degree bounding box."""
+    mid_lat = (bbox.yMinimum() + bbox.yMaximum()) / 2.0
+    width_km = abs(bbox.width()) * 111.32 * math.cos(math.radians(mid_lat))
+    height_km = abs(bbox.height()) * 110.57
+    return width_km * height_km
+
+
+def compute_overpass_timeout(area_km2, base=15):
+    """Extend the base timeout (s) for larger areas: +0.25 s per km2, at most +45 s."""
+    return int(base + min(45.0, max(0.0, area_km2) * 0.25))
+
+
+def _query_overpass(query, timeout, endpoints=OVERPASS_ENDPOINTS):
+    """POST ``query`` to each Overpass endpoint in turn and return the parsed JSON.
+
+    Raises:
+        OverpassError: All endpoints failed. The message lists each failure
+            (exception class and text) so the cause can be told apart.
+    """
+    data = urllib.parse.urlencode({"data": query}).encode("utf-8")
+    errors = []
+    for endpoint in endpoints:
+        req = urllib.request.Request(
+            endpoint,
+            data=data,
+            headers={"User-Agent": "GeolRouteMapper-QGIS-Plugin/0.1"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+            log_error(f"Overpass request failed at {endpoint} ({type(exc).__name__})", exc)
+            errors.append(f"{type(exc).__name__}: {exc}")
+    raise OverpassError(" / ".join(errors))
+
+
+def _prepare_local_roads(path, dem_layer, work_dir, iface=None):
+    """Load a local road file, clip it to the DEM extent and match the DEM CRS.
+
+    Returns:
+        QgsVectorLayer | None: Prepared layer (possibly invalid when the file cannot
+        be read, so the caller can report it), or None when no road lies inside the DEM.
+    """
+    layer = QgsVectorLayer(path, "Roads_Local", "ogr")
+    if not layer.isValid():
+        return layer
+    if not layer.crs().isValid():
+        layer.setCrs(QgsCoordinateReferenceSystem("EPSG:4326"))
+        notify_user(
+            iface,
+            "GeolRouteMapper",
+            "道路ファイルの座標系が不明なため、EPSG:4326 として扱います。",
+            level=Qgis.Warning,
+            duration=8,
+        )
+
+    dem_crs = dem_layer.crs()
+    ext = dem_layer.extent()
+    try:
+        clipped = processing.run(
+            "native:extractbyextent",
+            {
+                "INPUT": layer,
+                "EXTENT": (
+                    f"{ext.xMinimum()},{ext.xMaximum()},{ext.yMinimum()},{ext.yMaximum()}"
+                    f" [{dem_crs.authid()}]"
+                ),
+                "CLIP": False,
+                "OUTPUT": os.path.join(work_dir, "roads_local_clipped.gpkg"),
+            },
+        )["OUTPUT"]
+        result = QgsVectorLayer(clipped, "Roads_Local", "ogr")
+        if result.isValid() and layer.crs() != dem_crs:
+            reprojected = processing.run(
+                "native:reprojectlayer",
+                {
+                    "INPUT": result,
+                    "TARGET_CRS": dem_crs,
+                    "OUTPUT": os.path.join(work_dir, "roads_local_reprojected.gpkg"),
+                },
+            )["OUTPUT"]
+            result = QgsVectorLayer(reprojected, "Roads_Local", "ogr")
+    except Exception as exc:  # processing failures vary by backend
+        log_error("Local road clip/reproject failed; using the file as is", exc)
+        notify_user(
+            iface,
+            "GeolRouteMapper",
+            "道路ファイルの範囲切り出し・座標変換に失敗したため、元のファイルをそのまま使います。",
+            level=Qgis.Warning,
+            duration=8,
+        )
+        return layer
+
+    if result.isValid() and result.featureCount() == 0:
+        notify_user(
+            iface,
+            "GeolRouteMapper",
+            "選択した道路ファイルに、DEM の範囲内の道路がありませんでした。道路なしで生成します。",
+            level=Qgis.Warning,
+            duration=10,
+        )
+        return None
+    return result
+
+
 def fetch_osm_roads(
     dem_layer,
     timeout=15,
@@ -311,59 +614,78 @@ def fetch_osm_roads(
     xform = QgsCoordinateTransform(dem_layer.crs(), wgs84, QgsProject.instance())
     bbox = xform.transformBoundingBox(dem_layer.extent())
 
+    area_km2 = _bbox_area_km2(bbox)
+    if area_km2 > MAX_RECOMMENDED_AREA_KM2:
+        notify_user(
+            iface,
+            "GeolRouteMapper",
+            f"DEM の範囲が約 {area_km2:.0f} km² と広く、OSM 道路の取得に時間がかかるか失敗する可能性があります。",
+            level=Qgis.Warning,
+            duration=8,
+        )
+    effective_timeout = compute_overpass_timeout(area_km2, timeout)
+
     query = (
-        f"[out:json][timeout:{int(timeout)}];"
+        f"[out:json][timeout:{effective_timeout}];"
         f'(way["highway"]({bbox.yMinimum():.6f},{bbox.xMinimum():.6f},'
         f"{bbox.yMaximum():.6f},{bbox.xMaximum():.6f}););"
         "out body;>;out skel qt;"
     )
-    data = urllib.parse.urlencode({"data": query}).encode("utf-8")
-    req = urllib.request.Request(
-        OVERPASS_ENDPOINT,
-        data=data,
-        headers={"User-Agent": "GeolRouteMapper-QGIS-Plugin/0.1"},
-    )
 
     road_layer = None
     try:
-        log_info(f"Querying Overpass API for roads in bbox {bbox.toString(4)}")
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
+        log_info(
+            f"Querying Overpass API for roads in bbox {bbox.toString(4)} "
+            f"(area {area_km2:.1f} km2, timeout {effective_timeout} s)"
+        )
+        payload = _query_overpass(query, effective_timeout)
         geojson = _overpass_json_to_geojson(payload)
         with open(road_geojson_path, "w", encoding="utf-8", newline="\n") as f:
             json.dump(geojson, f, ensure_ascii=False)
-        road_layer = QgsVectorLayer(road_geojson_path, "道路_OSM", "ogr")
-    except (
-        urllib.error.URLError,
-        urllib.error.HTTPError,
-        TimeoutError,
-        OSError,
-        ValueError,
-    ) as exc:
+        road_layer = QgsVectorLayer(road_geojson_path, "Roads_OSM", "ogr")
+    except (OverpassError, ValueError, KeyError) as exc:
         log_error("Overpass API request failed; switching to local file fallback", exc)
         notify_user(
             iface,
             "GeolRouteMapper",
-            f"Overpass API取得に失敗しました（{exc}）。ローカルの道路ベクタファイル（GeoJSON/GML）を選択してください。",
+            f"Overpass API取得に失敗しました（{exc}）。ローカルの道路ベクタファイル"
+            f"（{LOCAL_ROAD_FORMATS_TEXT}）を選択してください。",
             level=Qgis.Warning,
             duration=10,
         )
-        if fallback_file_picker is not None:
-            local_path = fallback_file_picker()
-            if local_path:
-                road_layer = QgsVectorLayer(local_path, "道路_ローカル", "ogr")
+        local_path = fallback_file_picker() if fallback_file_picker is not None else ""
+        if local_path:
+            road_layer = _prepare_local_roads(local_path, dem_layer, work_dir, iface)
+        else:
+            notify_user(
+                iface,
+                "GeolRouteMapper",
+                "道路ファイルが選択されなかったため、道路なしでベースマップを生成します。",
+                level=Qgis.Info,
+                duration=6,
+            )
+            return None
 
-    if road_layer is not None and road_layer.isValid():
-        road_sym = QgsLineSymbol.createSimple(
-            {"color": "#D95F02", "width": "0.50", "line_style": "solid"}
-        )
-        road_layer.setRenderer(QgsSingleSymbolRenderer(road_sym))
-        road_layer.triggerRepaint()
-        return road_layer
+    if road_layer is None:
+        return None
 
-    if road_layer is not None and not road_layer.isValid():
+    if not road_layer.isValid():
         log_error("Loaded road vector layer is invalid.")
-    return None
+        notify_user(
+            iface,
+            "GeolRouteMapper",
+            "道路レイヤを読み込めませんでした。道路なしで生成します。ファイルの形式と内容を確認してください。",
+            level=Qgis.Critical,
+            duration=10,
+        )
+        return None
+
+    road_sym = QgsLineSymbol.createSimple(
+        {"color": "#D95F02", "width": "0.50", "line_style": "solid"}
+    )
+    road_layer.setRenderer(QgsSingleSymbolRenderer(road_sym))
+    road_layer.triggerRepaint()
+    return road_layer
 
 
 def create_basemap_groups(
@@ -374,8 +696,9 @@ def create_basemap_groups(
     index_interval=50.0,
     field_name="ELEV",
     project=None,
+    label_mode=LABEL_INDEX,
 ):
-    """Register 'ベースマップ_等高線のみ' and 'ベースマップ_沢・道入り' groups.
+    """Register 'Basemap_Contours_Only' and 'Basemap_Streams_Roads' groups.
 
     Creates a separate ``QgsVectorLayer`` instance from ``contour_layer.source()``
     for the second group (avoiding ``clone()`` on memory layers) and re-applies
@@ -389,6 +712,8 @@ def create_basemap_groups(
         index_interval (float): Index contour interval for re-styling.
         field_name (str): Elevation field name for re-styling.
         project (QgsProject, optional): Target QGIS project (defaults to instance()).
+        label_mode (str): Label mode re-applied to the contour layer of group 2; the
+            group 1 layer keeps the mode it was generated with.
 
     Returns:
         tuple[QgsLayerTreeGroup, QgsLayerTreeGroup]: The two created layer groups.
@@ -396,8 +721,8 @@ def create_basemap_groups(
     proj = project or QgsProject.instance()
     root = proj.layerTreeRoot()
 
-    group_names = ("ベースマップ_等高線のみ", "ベースマップ_沢・道入り")
-    for name in group_names:
+    group_names = BASEMAP_GROUP_NAMES
+    for name in group_names + LEGACY_BASEMAP_GROUP_NAMES:
         existing = root.findGroup(name)
         if existing is not None:
             root.removeChildNode(existing)
@@ -417,7 +742,10 @@ def create_basemap_groups(
         contour_copy = contour_layer.clone()
         contour_copy.setName(contour_layer.name())
     style_contour_layer(
-        contour_copy, index_interval=index_interval, field_name=field_name
+        contour_copy,
+        index_interval=index_interval,
+        field_name=field_name,
+        label_mode=label_mode,
     )
 
     if road_layer is not None and road_layer.isValid():

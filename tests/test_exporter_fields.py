@@ -1,0 +1,56 @@
+# -*- coding: utf-8 -*-
+"""QgsField creation must not emit the QVariant deprecation warning (T-021)."""
+
+import os
+import sys
+import unittest
+import warnings
+
+_PLUGIN_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_PARENT_DIR = os.path.dirname(_PLUGIN_DIR)
+if _PARENT_DIR not in sys.path:
+    sys.path.insert(0, _PARENT_DIR)
+
+_QGIS_PREFIX = os.environ.get("QGIS_PREFIX_PATH", r"C:\Program Files\QGIS 3.44.15\apps\qgis-ltr")
+_PROCESSING_PATH = os.path.join(_QGIS_PREFIX, "python", "plugins")
+if os.path.isdir(_PROCESSING_PATH) and _PROCESSING_PATH not in sys.path:
+    sys.path.append(_PROCESSING_PATH)
+
+from qgis.PyQt.QtCore import QVariant  # noqa: E402
+from qgis.core import QgsApplication, QgsVectorLayer  # noqa: E402
+
+from geol_route_mapper.core import exporter  # noqa: E402
+
+
+class ExporterFieldTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # One QgsApplication per process: re-initialising after exitQgis() crashes.
+        cls.qgs = QgsApplication.instance()
+        if cls.qgs is None:
+            cls.qgs = QgsApplication([], False)
+            cls.qgs.initQgis()
+
+    def test_make_field_types_and_length(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            text = exporter._make_field("stroke_color", "string", 16)
+            number = exporter._make_field("stroke_width", "double")
+        self.assertEqual(text.name(), "stroke_color")
+        self.assertEqual(text.length(), 16)
+        self.assertEqual(text.type(), QVariant.String)
+        self.assertEqual(number.type(), QVariant.Double)
+
+    def test_clone_with_style_attributes_emits_no_deprecation(self):
+        layer = QgsVectorLayer("LineString?crs=EPSG:32654&field=id:integer", "l", "memory")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            clone = exporter._clone_with_style_attributes(layer, stratum_name="s")
+        names = [f.name() for f in clone.fields()]
+        self.assertIn("stroke_color", names)
+        self.assertIn("stroke_width", names)
+        self.assertIn("stratum_name", names)
+
+
+if __name__ == "__main__":
+    unittest.main()

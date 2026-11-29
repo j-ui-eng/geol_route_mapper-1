@@ -4,7 +4,7 @@
 import os
 import tempfile
 
-from qgis.PyQt.QtCore import Qt
+from qgis.PyQt.QtCore import QSettings, Qt
 from qgis.PyQt.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -33,13 +33,19 @@ from qgis.PyQt.QtWidgets import (
 )
 from qgis.core import (
     Qgis,
+    QgsCoordinateReferenceSystem,
+    QgsCoordinateTransform,
     QgsMapLayerProxyModel,
     QgsProject,
     QgsVectorLayer,
 )
-from qgis.gui import QgsMapLayerComboBox
+from qgis.gui import QgsMapLayerComboBox, QgsMapToolEmitPoint
 
 from ..core.basemap_generator import (
+    LABEL_ALL,
+    LABEL_INDEX,
+    LABEL_NONE,
+    LOCAL_ROAD_FILE_FILTER,
     create_basemap_groups,
     extract_streams,
     fetch_osm_roads,
@@ -52,24 +58,47 @@ from ..core.structure_modeler import (
     create_dip_constrained_stratum_raster,
     create_planar_stratum_raster,
     default_trials_dir,
+    extract_cross_section_profile,
     extract_stratum_contours_and_boundary,
     load_trial_json,
     register_hypothesis_group,
     save_trial_json,
 )
 from ..core.utils import ensure_projected_dem, log_error, notify_user
+from .guide import DemGuideDialog
+from .profile_dialog import ProfileDialog
+
+PRIMARY_BUTTON_STYLE = (
+    "QPushButton { background-color: #2E5E4E; color: #FFFFFF; border: none;"
+    " border-radius: 4px; padding: 7px 14px; font-weight: 600; }"
+    "QPushButton:hover { background-color: #3A7562; }"
+    "QPushButton:pressed { background-color: #244B3E; }"
+    "QPushButton:disabled { background-color: #9AA8A2; color: #E6ECE9; }"
+)
+
+
+def _style_primary(button):
+    """Give a main-action button the accent style."""
+    button.setStyleSheet(PRIMARY_BUTTON_STYLE)
+    button.setCursor(Qt.PointingHandCursor)
 
 
 class GeolRouteMapperDockWidget(QDockWidget):
     """Main DockWidget providing Basemap, Structure Modeling, and Export tabs."""
 
-    TRIAL_GROUP_PREFIX = "試行_"
+    TRIAL_GROUP_PREFIX = "Trial_"
+    # Prefixes scanned for hypothesis groups; the Japanese one is from older projects.
+    TRIAL_GROUP_PREFIXES = ("Trial_", "試行_")
 
     def __init__(self, iface, parent=None):
         super().__init__("GeolRouteMapper", parent)
         self.iface = iface
         self.setObjectName("GeolRouteMapperDockWidget")
         self._hypothesis_counter = 0
+        self._trial_rasters = {}  # group name -> {dem, stratum, crs}
+        self._section_tool = None
+        self._section_points = []
+        self._prev_map_tool = None
 
         self._build_ui()
         self._connect_layer_tree_sync()
@@ -102,6 +131,11 @@ class GeolRouteMapperDockWidget(QDockWidget):
         tab = QWidget()
         form = QFormLayout(tab)
 
+        self.bm_guide_btn = QPushButton("使い方 / DEM の追加方法", tab)
+        self.bm_guide_btn.setToolTip("DEM の入手から、QGIS への追加、生成までの手順を表示します。")
+        self.bm_guide_btn.clicked.connect(self._show_dem_guide)
+        form.addRow(self.bm_guide_btn)
+
         self.bm_dem_combo = QgsMapLayerComboBox(tab)
         self.bm_dem_combo.setFilters(QgsMapLayerProxyModel.RasterLayer)
         form.addRow("入力DEM:", self.bm_dem_combo)
@@ -118,11 +152,29 @@ class GeolRouteMapperDockWidget(QDockWidget):
         self.bm_index_interval.setSuffix(" m")
         form.addRow("計曲線間隔:", self.bm_index_interval)
 
+        self.bm_label_mode = QComboBox(tab)
+        self.bm_label_mode.addItem("計曲線のみ", LABEL_INDEX)
+        self.bm_label_mode.addItem("全等高線", LABEL_ALL)
+        self.bm_label_mode.addItem("表示しない", LABEL_NONE)
+        self.bm_label_mode.setToolTip("等高線に標高の数字を一定間隔で表示します。")
+        form.addRow("標高ラベル:", self.bm_label_mode)
+
         self.bm_stream_threshold = QSpinBox(tab)
         self.bm_stream_threshold.setRange(10, 100000)
         self.bm_stream_threshold.setValue(500)
         self.bm_stream_threshold.setSuffix(" cells")
         form.addRow("集水域閾値 (沢):", self.bm_stream_threshold)
+
+        self.bm_stream_min_slope = QDoubleSpinBox(tab)
+        self.bm_stream_min_slope.setRange(0.0, 30.0)
+        self.bm_stream_min_slope.setDecimals(1)
+        self.bm_stream_min_slope.setSingleStep(0.5)
+        self.bm_stream_min_slope.setValue(2.0)
+        self.bm_stream_min_slope.setSuffix(" °")
+        self.bm_stream_min_slope.setToolTip(
+            "この傾斜より緩い場所（平野部）の沢筋を除外します。0 で無効。"
+        )
+        form.addRow("平地除外の傾斜閾値 (沢):", self.bm_stream_min_slope)
 
         self.bm_add_hillshade = QCheckBox(
             "陰影起伏ラスタを追加（不透明度40%）", tab
@@ -135,37 +187,60 @@ class GeolRouteMapperDockWidget(QDockWidget):
         form.addRow(self.bm_fetch_roads)
 
         self.bm_run_btn = QPushButton("ベースマップ2グループを生成", tab)
+        _style_primary(self.bm_run_btn)
         self.bm_run_btn.clicked.connect(self._on_generate_basemap)
         form.addRow(self.bm_run_btn)
 
         return tab
 
+    def _show_dem_guide(self):
+        DemGuideDialog(self).exec_()
+
+    def _notify_missing_dem(self):
+        """Tell the user to pick a DEM, with a button that opens the guide."""
+        bar = self.iface.messageBar() if self.iface is not None else None
+        if bar is None:
+            return
+        item = bar.createMessage("GeolRouteMapper", "DEMレイヤを選択してください。")
+        button = QPushButton("DEM の追加方法を見る")
+        button.clicked.connect(self._show_dem_guide)
+        item.layout().addWidget(button)
+        bar.pushWidget(item, Qgis.Warning, 10)
+
     def _pick_local_road_file(self):
+        settings = QSettings()
+        last_dir = settings.value("GeolRouteMapper/last_road_dir", "")
         path, _ = QFileDialog.getOpenFileName(
             self,
             "ローカル道路ベクタファイルを選択",
-            "",
-            "Vector Files (*.geojson *.json *.gml *.gpkg);;All Files (*)",
+            last_dir or "",
+            LOCAL_ROAD_FILE_FILTER,
         )
+        if path:
+            settings.setValue("GeolRouteMapper/last_road_dir", os.path.dirname(path))
         return path
 
     def _on_generate_basemap(self):
         dem = self.bm_dem_combo.currentLayer()
         if dem is None:
-            notify_user(self.iface, "GeolRouteMapper", "DEMレイヤを選択してください。")
+            self._notify_missing_dem()
             return
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             proj_dem = ensure_projected_dem(dem, iface=self.iface)
             c_interval = self.bm_contour_interval.value()
             i_interval = self.bm_index_interval.value()
+            label_mode = self.bm_label_mode.currentData()
             contours = generate_contours(
                 proj_dem,
                 interval=c_interval,
                 index_interval=i_interval,
+                label_mode=label_mode,
             )
             streams = extract_streams(
-                proj_dem, threshold=self.bm_stream_threshold.value()
+                proj_dem,
+                threshold=self.bm_stream_threshold.value(),
+                min_slope=self.bm_stream_min_slope.value(),
             )
             hillshade = (
                 generate_hillshade(proj_dem, opacity=0.40)
@@ -186,11 +261,13 @@ class GeolRouteMapperDockWidget(QDockWidget):
                 road_layer=roads,
                 hillshade_layer=hillshade,
                 index_interval=i_interval,
+                label_mode=label_mode,
             )
             notify_user(
                 self.iface,
                 "GeolRouteMapper",
-                "ベースマップ（「等高線のみ」「沢・道入り」）を生成しました。",
+                "ベースマップ（「等高線のみ」「沢・道入り」）を生成しました。"
+                + ("" if roads is not None or not self.bm_fetch_roads.isChecked() else "（道路なし）"),
                 level=Qgis.Success,
                 duration=5,
             )
@@ -217,7 +294,7 @@ class GeolRouteMapperDockWidget(QDockWidget):
         self.st_dem_combo.setFilters(QgsMapLayerProxyModel.RasterLayer)
         top_form.addRow("入力DEM:", self.st_dem_combo)
 
-        self.st_model_name = QLineEdit("単斜仮説", tab)
+        self.st_model_name = QLineEdit("Monoclinic", tab)
         top_form.addRow("モデル名:", self.st_model_name)
 
         self.st_contour_interval = QDoubleSpinBox(tab)
@@ -246,6 +323,7 @@ class GeolRouteMapperDockWidget(QDockWidget):
 
         action_row = QHBoxLayout()
         self.st_run_btn = QPushButton("地層等高線・境界線 (ΔZ=0) を作図", tab)
+        _style_primary(self.st_run_btn)
         self.st_run_btn.clicked.connect(self._on_run_structure_model)
         self.st_load_json_btn = QPushButton("試行JSONから再読込・再描画", tab)
         self.st_load_json_btn.clicked.connect(self._on_load_trial_json)
@@ -261,8 +339,161 @@ class GeolRouteMapperDockWidget(QDockWidget):
         self.st_hyp_btn_group.setExclusive(True)
         hyp_layout.addWidget(self.st_hyp_list)
         vbox.addWidget(hyp_box)
+        vbox.addWidget(self._build_profile_box(tab))
 
         return tab
+
+    def _build_profile_box(self, parent):
+        box = QGroupBox("断面プロファイル（選択中の仮説）", parent)
+        form = QFormLayout(box)
+
+        def coord_spin():
+            spin = QDoubleSpinBox(box)
+            spin.setRange(-1.0e9, 1.0e9)
+            spin.setDecimals(1)
+            return spin
+
+        self.pf_x1, self.pf_y1 = coord_spin(), coord_spin()
+        self.pf_x2, self.pf_y2 = coord_spin(), coord_spin()
+        start_row, end_row = QHBoxLayout(), QHBoxLayout()
+        for label, spin in (("X", self.pf_x1), ("Y", self.pf_y1)):
+            start_row.addWidget(QLabel(label, box))
+            start_row.addWidget(spin)
+        for label, spin in (("X", self.pf_x2), ("Y", self.pf_y2)):
+            end_row.addWidget(QLabel(label, box))
+            end_row.addWidget(spin)
+        form.addRow("始点 (m):", start_row)
+        form.addRow("終点 (m):", end_row)
+
+        self.pf_samples = QSpinBox(box)
+        self.pf_samples.setRange(10, 5000)
+        self.pf_samples.setValue(200)
+        self.pf_samples.setSuffix(" 点")
+        form.addRow("サンプル数:", self.pf_samples)
+
+        row = QHBoxLayout()
+        self.pf_pick_btn = QPushButton("地図上で2点指定", box)
+        self.pf_pick_btn.setToolTip("地図上で始点と終点を順にクリックします。")
+        self.pf_pick_btn.clicked.connect(self._start_section_pick)
+        self.pf_show_btn = QPushButton("断面を表示", box)
+        _style_primary(self.pf_show_btn)
+        self.pf_show_btn.clicked.connect(self._on_show_profile)
+        row.addWidget(self.pf_pick_btn)
+        row.addWidget(self.pf_show_btn)
+        form.addRow(row)
+        return box
+
+    def _active_trial_group(self):
+        """Name of the hypothesis group currently selected in the exclusive list."""
+        for btn in self.st_hyp_btn_group.buttons():
+            if btn.isChecked():
+                return btn.text()
+        return None
+
+    def _start_section_pick(self):
+        group = self._active_trial_group()
+        record = self._trial_rasters.get(group) if group else None
+        if record is None:
+            self._notify_no_profile_source(group)
+            return
+        canvas = self.iface.mapCanvas()
+        self._section_points = []
+        self._prev_map_tool = canvas.mapTool()
+        self._section_tool = QgsMapToolEmitPoint(canvas)
+        self._section_tool.canvasClicked.connect(self._on_section_click)
+        canvas.setMapTool(self._section_tool)
+        notify_user(
+            self.iface,
+            "GeolRouteMapper",
+            "地図上で断面の始点、終点の順にクリックしてください。",
+            level=Qgis.Info,
+            duration=6,
+        )
+
+    def _on_section_click(self, point, _button):
+        group = self._active_trial_group()
+        record = self._trial_rasters.get(group) if group else None
+        canvas = self.iface.mapCanvas()
+        if record is None:
+            self._finish_section_pick()
+            return
+        dem_crs = QgsCoordinateReferenceSystem(record["crs"])
+        xform = QgsCoordinateTransform(
+            canvas.mapSettings().destinationCrs(), dem_crs, QgsProject.instance()
+        )
+        mapped = xform.transform(point)
+        self._section_points.append(mapped)
+        if len(self._section_points) == 1:
+            self.pf_x1.setValue(mapped.x())
+            self.pf_y1.setValue(mapped.y())
+            return
+        self.pf_x2.setValue(mapped.x())
+        self.pf_y2.setValue(mapped.y())
+        self._finish_section_pick()
+
+    def _finish_section_pick(self):
+        canvas = self.iface.mapCanvas()
+        if self._section_tool is not None:
+            try:
+                self._section_tool.canvasClicked.disconnect(self._on_section_click)
+            except TypeError:
+                pass
+            if self._prev_map_tool is not None:
+                canvas.setMapTool(self._prev_map_tool)
+            else:
+                canvas.unsetMapTool(self._section_tool)
+        self._section_tool = None
+        self._section_points = []
+
+    def _notify_no_profile_source(self, group):
+        if group is None:
+            message = "断面を作るには、先に「地層等高線・境界線」を作図してください。"
+        else:
+            message = (
+                f"「{group}」はこのセッションで作図した仮説ではないため断面を作れません。"
+                "試行JSONから再読込・再描画してください。"
+            )
+        notify_user(self.iface, "GeolRouteMapper", message, level=Qgis.Warning)
+
+    def _on_show_profile(self):
+        group = self._active_trial_group()
+        record = self._trial_rasters.get(group) if group else None
+        if record is None:
+            self._notify_no_profile_source(group)
+            return
+        start = (self.pf_x1.value(), self.pf_y1.value())
+        end = (self.pf_x2.value(), self.pf_y2.value())
+        if start == end:
+            notify_user(
+                self.iface,
+                "GeolRouteMapper",
+                "始点と終点が同じ位置です。測線を指定してください。",
+                level=Qgis.Warning,
+            )
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            profile = extract_cross_section_profile(
+                record["dem"],
+                record["stratum"],
+                start,
+                end,
+                num_samples=self.pf_samples.value(),
+            )
+        except Exception as exc:
+            log_error("Cross-section profile failed", exc)
+            notify_user(
+                self.iface,
+                "GeolRouteMapper",
+                f"断面プロファイルの作成に失敗しました: {exc}",
+                level=Qgis.Critical,
+            )
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        ProfileDialog(
+            profile, title=f"断面プロファイル: {group}", iface=self.iface, parent=self
+        ).exec_()
 
     def _build_planar_page(self):
         page = QWidget()
@@ -394,7 +625,7 @@ class GeolRouteMapperDockWidget(QDockWidget):
         """Execute planar/curved modeling, register group, and optionally save JSON."""
         proj_dem = ensure_projected_dem(dem, iface=self.iface)
         self._hypothesis_counter += 1
-        model_name = (trial_data.get("model_name") or "仮説").strip()
+        model_name = (trial_data.get("model_name") or "hypothesis").strip()
         group_name = f"{self.TRIAL_GROUP_PREFIX}{self._hypothesis_counter:02d}_{model_name}"
 
         work_dir = tempfile.mkdtemp(prefix="geol_hyp_")
@@ -429,6 +660,12 @@ class GeolRouteMapperDockWidget(QDockWidget):
                     rbf_function=method,
                 )
 
+        self._trial_rasters[group_name] = {
+            "dem": proj_dem.source(),
+            "stratum": stratum_path,
+            "crs": proj_dem.crs().authid(),
+        }
+
         res = extract_stratum_contours_and_boundary(
             proj_dem.source(),
             stratum_path,
@@ -458,11 +695,11 @@ class GeolRouteMapperDockWidget(QDockWidget):
     def _on_run_structure_model(self):
         dem = self.st_dem_combo.currentLayer()
         if dem is None:
-            notify_user(self.iface, "GeolRouteMapper", "DEMレイヤを選択してください。")
+            self._notify_missing_dem()
             return
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            model_name = self.st_model_name.text().strip() or "仮説"
+            model_name = self.st_model_name.text().strip() or "hypothesis"
             c_interval = self.st_contour_interval.value()
             if self.st_radio_planar.isChecked():
                 trial_data = {
@@ -552,7 +789,7 @@ class GeolRouteMapperDockWidget(QDockWidget):
             QApplication.restoreOverrideCursor()
 
     def _apply_trial_data_to_ui(self, trial_data):
-        self.st_model_name.setText(str(trial_data.get("model_name", "仮説")))
+        self.st_model_name.setText(str(trial_data.get("model_name", "hypothesis")))
         self.st_contour_interval.setValue(float(trial_data.get("contour_interval", 10.0)))
         p = trial_data.get("params", {})
         if trial_data.get("mode") == "planar":
@@ -577,13 +814,13 @@ class GeolRouteMapperDockWidget(QDockWidget):
                     self.cv_table.setItem(r_idx, c_idx, QTableWidgetItem(str(val)))
 
     def sync_hypothesis_groups(self, active_group_name=None):
-        """Dynamically scan layerTreeRoot for 試行_* groups and sync radio list."""
+        """Dynamically scan layerTreeRoot for Trial_* groups and sync radio list."""
         root = QgsProject.instance().layerTreeRoot()
         found_groups = [
             child.name()
             for child in root.children()
             if hasattr(child, "findLayers")
-            and child.name().startswith(self.TRIAL_GROUP_PREFIX)
+            and child.name().startswith(self.TRIAL_GROUP_PREFIXES)
         ]
 
         if active_group_name is None:
@@ -619,11 +856,11 @@ class GeolRouteMapperDockWidget(QDockWidget):
             self.set_exclusive_hypothesis_visibility(active_group_name)
 
     def set_exclusive_hypothesis_visibility(self, active_group_name):
-        """Show only the selected 試行_* group and hide all other 試行_* groups."""
+        """Show only the selected Trial_* group and hide all other Trial_* groups."""
         root = QgsProject.instance().layerTreeRoot()
         for child in root.children():
             if hasattr(child, "findLayers") and child.name().startswith(
-                self.TRIAL_GROUP_PREFIX
+                self.TRIAL_GROUP_PREFIXES
             ):
                 child.setItemVisibilityChecked(child.name() == active_group_name)
 
@@ -655,6 +892,7 @@ class GeolRouteMapperDockWidget(QDockWidget):
         gj_layout.addLayout(dir_row)
 
         self.ex_geojson_btn = QPushButton("表示中の全ベクタレイヤを出力", gj_box)
+        _style_primary(self.ex_geojson_btn)
         self.ex_geojson_btn.clicked.connect(self._on_export_vector)
         gj_layout.addWidget(self.ex_geojson_btn)
         vbox.addWidget(gj_box)
@@ -687,6 +925,7 @@ class GeolRouteMapperDockWidget(QDockWidget):
         mb_form.addRow("出力先:", mb_file_row)
 
         self.ex_mbtiles_btn = QPushButton("表示中レイヤをMBTiles出力", mb_box)
+        _style_primary(self.ex_mbtiles_btn)
         self.ex_mbtiles_btn.clicked.connect(self._on_export_mbtiles)
         mb_form.addRow(self.ex_mbtiles_btn)
 

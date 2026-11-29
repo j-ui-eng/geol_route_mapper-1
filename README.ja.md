@@ -8,18 +8,28 @@
 
 1. **調査用ベースマップ自動生成（`core/basemap_generator.py`）**
    - 地理座標系（度単位）の DEM を入力した場合、自動で最寄りの WGS 84 UTM 投影座標系へ再投影します（`ensure_projected_dem()`）。
-   - **等高線**（`gdal:contour` + `QgsRuleBasedRenderer` による 50m 計曲線／10m 主曲線スタイル）、**陰影起伏**（`gdal:hillshade`、不透明度 40%）、**沢・水系**（GRASS `r.fill.dir` → `r.watershed` → `r.to.vect`、窪地埋め済み DEM キャッシュ対応）、**道路**（Overpass API タイムアウト 15 秒＋ローカル GeoJSON/GML フォールバック）を生成します。
-   - 「`ベースマップ_等高線のみ`」と「`ベースマップ_沢・道入り`」の 2 グループをレイヤパネルに登録します。
+   - **等高線**（`gdal:contour` + `QgsRuleBasedRenderer` による 50m 計曲線／10m 主曲線スタイル）、**陰影起伏**（`gdal:hillshade`、不透明度 40%）、**沢・水系**（GRASS `r.fill.dir` → `r.watershed` → `r.to.vect`、窪地埋め済み DEM キャッシュ対応）、**道路**（Overpass API 取得、失敗時はミラーを再試行し、さらに失敗したらローカルの GeoJSON / GML / GeoPackage / Shapefile / FlatGeobuf を選択。DEM 範囲で切り出し、DEM の座標系に変換）を生成します。沢は傾斜の緩い平野部を除外でき（既定 2°）、等高線には標高ラベルを一定間隔で表示します（計曲線のみ／全等高線／なし）。
+   - 「`Basemap_Contours_Only`」と「`Basemap_Streams_Roads`」の 2 グループをレイヤパネルに登録します。
 
 2. **地質構造モデリング・仮説比較（`core/structure_modeler.py`）**
    - **平面モデル（単斜構造）**: 基準露頭 $(x_0, y_0, z_0)$ と右手法則（RHR：傾斜方向を右手に見て北 0° 時計回り `0–360°`、傾斜角 `0–90°`）の走向・傾斜から地層標高ラスタ $Z_{\text{stratum}}$ を生成します（水平・垂直層のガード付き）。
    - **曲面モデル（褶曲・複数露頭）**: 各露頭の走向・傾斜（法線ベクトル勾配）を制約に組み込んだ**傾斜制約付き加重最小二乗補間**（`create_dip_constrained_stratum_raster`）と、座標ベースの `scipy.interpolate.Rbf`（`thin_plate`, `multiquadric`, `cubic`, `linear`）を選択できます。
    - 地層等高線および地質境界線（$\Delta Z = Z_{\text{terrain}} - Z_{\text{stratum}} = 0$）を作図し、2 点測線に沿った断面データ抽出関数（`extract_cross_section_profile()`）も備えています。
-   - 実行ごとに `試行_NN_<モデル名>` グループを作成し、ラジオボタンによる排他的表示切替と `geol_trials/trial_NN.json` への自動保存・再読込（再描画）を行います。
+   - 選択中の仮説の**断面プロファイル**（地表・地層面・ΔZ=0 の交点）を、測線の 2 点（座標入力または地図上クリック）から Matplotlib で表示し、CSV に保存できます。
+   - 実行ごとに `Trial_NN_<model name>` グループを作成し、ラジオボタンによる排他的表示切替と `geol_trials/trial_NN.json` への自動保存・再読込（再描画）を行います。
 
 3. **スマホ地図アプリ向け二段出力（`core/exporter.py`）**
    - **ベクタ一括出力**: 表示中のベクタレイヤを `EPSG:4326`（UTF-8）の **GeoJSON** または **FlatGeobuf** へ出力します（`QgsVectorFileWriter.writeAsVectorFormatV3` 使用）。出力時に `stroke_color`, `stroke_width`, `stratum_name` 属性を自動付与します。
    - **オフライン MBTiles 出力**: 表示中の背景・境界レイヤを `native:tilesxyzmbtiles` / `qgis:tilesxyzmbtiles` により単一の `.mbtiles`（デフォルト Z12–Z17）へ出力します。
+
+## 使い方：DEM の追加からベースマップ生成まで
+
+プラグインのパネル（タブ `1. ベースマップ生成`）の **「使い方 / DEM の追加方法」** ボタンからも、同じ手順を表示できます。
+
+1. **DEM を入手する**: 国土地理院「基盤地図情報 数値標高モデル」（日本国内、5 m / 10 m。JPGIS（GML）形式のため GeoTIFF へ変換が必要）、または JAXA ALOS AW3D30、Copernicus DEM（GeoTIFF）など。複数タイルは「仮想ラスタの構築」で 1 枚にまとめます。
+2. **QGIS に追加する**: メニュー **レイヤ → レイヤを追加 → ラスタレイヤを追加**（`Ctrl+Shift+R`）で DEM を追加し、レイヤのプロパティで座標系と値の範囲を確認します。
+3. **座標系**: 地理座標系（度）の DEM は UTM へ自動変換されます。事前の変換は不要です。
+4. **生成**: 「入力DEM」で追加した DEM を選び、間隔・沢の閾値・平地除外の傾斜閾値・標高ラベルを設定して「ベースマップ2グループを生成」を押します。
 
 ## 動作環境
 
@@ -60,6 +70,14 @@
 - `core/structure_modeler.py` — RHR 法線変換・平面／傾斜制約付き／RBF モデル・$\Delta Z = 0$ 抽出・断面プロファイル・試行 JSON 永続化
 - `core/exporter.py` — 属性付き GeoJSON / FlatGeobuf 出力・MBTiles 出力
 - `core/utils.py` — ログ・メッセージバー通知・Processing アルゴリズム解決・UTM 自動再投影
+- `ui/profile_dialog.py`, `core/profile_plot.py` — 断面プロファイルの表示・CSV 出力
+- `ui/guide.py` — DEM の追加方法ガイドダイアログ
+- `icons/icon.svg` — プラグインアイコン
 - `ui/main_dock.py` — 3 タブ構成ドック UI（`1. ベースマップ生成` / `2. 地層等高線・境界線試行` / `3. アプリ出力`）
+- `tests/` — 単体テスト（`test_stream_mask.py`: 平地の沢除外、`test_contour_labels.py`: 標高ラベル、`test_roads.py`: 道路取得とフォールバック、`test_exporter_fields.py`: フィールド生成）
 - `tests/test_structure_modeler.py` — 単体テスト（V 字谷の法則、傾斜制約付き断面、UTM 連続再投影、ベクタ/MBTiles 出力、JSON ラウンドトリップ）
 - `reinstall.bat`, `reinstall.ps1` — テスト・デプロイ・ZIP パッケージ化スクリプト
+
+## ライセンス
+
+MIT License。[LICENSE](LICENSE) を参照してください。

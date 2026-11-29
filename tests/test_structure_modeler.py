@@ -86,8 +86,11 @@ class TestStructureModeler(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.qgs = QgsApplication([], False)
-        cls.qgs.initQgis()
+        # One QgsApplication per process: re-initialising after exitQgis() crashes.
+        cls.qgs = QgsApplication.instance()
+        if cls.qgs is None:
+            cls.qgs = QgsApplication([], False)
+            cls.qgs.initQgis()
         Processing.initialize()
         cls.tmp_dir = tempfile.mkdtemp(prefix="geol_test_")
         cls.dem_path = os.path.join(cls.tmp_dir, "v_valley_dem.tif")
@@ -95,7 +98,8 @@ class TestStructureModeler(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        cls.qgs.exitQgis()
+        # The shared QgsApplication is left alive; the process exit releases it.
+        pass
 
     def test_strike_dip_validation(self):
         """RHR strike/dip validation rejects vertical (>=90) or out-of-range angles."""

@@ -8,18 +8,28 @@
 
 1. **Automated Survey Basemap Generation (`core/basemap_generator.py`)**
    - Automatically reprojects geographic-CRS DEMs to the local WGS 84 UTM zone (`ensure_projected_dem()`).
-   - Generates styled contours (`gdal:contour` + `QgsRuleBasedRenderer` for 50 m index / 10 m intermediate contours), hillshade (`gdal:hillshade`, 40% opacity), GRASS stream networks (`r.fill.dir` → `r.watershed` → `r.to.vect` with sink-filled DEM caching), and OSM roads via Overpass API (15 s timeout with local GeoJSON/GML fallback).
-   - Organizes layers into two groups: `ベースマップ_等高線のみ` and `ベースマップ_沢・道入り`.
+   - Generates styled contours (`gdal:contour` + `QgsRuleBasedRenderer` for 50 m index / 10 m intermediate contours), hillshade (`gdal:hillshade`, 40% opacity), GRASS stream networks (`r.fill.dir` → `r.watershed` → `r.to.vect` with sink-filled DEM caching), and OSM roads via Overpass API (retries a mirror on failure, then falls back to a local GeoJSON / GML / GeoPackage / Shapefile / FlatGeobuf file, clipped to the DEM extent and converted to the DEM CRS). Streams can skip flat plains (slope threshold, default 2°), and contours carry periodic elevation labels (index only / all / none).
+   - Organizes layers into two groups: `Basemap_Contours_Only` and `Basemap_Streams_Roads`.
 
 2. **Geological Structure Modeling & Hypothesis Comparison (`core/structure_modeler.py`)**
    - **Planar (monoclinal) model**: Computes stratum elevation $Z_{\text{stratum}}(x, y)$ from a reference outcrop $(x_0, y_0, z_0)$ and Right-Hand Rule (RHR) strike (`0–360°`) & dip (`0–90°`), guarding against horizontal/vertical singularities.
    - **Curved (folded) model**: Supports dip-constrained inverse-distance weighted least-squares tangent-plane blending (`create_dip_constrained_stratum_raster`) as well as coordinate-based `scipy.interpolate.Rbf` (`thin_plate`, `multiquadric`, `cubic`, `linear`).
    - Extracts stratum contours and geological boundaries ($\Delta Z = Z_{\text{terrain}} - Z_{\text{stratum}} = 0$), plus 2-point cross-section profiles (`extract_cross_section_profile()`).
-   - Registers each run as `試行_NN_<model_name>` with exclusive visibility toggling and automatic parameter persistence to `geol_trials/trial_NN.json` (with UI reload & redraw).
+   - Shows a **cross-section profile** (terrain, stratum surface and ΔZ = 0 crossings) for the selected hypothesis from a two-point section line (typed or clicked on the map) with Matplotlib, and saves it as CSV.
+   - Registers each run as `Trial_NN_<model_name>` with exclusive visibility toggling and automatic parameter persistence to `geol_trials/trial_NN.json` (with UI reload & redraw).
 
 3. **Two-Stage Mobile App Export (`core/exporter.py`)**
    - **Vector export**: Batch-exports visible vector layers to `EPSG:4326` UTF-8 **GeoJSON** or **FlatGeobuf** via `QgsVectorFileWriter.writeAsVectorFormatV3`, attaching `stroke_color`, `stroke_width`, and `stratum_name` attributes.
    - **Offline MBTiles export**: Packages visible map layers into a single `.mbtiles` file (default Z12–Z17) via `native:tilesxyzmbtiles` / `qgis:tilesxyzmbtiles`.
+
+## Usage: from adding a DEM to generating the basemap
+
+The same steps are shown in the panel via the **"使い方 / DEM の追加方法"** button on tab `1. ベースマップ生成`.
+
+1. **Get a DEM**: GSI "Fundamental Geospatial Data – DEM" (Japan, 5 m / 10 m; JPGIS (GML) must be converted to GeoTIFF), or JAXA ALOS AW3D30 / Copernicus DEM (GeoTIFF). Combine several tiles with *Build Virtual Raster*.
+2. **Add it to QGIS**: **Layer → Add Layer → Add Raster Layer** (`Ctrl+Shift+R`), then check the CRS and value range in the layer properties.
+3. **CRS**: a geographic-CRS (degrees) DEM is reprojected to UTM automatically; no preparation is needed.
+4. **Generate**: pick the DEM under "入力DEM", set the intervals, stream threshold, flat-terrain slope threshold and elevation labels, then press "ベースマップ2グループを生成".
 
 ## Requirements
 
@@ -59,6 +69,14 @@ This runs unit tests (`tests/test_structure_modeler.py`), deploys the plugin to 
 - `core/structure_modeler.py` — RHR normal conversion, planar & dip-constrained/RBF models, $\Delta Z = 0$ extraction, cross-section profile, trial JSON persistence
 - `core/exporter.py` — Styled GeoJSON / FlatGeobuf (`writeAsVectorFormatV3`) and MBTiles export
 - `core/utils.py` — Logging, message bar notifications, Processing algorithm resolver, UTM auto-reprojection
+- `ui/profile_dialog.py`, `core/profile_plot.py` — Cross-section profile dialog and CSV export
+- `ui/guide.py` — DEM setup guide dialog
+- `icons/icon.svg` — Plugin icon
 - `ui/main_dock.py` — 3-tab DockWidget UI (`1. ベースマップ生成`, `2. 地層等高線・境界線試行`, `3. アプリ出力`)
+- `tests/` — Unit tests (`test_stream_mask.py`: flat-terrain stream masking, `test_contour_labels.py`: elevation labels, `test_roads.py`: road fetching and fallback, `test_exporter_fields.py`: field creation)
 - `tests/test_structure_modeler.py` — Unit tests (Rule of Vs, dip-constrained profile, UTM reprojection, vector/MBTiles export, JSON round-trip)
 - `reinstall.bat`, `reinstall.ps1` — Test, deploy, and ZIP packaging scripts
+
+## License
+
+MIT License. See [LICENSE](LICENSE).

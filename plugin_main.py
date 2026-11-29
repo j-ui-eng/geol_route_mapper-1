@@ -1,7 +1,10 @@
 # -*- coding: utf-8 -*-
 """Main plugin controller for GeolRouteMapper."""
 
+import os
+
 from qgis.PyQt.QtCore import Qt
+from qgis.PyQt.QtGui import QIcon
 from qgis.PyQt.QtWidgets import QAction
 from qgis.core import Qgis, QgsMessageLog
 
@@ -13,6 +16,7 @@ class GeolRouteMapperPlugin:
     """QGIS Plugin implementation for GeolRouteMapper."""
 
     PLUGIN_NAME = "GeolRouteMapper"
+    ICON_PATH = os.path.join(os.path.dirname(__file__), "icons", "icon.svg")
 
     def __init__(self, iface):
         """Initialize plugin with QGIS interface.
@@ -27,7 +31,11 @@ class GeolRouteMapperPlugin:
     def initGui(self):
         """Create menu entries, toolbar icons, and dock widget."""
         try:
-            self.action = QAction(self.PLUGIN_NAME, self.iface.mainWindow())
+            icon = QIcon(self.ICON_PATH)
+            self.action = QAction(icon, self.PLUGIN_NAME, self.iface.mainWindow())
+            self.action.setToolTip(
+                "GeolRouteMapper: ベースマップ生成・地質構造モデリング・アプリ出力"
+            )
             self.action.setCheckable(True)
             self.action.triggered.connect(self.toggle_dock)
 

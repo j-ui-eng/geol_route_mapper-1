@@ -6,6 +6,7 @@ import os
 import processing
 from qgis.PyQt.QtCore import QVariant
 from qgis.core import (
+    Qgis,
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
     QgsFeature,
@@ -17,6 +18,26 @@ from qgis.core import (
 )
 
 from .utils import log_error, log_info, resolve_algorithm_id
+
+# QGIS 3.38+ expects QMetaType.Type for QgsField; older versions need QVariant.Type.
+_USE_QMETATYPE = Qgis.versionInt() >= 33800
+
+
+def _make_field(name, kind, length=0):
+    """Create a ``QgsField`` without the QVariant deprecation warning (QGIS 3.38+).
+
+    Args:
+        name (str): Field name.
+        kind (str): ``"string"`` or ``"double"``.
+        length (int): Field length (0 for default).
+    """
+    if _USE_QMETATYPE:
+        from qgis.PyQt.QtCore import QMetaType
+
+        type_id = {"string": QMetaType.Type.QString, "double": QMetaType.Type.Double}[kind]
+    else:
+        type_id = {"string": QVariant.String, "double": QVariant.Double}[kind]
+    return QgsField(name, type_id, len=length) if length else QgsField(name, type_id)
 
 
 def _sanitize_filename(name):
@@ -66,11 +87,11 @@ def _clone_with_style_attributes(layer, stratum_name=None):
     existing_names = {f.name() for f in existing_fields}
     new_fields = list(existing_fields)
     if "stroke_color" not in existing_names:
-        new_fields.append(QgsField("stroke_color", QVariant.String, len=16))
+        new_fields.append(_make_field("stroke_color", "string", 16))
     if "stroke_width" not in existing_names:
-        new_fields.append(QgsField("stroke_width", QVariant.Double))
+        new_fields.append(_make_field("stroke_width", "double"))
     if "stratum_name" not in existing_names:
-        new_fields.append(QgsField("stratum_name", QVariant.String, len=128))
+        new_fields.append(_make_field("stratum_name", "string", 128))
 
     prov.addAttributes(new_fields)
     mem_layer.updateFields()
