@@ -68,6 +68,7 @@ from ..core.attitude import (
     parse_attitude,
     parse_japanese_attitude,
 )
+from ..core.azimuth import azimuth_correction, corrected_params
 from ..core.coordinates import parse_latlon, split_pair
 from ..core.exporter import export_layers_to_vector, export_to_mbtiles
 from ..core.interpolation import ALPHA_DEFAULT, SIGMA_DEFAULT
@@ -110,6 +111,7 @@ from ..core.utils import (
 from .guide import DemGuideDialog
 from .map_tools import RectangleTool
 from .profile_dialog import ProfileDialog
+from .field_inputs import FieldInputMixin
 from .range_selector import RangeSelector
 
 # Ink on paper from the active palette, so light and dark themes both work.
@@ -176,7 +178,7 @@ class _CurrentPageStack(QStackedWidget):
         return False
 
 
-class GeolRouteMapperDockWidget(QDockWidget):
+class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
     """Main DockWidget providing Basemap, Structure Modeling, and Export tabs."""
 
     TRIAL_GROUP_PREFIX = "Trial_"
@@ -202,6 +204,7 @@ class GeolRouteMapperDockWidget(QDockWidget):
         self._line_crs = None
 
         self._build_ui()
+        self._setup_field_inputs()
         self._connect_layer_tree_sync()
         self.sync_hypothesis_groups()
 
@@ -252,6 +255,10 @@ class GeolRouteMapperDockWidget(QDockWidget):
         structure_column.setContentsMargins(0, 0, 0, 8)
         structure_column.setSpacing(8)
         structure_column.addWidget(structure_scroll)
+        self.st_status = QLabel(structure_page)
+        self.st_status.setWordWrap(True)
+        self.st_status.setContentsMargins(8, 0, 8, 0)
+        structure_column.addWidget(self.st_status)
         structure_column.addLayout(self._build_run_row(structure_page))
         self.tabs.addTab(structure_page, "2. 地層モデル")
         export_scroll = QScrollArea()
@@ -593,6 +600,16 @@ class GeolRouteMapperDockWidget(QDockWidget):
         self.st_coord_mode.addItem("DEM の座標系 (X, Y: m)", COORD_PROJECTED)
         _shrinkable(self.st_coord_mode)
         top_form.addRow("座標の入力:", self.st_coord_mode)
+        self.st_declination = QDoubleSpinBox(tab)
+        self.st_declination.setRange(-30.0, 30.0)
+        self.st_declination.setDecimals(1)
+        self.st_declination.setSingleStep(0.5)
+        self.st_declination.setSuffix(" °")
+        self.st_declination.setToolTip(
+            "走向が磁北基準のとき、偏角を西偏を正で入力します（国土地理院の値）。\n"
+            "クリノメーターで補正済みなら 0 にします。投影座標の真北とのずれは自動で補正します。"
+        )
+        top_form.addRow("磁気偏角 (西偏):", self.st_declination)
         self.st_coord_label = QLabel(tab)
         self.st_coord_label.setWordWrap(True)
         top_form.addRow(self.st_coord_label)
@@ -1145,6 +1162,9 @@ class GeolRouteMapperDockWidget(QDockWidget):
         del_btn.clicked.connect(self._remove_selected_table_row)
         btn_row.addWidget(add_btn)
         btn_row.addWidget(del_btn)
+        clear_btn = QPushButton("全消去", page)
+        clear_btn.clicked.connect(self._clear_table)
+        btn_row.addWidget(clear_btn)
         vbox.addLayout(btn_row)
 
         pick_row = QHBoxLayout()
@@ -1162,7 +1182,7 @@ class GeolRouteMapperDockWidget(QDockWidget):
         pick_row.addWidget(fill_z)
         vbox.addLayout(pick_row)
 
-        hint = QLabel("走向は RHR の数値か、N30E 50W のようなまとめ書きで入力します。", page)
+        hint = QLabel("走向は RHR の数値か N30E 50W で入力します。表計算ソフトから貼り付けできます。", page)
         hint.setWordWrap(True)
         vbox.addWidget(hint)
 
@@ -1462,6 +1482,8 @@ class GeolRouteMapperDockWidget(QDockWidget):
     def _set_line(self, line_xy, crs_authid):
         self._line_xy = line_xy
         self._line_crs = crs_authid
+        if hasattr(self, "st_status"):
+            self._update_run_status()
         self.pl_line_label.setText(
             "未使用（基準露頭を通る平面）"
             if line_xy is None
@@ -1577,8 +1599,9 @@ class GeolRouteMapperDockWidget(QDockWidget):
 
     def _remove_selected_table_row(self):
         row = self.cv_table.currentRow()
-        if row >= 0 and self.cv_table.rowCount() > 3:
+        if row >= 0 and self.cv_table.rowCount() > 1:
             self.cv_table.removeRow(row)
+            self._on_input_edited()
 
     def _read_curved_rows(self, require_attitudes=False):
         """Read outcrop rows from cv_table, skipping completely blank rows.
@@ -1641,7 +1664,10 @@ class GeolRouteMapperDockWidget(QDockWidget):
         work_dir = tempfile.mkdtemp(prefix="geol_hyp_")
         stratum_path = os.path.join(work_dir, f"{group_name}_stratum.tif")
         mode = trial_data["mode"]
-        p = trial_data["params"]
+        # Trials saved before this correction existed are redrawn unchanged.
+        p = corrected_params(
+            mode, trial_data["params"], trial_data.get("azimuth_correction_deg", 0.0)
+        )
 
         dem_path = proj_dem.source()
         extent = trial_data.get("extent")
@@ -1760,6 +1786,8 @@ class GeolRouteMapperDockWidget(QDockWidget):
         summary = self._summarise(trial_data)
         if worst_misfit is not None and worst_misfit >= 0.5:
             summary += f" 最大差 {worst_misfit:.1f} m"
+        if trial_data.get("declination_west_deg"):
+            summary += f" 偏角W{trial_data['declination_west_deg']:.1f}"
         group.setCustomProperty(trial_groups.SUMMARY_KEY, summary)
         self._keep_profile_source(group, group_name)
         self.sync_hypothesis_groups(active_group_name=group_name)
@@ -1827,6 +1855,7 @@ class GeolRouteMapperDockWidget(QDockWidget):
 
             self._add_range_settings(trial_data, dem)
             self._add_latlon(trial_data)
+            self._add_azimuth_correction(trial_data)
             group_name = self._execute_structure_trial(dem, trial_data, save_json=True)
             notify_user(
                 self.iface,
@@ -1861,6 +1890,22 @@ class GeolRouteMapperDockWidget(QDockWidget):
                 list(self._xy_to_latlon(point[0], point[1], crs))
                 for point in params["control_points"]
             ]
+
+    def _add_azimuth_correction(self, trial_data):
+        """Record how entered strikes map to grid north (reused on reload)."""
+        params = trial_data["params"]
+        if trial_data["mode"] == "planar":
+            line = params.get("line_xy")
+            x, y = line[0] if line else (params["x0"], params["y0"])
+        elif params["control_points"]:
+            x, y = params["control_points"][0][:2]
+        else:
+            return
+        west = self.st_declination.value()
+        trial_data["declination_west_deg"] = west
+        trial_data["azimuth_correction_deg"] = azimuth_correction(
+            west, x, y, self._require_model_crs()
+        )
 
     def _add_range_settings(self, trial_data, dem):
         """Add extent, elevation limits, intersections and the drawn line."""
@@ -1938,6 +1983,7 @@ class GeolRouteMapperDockWidget(QDockWidget):
         self.st_contour_interval.setValue(float(trial_data.get("contour_interval", 10.0)))
         p = trial_data.get("params", {})
 
+        self.st_declination.setValue(float(trial_data.get("declination_west_deg", 0.0)))
         crs = trial_data.get("crs", "")
         extent = trial_data.get("extent")
         self._set_extent((QgsRectangle(*extent), crs) if extent else None)

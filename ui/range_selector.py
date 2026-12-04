@@ -32,6 +32,7 @@ class RangeSelector(QgsCollapsibleGroupBox):
     """``extent`` is ``(QgsRectangle, crs authid)``, or None for the whole DEM."""
 
     pickRequested = pyqtSignal(object)
+    changed = pyqtSignal()
 
     def __init__(self, title, iface, crs_provider, parent=None):
         """``crs_provider()`` returns the projected CRS of the DEM, or None."""
@@ -155,6 +156,7 @@ class RangeSelector(QgsCollapsibleGroupBox):
     def set_extent(self, extent):
         self.extent = extent
         self._show_title()
+        self.changed.emit()
         self._fill_fields()
         if extent is None:
             self.label.setText("DEM 全域")

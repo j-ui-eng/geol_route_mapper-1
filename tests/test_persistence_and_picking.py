@@ -89,6 +89,8 @@ class TestPersistenceAndPicking(unittest.TestCase):
         with patch.object(
             main_dock, "notify_user", lambda *a, **k: messages.append(a[2])
         ), patch.object(main_dock, "default_trials_dir", lambda: trials):
+            # Docks left by other tests may have saved their mode into this project.
+            dock.st_radio_planar.setChecked(True)
             dock.st_coord_mode.setCurrentIndex(1)
             dock.pl_x0.setValue(-43500)
             dock.pl_y0.setValue(28000)

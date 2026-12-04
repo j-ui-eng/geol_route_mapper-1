@@ -4,6 +4,13 @@
 
 [日本語版 README (README.ja.md)](README.ja.md)
 
+## Before using a model in the field
+
+- **Magnetic declination**: if strikes were read against magnetic north, enter the declination (west positive). Leave 0 if the clinometer is already corrected. Grid convergence of the DEM CRS is corrected automatically.
+- **Misfit**: `misfit_m` in each trial's `Outcrops_*` layer is outcrop elevation minus modeled surface elevation.
+- **Input**: outcrop input is stored in the QGIS project; save the project before closing.
+- **Outputs**: written to `<project>_geol/`, including one stratum raster per trial.
+
 ## Features
 
 1. **Automated Survey Basemap Generation (`core/basemap_generator.py`)**
