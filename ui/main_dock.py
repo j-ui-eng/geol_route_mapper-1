@@ -80,6 +80,7 @@ from ..core.exporter import export_layers_to_vector, export_to_mbtiles
 from ..core.interpolation import ALPHA_DEFAULT, SIGMA_DEFAULT
 from ..core.outcrop_import import guess_fields, read_outcrops, sample_dem
 from ..core.review import build_label, dem_info, save_review
+from ..core.road_credit import credits_of, write_mbtiles_attribution
 from ..core.outcrop_points import create_outcrop_layer, trial_outcrops
 from ..core.persistence import (
     is_temporary,
@@ -1267,6 +1268,7 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
         pick_row.addWidget(self.cv_pick_btn)
         pick_row.addWidget(fill_z)
         vbox.addLayout(pick_row)
+        vbox.addWidget(self._build_row_attitude(page))
 
         hint = QLabel("走向は RHR の数値か N30E 50W で入力します。表計算ソフトから貼り付けできます。", page)
         hint.setWordWrap(True)
@@ -2563,6 +2565,11 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
                 crs=crs,
                 min_zoom=self.ex_z_min.value(),
                 max_zoom=self.ex_z_max.value(),
+            )
+            root = QgsProject.instance().layerTreeRoot()
+            write_mbtiles_attribution(
+                out_path,
+                credits_of([n.layer() for n in root.findLayers() if n.isVisible() and n.layer()]),
             )
             notify_user(
                 self.iface,

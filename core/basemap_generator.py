@@ -29,6 +29,7 @@ from qgis.core import (
 from qgis.PyQt.QtGui import QColor
 
 from .gsi_roads import fetch_gsi_roads
+from .road_credit import set_credit
 from .utils import log_error, log_info, notify_user, resolve_algorithm_id
 
 OVERPASS_ENDPOINTS = (
@@ -753,6 +754,8 @@ def create_basemap_groups(
             root.removeChildNode(existing)
 
     group = root.addGroup(BASEMAP_GROUP_NAME)
+    if road_layer is not None:
+        set_credit(road_layer)
     for layer in (road_layer, stream_layer, contour_layer, hillshade_layer):
         if layer is not None and layer.isValid():
             proj.addMapLayer(layer, False)

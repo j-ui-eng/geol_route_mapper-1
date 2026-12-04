@@ -7,13 +7,43 @@ from qgis.core import QgsProject
 from qgis.gui import QgsMapCanvas, QgsVertexMarker
 from qgis.PyQt.QtCore import QEvent, Qt
 from qgis.PyQt.QtGui import QColor, QKeySequence
-from qgis.PyQt.QtWidgets import QApplication, QTableWidgetItem
+from qgis.PyQt.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QDoubleSpinBox,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QTableWidgetItem,
+    QVBoxLayout,
+)
+from qgis.gui import QgsCollapsibleGroupBox
 
+from ..core.attitude import dip_direction_choices, parse_attitude, parts_from_rhr
 from ..core.coordinates import parse_latlon
 
 SCOPE, KEY = "geol_route_mapper", "inputs"
 MIN_ROWS = 3
 LARGE_DEM_CELLS = 25_000_000
+# Outcrops a curved method accepts: (fewest, most); others need at least one.
+METHOD_POINTS = {
+    "two_point_hermite": (2, 2),
+    "thin_plate": (3, None),
+    "multiquadric": (3, None),
+    "cubic": (3, None),
+    "linear": (3, None),
+}
+# Default model names that follow the structure mode; other names are kept.
+MODE_NAMES = ("Monoclinic", "Fold")
+
+
+def method_problem(method, count):
+    """Why ``method`` cannot use ``count`` outcrops, or an empty string."""
+    fewest, most = METHOD_POINTS.get(method, (1, None))
+    if fewest <= count and (most is None or count <= most):
+        return ""
+    need = f"ちょうど {fewest} 点" if most == fewest else f"{fewest} 点以上"
+    return f"この手法は露頭が{need}必要です（今は {count} 点）"
 
 
 def parse_rows(text):
@@ -37,6 +67,10 @@ class FieldInputMixin:
         project.writeProject.connect(self._save_inputs)
         project.readProject.connect(self._on_project_read)
         project.cleared.connect(self._reset_inputs)
+        self.st_radio_planar.toggled.connect(self._follow_mode_name)
+        self.cv_method_combo.currentIndexChanged.connect(self._on_input_edited)
+        self.cv_table.currentCellChanged.connect(self._show_row_attitude)
+        self.cv_table.itemChanged.connect(self._show_row_attitude)
         self.cv_table.installEventFilter(self)
         for signal in (
             self.cv_table.itemChanged,
@@ -163,6 +197,106 @@ class FieldInputMixin:
         self._refresh_markers()
         self._update_run_status()
 
+    # -- strike and dip of one table row ----------------------------------
+    def _build_row_attitude(self, page):
+        box = QgsCollapsibleGroupBox("選択行の走向・傾斜を選んで入力", page)
+        box.setSaveCollapsedState(False)
+        layout = QVBoxLayout(box)
+        strike_row, dip_row = QHBoxLayout(), QHBoxLayout()
+        self.tbl_angle = QDoubleSpinBox(box)
+        self.tbl_angle.setRange(0.0, 90.0)
+        self.tbl_angle.setDecimals(1)
+        self.tbl_angle.setPrefix("N ")
+        self.tbl_angle.setSuffix(" °")
+        self.tbl_side = QComboBox(box)
+        self.tbl_side.addItems(["E", "W"])
+        self.tbl_dir = QComboBox(box)
+        self.tbl_dip = QDoubleSpinBox(box)
+        self.tbl_dip.setRange(0.0, 89.9)
+        self.tbl_dip.setDecimals(1)
+        self.tbl_dip.setValue(30.0)
+        self.tbl_dip.setSuffix(" °")
+        for widget in (QLabel("走向", box), self.tbl_angle, self.tbl_side):
+            strike_row.addWidget(widget)
+        for widget in (QLabel("傾斜", box), self.tbl_dip, self.tbl_dir):
+            dip_row.addWidget(widget)
+        layout.addLayout(strike_row)
+        layout.addLayout(dip_row)
+        apply_button = QPushButton("選択行に入れる", box)
+        apply_button.clicked.connect(self._apply_row_attitude)
+        layout.addWidget(apply_button)
+        self.tbl_converted = QLabel(box)
+        self.tbl_converted.setWordWrap(True)
+        layout.addWidget(self.tbl_converted)
+        self.tbl_angle.valueChanged.connect(self._set_row_dip_choices)
+        self.tbl_side.currentIndexChanged.connect(self._set_row_dip_choices)
+        self._set_row_dip_choices()
+        box.setCollapsed(True)
+        return box
+
+    def _set_row_dip_choices(self, *_):
+        current = self.tbl_dir.currentText()
+        self.tbl_dir.clear()
+        self.tbl_dir.addItems(
+            dip_direction_choices(self.tbl_angle.value(), self.tbl_side.currentText())
+        )
+        self.tbl_dir.setCurrentIndex(max(0, self.tbl_dir.findText(current)))
+
+    def _apply_row_attitude(self):
+        row = self.cv_table.currentRow()
+        if row < 0:
+            self.tbl_converted.setText("先に表の行を選んでください。")
+            return
+        angle, side, dip = self.tbl_angle.value(), self.tbl_side.currentText(), self.tbl_dip.value()
+        strike = {0.0: "NS", 90.0: "EW"}.get(angle, f"N{angle:g}{side}")
+        direction = self.tbl_dir.currentText() if dip else ""
+        # Read the choices before writing: each write reloads the pull-downs.
+        for column, text in ((3, strike), (4, f"{dip:g}{direction}")):
+            self.cv_table.setItem(row, column, QTableWidgetItem(text))
+
+    def _show_row_attitude(self, *_):
+        """Show how the current row is read, and load it into the pull-downs."""
+        row = self.cv_table.currentRow()
+        strike_text, dip_text = (self._cell(row, c) if row >= 0 else "" for c in (3, 4))
+        if not strike_text:
+            self.tbl_converted.setText("")
+            return
+        try:
+            strike, dip = parse_attitude(strike_text, dip_text)
+        except ValueError as exc:
+            self.tbl_converted.setText(f"{row + 1} 行目: {exc}")
+            return
+        angle, side, direction = parts_from_rhr(strike)
+        dipping = f"{direction} へ {dip:g}°" if dip else "水平"
+        self.tbl_converted.setText(
+            f"{row + 1} 行目の読み取り: N{angle:g}°{side}、{dipping}（RHR {strike:g}/{dip:g}）"
+        )
+        self.tbl_angle.setValue(angle)
+        self.tbl_side.setCurrentText(side)
+        self.tbl_dir.setCurrentIndex(max(0, self.tbl_dir.findText(direction)))
+        self.tbl_dip.setValue(dip)
+
+    # -- choices that depend on the input ---------------------------------
+    def _follow_mode_name(self, planar):
+        if not self._restoring and self.st_model_name.currentText() in MODE_NAMES:
+            self.st_model_name.setCurrentText(MODE_NAMES[0 if planar else 1])
+
+    def _table_count(self):
+        return sum(
+            1
+            for r in range(self.cv_table.rowCount())
+            if self._cell(r, 0).strip() and self._cell(r, 1).strip()
+        )
+
+    def _update_method_choices(self):
+        """Disable methods the entered outcrops cannot use; return the problem."""
+        count = self._table_count()
+        model = self.cv_method_combo.model()
+        for index in range(self.cv_method_combo.count()):
+            usable = not count or not method_problem(self.cv_method_combo.itemData(index), count)
+            model.item(index).setEnabled(usable)
+        return method_problem(self.cv_method_combo.currentData(), count) if count else ""
+
     # -- paste and clear -------------------------------------------------
     def eventFilter(self, watched, event):
         if (
@@ -258,6 +392,9 @@ class FieldInputMixin:
             cells = dem.width() * dem.height()
             if cells > LARGE_DEM_CELLS:
                 parts.append(f"{cells / 1e6:.0f} 百万セル。範囲を指定すると速くなります")
+        problem = self._update_method_choices()
+        if problem and not self.st_radio_planar.isChecked():
+            parts.insert(0, problem)
         points = self._entered_points() if self.st_radio_planar.isChecked() else []
         if self.st_radio_planar.isChecked() and self._line_xy is None:
             if self._coord_mode == "latlon" and points:

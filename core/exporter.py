@@ -17,6 +17,7 @@ from qgis.core import (
     QgsWkbTypes,
 )
 
+from .road_credit import credit_of
 from .utils import log_error, log_info, resolve_algorithm_id
 
 # QGIS 3.38+ expects QMetaType.Type for QgsField; older versions need QVariant.Type.
@@ -93,6 +94,10 @@ def _clone_with_style_attributes(layer, stratum_name=None):
     if "stratum_name" not in existing_names:
         new_fields.append(_make_field("stratum_name", "string", 128))
 
+    credit = credit_of(layer)
+    if credit and "attribution" not in existing_names:
+        new_fields.append(_make_field("attribution", "string", 254))
+
     prov.addAttributes(new_fields)
     mem_layer.updateFields()
 
@@ -109,6 +114,8 @@ def _clone_with_style_attributes(layer, stratum_name=None):
         dst_feat.setAttribute("stroke_color", color_hex)
         dst_feat.setAttribute("stroke_width", width_val)
         dst_feat.setAttribute("stratum_name", s_name)
+        if credit:
+            dst_feat.setAttribute("attribution", credit)
         feats.append(dst_feat)
 
     if feats:
