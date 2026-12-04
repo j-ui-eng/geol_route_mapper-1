@@ -304,10 +304,7 @@ class TestImportAndDock(unittest.TestCase):
                 ("two_point_hermite", "alpha", 0.5),
                 ("hermite_rbf", "rbf_sigma", 1.5),
             ):
-                index = next(
-                    i for i in range(dock.cv_method_combo.count())
-                    if dock.cv_method_combo.itemText(i).startswith(method)
-                )
+                index = dock.cv_method_combo.findData(method)
                 dock.cv_method_combo.setCurrentIndex(index)
                 (dock.cv_alpha if key == "alpha" else dock.cv_sigma).setValue(value)
                 data = run()

@@ -126,6 +126,18 @@ WGS84 = "EPSG:4326"
 FROM_DEM = "（DEM から取得）"
 
 
+# (key stored in trial JSON, label, one-line guidance)
+CURVED_METHODS = (
+    ("dip_constrained", "走向・傾斜を使う（複数露頭）", "露頭の走向・傾斜に沿う面。迷ったらこれ"),
+    ("thin_plate", "位置と標高だけ: 薄板スプライン", "走向・傾斜は使わない"),
+    ("multiquadric", "位置と標高だけ: マルチクアドリック", "走向・傾斜は使わない"),
+    ("cubic", "位置と標高だけ: 3 次 RBF", "走向・傾斜は使わない"),
+    ("linear", "位置と標高だけ: 線形 RBF", "走向・傾斜は使わない"),
+    ("two_point_hermite", "2 露頭の間をなめらかにつなぐ", "露頭がちょうど 2 点のとき"),
+    ("hermite_rbf", "走向・傾斜を使うなめらかな面", "影響範囲 σ で調整する"),
+)
+
+
 def _shrinkable(combo):
     """Let a combo box be narrower than its longest item."""
     combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -210,7 +222,19 @@ class GeolRouteMapperDockWidget(QDockWidget):
         basemap_scroll = QScrollArea()
         basemap_scroll.setWidgetResizable(True)
         basemap_scroll.setWidget(self._build_basemap_tab())
-        self.tabs.addTab(basemap_scroll, "1. ベースマップ")
+        self.bm_run_btn = QPushButton("ベースマップ2グループを生成")
+        _style_primary(self.bm_run_btn)
+        self.bm_run_btn.clicked.connect(self._on_generate_basemap)
+        basemap_page = QWidget()
+        basemap_column = QVBoxLayout(basemap_page)
+        basemap_column.setContentsMargins(0, 0, 0, 8)
+        basemap_column.setSpacing(8)
+        basemap_column.addWidget(basemap_scroll)
+        run_row = QHBoxLayout()
+        run_row.setContentsMargins(8, 0, 8, 0)
+        run_row.addWidget(self.bm_run_btn)
+        basemap_column.addLayout(run_row)
+        self.tabs.addTab(basemap_page, "1. ベースマップ")
         structure_scroll = QScrollArea()
         structure_scroll.setWidgetResizable(True)
         structure_scroll.setWidget(self._build_structure_tab())
@@ -413,10 +437,6 @@ class GeolRouteMapperDockWidget(QDockWidget):
         self.bm_fetch_roads.setChecked(True)
         form.addRow(self.bm_fetch_roads)
 
-        self.bm_run_btn = QPushButton("ベースマップ2グループを生成", tab)
-        _style_primary(self.bm_run_btn)
-        self.bm_run_btn.clicked.connect(self._on_generate_basemap)
-        form.addRow(self.bm_run_btn)
 
         return tab
 
@@ -989,17 +1009,11 @@ class GeolRouteMapperDockWidget(QDockWidget):
         method_row = QHBoxLayout()
         method_row.addWidget(QLabel("補間手法:", page))
         self.cv_method_combo = QComboBox(page)
-        self.cv_method_combo.addItems(
-            [
-                "dip_constrained (走向・傾斜制約付き加重最小二乗)",
-                "thin_plate (RBF)",
-                "multiquadric (RBF)",
-                "cubic (RBF)",
-                "linear (RBF)",
-                "two_point_hermite (2 点間の局所補間)",
-                "hermite_rbf (勾配条件付きガウスRBF)",
-            ]
-        )
+        for key, label, hint in CURVED_METHODS:
+            self.cv_method_combo.addItem(label, key)
+            self.cv_method_combo.setItemData(
+                self.cv_method_combo.count() - 1, f"{hint}（{key}）", Qt.ToolTipRole
+            )
         self.cv_method_combo.setSizeAdjustPolicy(
             QComboBox.AdjustToMinimumContentsLengthWithIcon
         )
@@ -1032,25 +1046,48 @@ class GeolRouteMapperDockWidget(QDockWidget):
         )
         self.cv_alpha_slider.setToolTip(tip)
         self.cv_alpha.setToolTip(tip)
-        smooth_form.addRow("曲がり方 α (2点間):", alpha_row)
+        alpha_label = QLabel("曲がり方 α:", page)
+        smooth_form.addRow(alpha_label, alpha_row)
         self.cv_sigma = QDoubleSpinBox(page)
         self.cv_sigma.setRange(0.3, 1.5)
         self.cv_sigma.setSingleStep(0.1)
         self.cv_sigma.setValue(SIGMA_DEFAULT)
         self.cv_sigma.setToolTip("大きいほど各露頭の影響が広がります（点間距離の中央値が基準）。")
-        smooth_form.addRow("影響範囲 σ (hermite_rbf):", self.cv_sigma)
+        sigma_label = QLabel("影響範囲 σ:", page)
+        smooth_form.addRow(sigma_label, self.cv_sigma)
         vbox.addLayout(smooth_form)
 
         def update_smooth_enabled(*_):
-            method = self.cv_method_combo.currentText().split(" ", 1)[0]
-            for widget in (self.cv_alpha_slider, self.cv_alpha):
-                widget.setEnabled(method == "two_point_hermite")
-            self.cv_sigma.setEnabled(method == "hermite_rbf")
+            method = self.cv_method_combo.currentData()
+            for widget in (alpha_label, self.cv_alpha_slider, self.cv_alpha):
+                widget.setVisible(method == "two_point_hermite")
+            for widget in (sigma_label, self.cv_sigma):
+                widget.setVisible(method == "hermite_rbf")
+            if hasattr(self, "st_stack"):
+                self.st_stack.updateGeometry()
 
         self.cv_method_combo.currentIndexChanged.connect(update_smooth_enabled)
         update_smooth_enabled()
 
+        import_box = self._collapsible("点レイヤから読込", page)
+        import_form = QFormLayout(import_box)
+        self.cv_import_layer = QgsMapLayerComboBox(page)
+        self.cv_import_layer.setFilters(QgsMapLayerProxyModel.PointLayer)
+        import_form.addRow("点レイヤ:", self.cv_import_layer)
+        self.cv_convention = QComboBox(page)
+        self.cv_convention.addItem("RHR (走向 0–360, 傾斜 0–90)", CONVENTION_RHR)
+        self.cv_convention.addItem("傾斜が符号付き (右側が正)", CONVENTION_SIGNED)
+        self.cv_convention.addItem("日本式 (N30E / 50W)", CONVENTION_JAPANESE)
+        _shrinkable(self.cv_convention)
+        import_form.addRow("属性の表記:", self.cv_convention)
+        import_btn = QPushButton("選択地物から読込", page)
+        import_btn.clicked.connect(self._on_import_outcrops)
+        import_form.addRow(import_btn)
+        import_box.setCollapsed(True)
+        vbox.addWidget(import_box)
+
         self.cv_table = QTableWidget(3, 5, page)
+        self.cv_table.setMinimumHeight(224)  # header and about six rows
         self.cv_table.itemChanged.connect(self._split_table_pair)
         self.cv_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         vbox.addWidget(self.cv_table)
@@ -1083,20 +1120,6 @@ class GeolRouteMapperDockWidget(QDockWidget):
         hint.setWordWrap(True)
         vbox.addWidget(hint)
 
-        import_form = QFormLayout()
-        self.cv_import_layer = QgsMapLayerComboBox(page)
-        self.cv_import_layer.setFilters(QgsMapLayerProxyModel.PointLayer)
-        import_form.addRow("点レイヤ:", self.cv_import_layer)
-        self.cv_convention = QComboBox(page)
-        self.cv_convention.addItem("RHR (走向 0–360, 傾斜 0–90)", CONVENTION_RHR)
-        self.cv_convention.addItem("傾斜が符号付き (右側が正)", CONVENTION_SIGNED)
-        self.cv_convention.addItem("日本式 (N30E / 50W)", CONVENTION_JAPANESE)
-        _shrinkable(self.cv_convention)
-        import_form.addRow("属性の表記:", self.cv_convention)
-        import_btn = QPushButton("選択地物から読込", page)
-        import_btn.clicked.connect(self._on_import_outcrops)
-        import_form.addRow(import_btn)
-        vbox.addLayout(import_form)
 
         return page
 
@@ -1725,7 +1748,7 @@ class GeolRouteMapperDockWidget(QDockWidget):
                     "style": {"boundary_color": "#D32F2F", "contour_color": "#7B1FA2"},
                 }
             else:
-                method_key = self.cv_method_combo.currentText().split(" ", 1)[0]
+                method_key = self.cv_method_combo.currentData()
                 pts, attitudes = self._read_curved_rows(
                     require_attitudes=method_key
                     in ("dip_constrained", "two_point_hermite", "hermite_rbf")
@@ -1893,10 +1916,9 @@ class GeolRouteMapperDockWidget(QDockWidget):
         else:
             self.st_radio_curved.setChecked(True)
             interp = p.get("interpolation", "thin_plate")
-            for idx in range(self.cv_method_combo.count()):
-                if self.cv_method_combo.itemText(idx).startswith(interp):
-                    self.cv_method_combo.setCurrentIndex(idx)
-                    break
+            index = self.cv_method_combo.findData(interp)
+            if index >= 0:
+                self.cv_method_combo.setCurrentIndex(index)
             self.cv_alpha.setValue(float(p.get("alpha", ALPHA_DEFAULT)))
             self.cv_sigma.setValue(float(p.get("rbf_sigma", SIGMA_DEFAULT)))
             self._fill_table(
