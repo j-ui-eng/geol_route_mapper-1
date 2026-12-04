@@ -40,6 +40,8 @@ The same steps are shown in the panel via the **"使い方 / DEM の追加方法
 3. **CRS**: a geographic-CRS (degrees) DEM is reprojected to UTM automatically; no preparation is needed.
 4. **Generate**: pick the DEM under "入力DEM", set the intervals, stream threshold, flat-terrain slope threshold and elevation labels, then press "ベースマップを生成".
 
+A detailed field workflow with Mermaid diagrams is in the [Japanese README](README.ja.md#地質調査のワークフロー).
+
 ## Requirements
 
 - **QGIS**: 3.28 LTR or later (tested on QGIS 3.44.15 LTR with PyQt5, GDAL, GRASS, NumPy, SciPy).
