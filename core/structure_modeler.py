@@ -36,6 +36,7 @@ from .interpolation import (
     SIGMA_DEFAULT,
     check_no_duplicates,
     check_not_collinear,
+    detrended,
     fit_hermite_rbf,
     line_surface,
     outcrops_xy,
@@ -150,13 +151,7 @@ def create_planar_stratum_raster(
     terrain, nodata, gt, proj, x_grid, y_grid = _read_dem_grid(dem_path)
 
     z_stratum = z0 - (nx * (x_grid - x0) + ny * (y_grid - y0)) / nz
-
-    out_nodata = nodata if nodata is not None else -9999.0
-    if nodata is not None:
-        mask = np.isnan(terrain) if np.isnan(nodata) else (terrain == nodata)
-        z_stratum = np.where(mask, out_nodata, z_stratum)
-
-    _write_float_geotiff(output_path, z_stratum, gt, proj, nodata=out_nodata)
+    _mask_and_write_stratum(output_path, terrain, nodata, gt, proj, z_stratum)
     log_info(
         f"Created planar stratum raster (strike={strike_deg}, dip={dip_deg}) at {output_path}"
     )
@@ -208,13 +203,7 @@ def create_dip_constrained_stratum_raster(
         den_acc += w
 
     z_stratum = num_acc / den_acc
-
-    out_nodata = nodata if nodata is not None else -9999.0
-    if nodata is not None:
-        mask = np.isnan(terrain) if np.isnan(nodata) else (terrain == nodata)
-        z_stratum = np.where(mask, out_nodata, z_stratum)
-
-    _write_float_geotiff(output_path, z_stratum, gt, proj, nodata=out_nodata)
+    _mask_and_write_stratum(output_path, terrain, nodata, gt, proj, z_stratum)
     log_info(
         f"Created dip-constrained stratum raster ({len(outcrop_attitudes)} outcrops) at {output_path}"
     )
@@ -256,30 +245,23 @@ def create_curved_stratum_raster(
         )
 
     pts = np.asarray(control_points, dtype=np.float64)
-    xs, ys, zs = pts[:, 0], pts[:, 1], pts[:, 2]
     check_no_duplicates(pts)
     check_not_collinear(pts)
 
     terrain, nodata, gt, proj, x_grid, y_grid = _read_dem_grid(dem_path)
-    rbf = Rbf(xs, ys, zs, function=rbf_function)
-    z_stratum = rbf(x_grid, y_grid)
-
-    out_nodata = nodata if nodata is not None else -9999.0
-    if nodata is not None:
-        mask = np.isnan(terrain) if np.isnan(nodata) else (terrain == nodata)
-        z_stratum = np.where(mask, out_nodata, z_stratum)
-
-    _write_float_geotiff(output_path, z_stratum, gt, proj, nodata=out_nodata)
+    surface = detrended(
+        pts, lambda x, y, residual: Rbf(x, y, residual, function=rbf_function)
+    )
+    z_stratum = surface(x_grid, y_grid)
+    _mask_and_write_stratum(output_path, terrain, nodata, gt, proj, z_stratum)
     log_info(
         f"Created curved stratum raster ({len(control_points)} pts, rbf={rbf_function}) at {output_path}"
     )
     return output_path
 
 
-def _write_surface(dem_path, output_path, surface):
-    """Evaluate ``surface(x_grid, y_grid)`` on the DEM grid; NaN becomes NoData."""
-    terrain, nodata, gt, proj, x_grid, y_grid = _read_dem_grid(dem_path)
-    z_stratum = surface(x_grid, y_grid)
+def _mask_and_write_stratum(output_path, terrain, nodata, gt, proj, z_stratum):
+    """Mask NoData/NaN pixels and write the stratum GeoTIFF."""
     out_nodata = nodata if nodata is not None and not np.isnan(nodata) else -9999.0
     mask = np.isnan(z_stratum)
     if nodata is not None:
@@ -288,6 +270,14 @@ def _write_surface(dem_path, output_path, surface):
         raise ValueError("計算範囲内に地層面を作成できる画素がありません。")
     z_stratum = np.where(mask, out_nodata, z_stratum)
     return _write_float_geotiff(output_path, z_stratum, gt, proj, nodata=out_nodata)
+
+
+def _write_surface(dem_path, output_path, surface):
+    """Evaluate ``surface(x_grid, y_grid)`` on the DEM grid; NaN becomes NoData."""
+    terrain, nodata, gt, proj, x_grid, y_grid = _read_dem_grid(dem_path)
+    return _mask_and_write_stratum(
+        output_path, terrain, nodata, gt, proj, surface(x_grid, y_grid)
+    )
 
 
 def create_two_point_stratum_raster(

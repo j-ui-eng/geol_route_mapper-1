@@ -2,6 +2,7 @@
 """DockWidget UI for GeolRouteMapper with 3 tabs, trial JSON persistence, and exclusive toggle."""
 
 import json
+import math
 import os
 import tempfile
 
@@ -59,6 +60,7 @@ from ..core.basemap_generator import (
     LINE_PRESETS,
     apply_line_style,
     create_basemap_groups,
+    area_ha_to_cells,
     extract_streams,
     fetch_osm_roads,
     generate_contours,
@@ -153,13 +155,43 @@ OUTCROPS_KEY = "geol_route_mapper/profile_outcrops"
 
 # (key stored in trial JSON, label, one-line guidance)
 CURVED_METHODS = (
-    ("dip_constrained", "走向・傾斜を使う（複数露頭）", "露頭の走向・傾斜に沿う面。迷ったらこれ"),
-    ("thin_plate", "位置と標高だけ: 薄板スプライン", "走向・傾斜は使わない"),
-    ("multiquadric", "位置と標高だけ: マルチクアドリック", "走向・傾斜は使わない"),
-    ("cubic", "位置と標高だけ: 3 次 RBF", "走向・傾斜は使わない"),
-    ("linear", "位置と標高だけ: 線形 RBF", "走向・傾斜は使わない"),
-    ("two_point_hermite", "2 露頭の間をなめらかにつなぐ", "露頭がちょうど 2 点のとき"),
-    ("hermite_rbf", "走向・傾斜を使うなめらかな面", "影響範囲 σ で調整する"),
+    (
+        "dip_constrained",
+        "走向・傾斜を使う（複数露頭）",
+        "各露頭の走向・傾斜の平面を、近い露頭ほど重くして混ぜます。露頭を通ります。"
+        "走向・傾斜があるなら、まずこれを使います。1 点以上。",
+    ),
+    (
+        "thin_plate",
+        "位置と標高だけ: 薄板スプライン",
+        "走向・傾斜は使いません。露頭を通る、曲がりの小さい面です。位置と標高だけなら、まずこれ。3 点以上。",
+    ),
+    (
+        "multiquadric",
+        "位置と標高だけ: マルチクアドリック",
+        "走向・傾斜は使いません。薄板スプラインに近い、なめらかな面です。比較用。3 点以上。",
+    ),
+    (
+        "cubic",
+        "位置と標高だけ: 3 次 RBF",
+        "走向・傾斜は使いません。露頭の間や外側で、ほかより大きく行き過ぎることがあります。比較用。3 点以上。",
+    ),
+    (
+        "linear",
+        "位置と標高だけ: 線形 RBF",
+        "走向・傾斜は使いません。露頭の所で折れた、角のある形になります。比較用。3 点以上。",
+    ),
+    (
+        "two_point_hermite",
+        "2 露頭の間をなめらかにつなぐ",
+        "2 点の走向・傾斜の平面を、間だけ曲線でつなぎます。2 点の外側は各露頭の平面です。曲がり方は α で変えます。ちょうど 2 点。",
+    ),
+    (
+        "hermite_rbf",
+        "走向・傾斜を使うなめらかな面",
+        "標高と走向・傾斜の両方に合う、なめらかな面を解きます。影響の広がりは σ で変えます。"
+        "露頭が近接して食い違うと不安定になります。1 点以上。",
+    ),
 )
 
 
@@ -455,11 +487,20 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
         self.bm_label_mode.setToolTip("等高線に標高の数字を一定間隔で表示します。")
         form.addRow("標高ラベル:", self.bm_label_mode)
 
-        self.bm_stream_threshold = QSpinBox(tab)
-        self.bm_stream_threshold.setRange(10, 100000)
-        self.bm_stream_threshold.setValue(500)
-        self.bm_stream_threshold.setSuffix(" cells")
-        form.addRow("集水域閾値 (沢):", self.bm_stream_threshold)
+        self.bm_extract_streams = QCheckBox("沢を抽出する", tab)
+        self.bm_extract_streams.setChecked(True)
+        self.bm_extract_streams.setToolTip("時間のかかる工程です。不要なときは外すと速くなります。")
+        form.addRow(self.bm_extract_streams)
+        self.bm_stream_threshold = QDoubleSpinBox(tab)
+        self.bm_stream_threshold.setRange(0.1, 10000.0)
+        self.bm_stream_threshold.setDecimals(1)
+        self.bm_stream_threshold.setSingleStep(5.0)
+        self.bm_stream_threshold.setValue(25.0)
+        self.bm_stream_threshold.setSuffix(" ha")
+        self.bm_stream_threshold.setToolTip(
+            "この集水面積（1 ha = 10,000 m²）以上の谷を沢として抽出します。DEM の解像度からセル数へ自動換算します。"
+        )
+        form.addRow("集水面積閾値 (沢):", self.bm_stream_threshold)
 
         self.bm_stream_min_slope = QDoubleSpinBox(tab)
         self.bm_stream_min_slope.setRange(0.0, 30.0)
@@ -471,6 +512,8 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
             "この傾斜より緩い場所（平野部）の沢筋を除外します。0 で無効。"
         )
         form.addRow("平地除外の傾斜閾値 (沢):", self.bm_stream_min_slope)
+        for widget in (self.bm_stream_threshold, self.bm_stream_min_slope):
+            self.bm_extract_streams.toggled.connect(widget.setEnabled)
 
         self.bm_line_preset = QComboBox(tab)
         self.bm_line_preset.addItems(list(LINE_PRESETS))
@@ -594,11 +637,15 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
                 label_mode=label_mode,
             )
             clock.lap("等高線")
-            streams = extract_streams(
-                proj_dem,
-                threshold=self.bm_stream_threshold.value(),
-                min_slope=self.bm_stream_min_slope.value(),
-            )
+            streams = None
+            if self.bm_extract_streams.isChecked():
+                streams = extract_streams(
+                    proj_dem,
+                    threshold=area_ha_to_cells(
+                        proj_dem, self.bm_stream_threshold.value()
+                    ),
+                    min_slope=self.bm_stream_min_slope.value(),
+                )
             clock.lap("沢")
             hillshade = (
                 generate_hillshade(
@@ -1214,6 +1261,9 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
         self.cv_method_combo.setMinimumContentsLength(16)
         method_row.addWidget(self.cv_method_combo, 1)
         vbox.addLayout(method_row)
+        self.cv_method_hint = QLabel(page)
+        self.cv_method_hint.setWordWrap(True)
+        vbox.addWidget(self.cv_method_hint)
 
         smooth_form = QFormLayout()
         alpha_row = QHBoxLayout()
@@ -1262,6 +1312,9 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
             for widget in (alpha_label, self.cv_alpha_slider, self.cv_alpha):
                 widget.setVisible(method == "two_point_hermite")
             self.cv_overlay.setVisible(method == "two_point_hermite")
+            self.cv_method_hint.setText(
+                next(hint for key, _, hint in CURVED_METHODS if key == method)
+            )
             for widget in (sigma_label, self.cv_sigma):
                 widget.setVisible(method == "hermite_rbf")
             if hasattr(self, "st_stack"):
@@ -1916,6 +1969,8 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
                     )
                 else:
                     x, y = float(texts[0]), float(texts[1])
+                if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
+                    raise ValueError("有限の数値を入力してください。")
             except ValueError as exc:
                 raise ValueError(f"露頭テーブル {r + 1} 行目の座標: {exc}") from exc
             pts.append((x, y, z))

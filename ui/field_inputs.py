@@ -133,6 +133,7 @@ class FieldInputMixin:
             "line_transparency": self.bm_line_opacity.value(),
             "area": self.area_combo.currentText(),
             "road_source": self.bm_road_source.currentData(),
+            "streams": self.bm_extract_streams.isChecked(),
             "trust_distance": self.rg_trust.value(),
             "export": [
                 self.ex_geojson_dir.text(),
@@ -169,6 +170,7 @@ class FieldInputMixin:
             self._reload_areas()
             self._apply_area(0)
             self.cv_overlay.setChecked(False)
+            self.bm_extract_streams.setChecked(True)
             self.rg_trust.setValue(0.0)
             self.ex_geojson_dir.clear()
             self.ex_mbtiles_path.clear()
@@ -214,6 +216,7 @@ class FieldInputMixin:
             self.cv_sigma.setValue(state["sigma"])
             self.st_declination.setValue(state["declination_west"])
             self._select_area(state.get("area", ""))
+            self.bm_extract_streams.setChecked(state.get("streams", True))
             self.rg_trust.setValue(state.get("trust_distance", 0.0))
             if "export" in state:
                 folder, mbtiles, driver, z_min, z_max = state["export"]

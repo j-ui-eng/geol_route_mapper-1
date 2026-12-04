@@ -173,6 +173,40 @@ def fit_hermite_rbf(outcrops, sigma=SIGMA_DEFAULT, regularization=1.0e-8):
     return evaluate
 
 
+def detrended(points, interpolate):
+    """``interpolate`` applied to the residuals from the best-fit plane.
+
+    Radial basis functions without a polynomial term cannot reproduce even a
+    tilted plane, and drift towards 0 m away from the data.
+
+    Args:
+        points: ``(x, y, z)`` control points, not all on one line.
+        interpolate: ``f(x, y, residual) -> surface(x_grid, y_grid)``.
+
+    Returns:
+        callable: ``evaluate(x, y) -> z``.
+    """
+    pts = np.asarray(points, dtype=np.float64)[:, :3]
+    center = pts[:, :2].mean(axis=0)
+
+    def design(x, y):
+        return np.stack([np.ones_like(x), x - center[0], y - center[1]], axis=-1)
+
+    plane = np.linalg.lstsq(design(pts[:, 0], pts[:, 1]), pts[:, 2], rcond=None)[0]
+    residual = pts[:, 2] - design(pts[:, 0], pts[:, 1]) @ plane
+    # Points that already lie on a plane need no correction.
+    local = None
+    if np.abs(residual).max() > 1.0e-6:
+        local = interpolate(pts[:, 0], pts[:, 1], residual)
+
+    def evaluate(x, y):
+        x, y = np.asarray(x, dtype=np.float64), np.asarray(y, dtype=np.float64)
+        trend = design(x, y) @ plane
+        return trend if local is None else trend + local(x, y)
+
+    return evaluate
+
+
 def line_surface(x, y, line_xy, z0, strike_deg, dip_deg):
     """Surface made by shifting one drawn structure contour down/up dip.
 
