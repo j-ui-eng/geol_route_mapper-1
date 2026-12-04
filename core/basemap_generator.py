@@ -28,6 +28,7 @@ from qgis.core import (
 )
 from qgis.PyQt.QtGui import QColor
 
+from .contour_input import with_exact_range
 from .gsi_roads import fetch_gsi_roads
 from .road_credit import set_credit
 from .utils import log_error, log_info, notify_user, resolve_algorithm_id
@@ -219,7 +220,7 @@ def generate_contours(
     result = processing.run(
         "gdal:contour",
         {
-            "INPUT": dem_layer.source(),
+            "INPUT": with_exact_range(dem_layer.source()),
             "BAND": 1,
             "INTERVAL": float(interval),
             "FIELD_NAME": field_name,

@@ -41,6 +41,7 @@ from .interpolation import (
     outcrops_xy,
     two_point_surface,
 )
+from .contour_input import with_exact_range
 from .utils import log_error, log_info
 
 
@@ -391,7 +392,7 @@ def create_intersection_points(dem_path, contours_path, output_dir, interval, na
     terrain_path = processing.run(
         "gdal:contour",
         {
-            "INPUT": dem_path,
+            "INPUT": with_exact_range(dem_path),
             "BAND": 1,
             "INTERVAL": float(interval),
             "FIELD_NAME": "ELEV",
@@ -490,7 +491,7 @@ def extract_stratum_contours_and_boundary(
         sc_res = processing.run(
             "gdal:contour",
             {
-                "INPUT": stratum_path,
+                "INPUT": with_exact_range(stratum_path),
                 "BAND": 1,
                 "INTERVAL": float(contour_interval),
                 "FIELD_NAME": "STRAT_ELEV",
@@ -508,7 +509,7 @@ def extract_stratum_contours_and_boundary(
         bd_res = processing.run(
             "gdal:contour",
             {
-                "INPUT": delta_z_path,
+                "INPUT": with_exact_range(delta_z_path),
                 "BAND": 1,
                 "INTERVAL": 1000000.0,
                 "FIELD_NAME": "DELTA_Z",
