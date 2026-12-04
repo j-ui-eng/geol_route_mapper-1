@@ -32,6 +32,7 @@ from qgis.core import (
     QgsVectorLayer,
 )
 
+from .busk import busk_surface
 from . import trial_groups
 from .interpolation import (
     ALPHA_DEFAULT,
@@ -290,6 +291,13 @@ def create_two_point_stratum_raster(
         dem_path,
         output_path,
         lambda x, y: two_point_surface(x, y, outcrop_attitudes, alpha),
+    )
+
+
+def create_busk_stratum_raster(dem_path, output_path, outcrop_attitudes):
+    """Stratum raster made of circular arcs between two outcrops (see busk_surface)."""
+    return _write_surface(
+        dem_path, output_path, lambda x, y: busk_surface(x, y, outcrop_attitudes)
     )
 
 
@@ -762,3 +770,39 @@ def load_trial_json(json_path):
     if not isinstance(data, dict) or "mode" not in data:
         raise ValueError(f"Invalid trial JSON format: {json_path}")
     return data
+
+
+def extract_path_profile(dem_path, stratum_path, vertices, num_samples=200):
+    """``extract_cross_section_profile`` along a polyline of two or more vertices.
+
+    Samples are shared between segments by length. ``vertex_distances`` holds
+    the distance of each vertex along the line.
+    """
+    points = [(float(x), float(y)) for x, y in vertices]
+    lengths = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(points, points[1:])]
+    segments = [(a, b, n) for a, b, n in zip(points, points[1:], lengths) if n > 0]
+    total = sum(lengths)
+    if not segments:
+        raise ValueError("測線の長さが 0 です。")
+    keys = ("distances", "x", "y", "z_terrain", "z_stratum", "delta_z")
+    parts = {key: [] for key in keys}
+    crossings, start, vertex_distances = [], 0.0, [0.0]
+    for index, (a, b, length) in enumerate(segments):
+        count = max(2, int(round(num_samples * length / total)))
+        piece = extract_cross_section_profile(dem_path, stratum_path, a, b, count)
+        piece["distances"] = piece["distances"] + start
+        # The shared vertex is kept once.
+        skip = 1 if index else 0
+        for key in keys:
+            parts[key].append(piece[key][skip:])
+        for crossing in piece["zero_crossings"]:
+            moved = dict(crossing, distance=crossing["distance"] + start)
+            if not crossings or abs(moved["distance"] - crossings[-1]["distance"]) > 1.0e-6:
+                crossings.append(moved)
+        start += length
+        vertex_distances.append(start)
+    result = {key: np.concatenate(value) for key, value in parts.items()}
+    result["zero_crossings"] = crossings
+    result["vertices"] = [segments[0][0]] + [b for _, b, _ in segments]
+    result["vertex_distances"] = vertex_distances
+    return result

@@ -119,6 +119,8 @@ def draw_profile(ax, profile, title="", outcrops=(), exaggeration=None):
             ha="center",
             fontsize=8,
         )
+    for distance in (profile.get("vertex_distances") or [])[1:-1]:
+        ax.axvline(distance, color="#888888", linewidth=0.8, linestyle=":")
     if exaggeration:
         ax.set_aspect(exaggeration, adjustable="datalim")
 

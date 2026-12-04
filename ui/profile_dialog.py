@@ -17,7 +17,7 @@ from qgis.PyQt.QtWidgets import (
 from qgis.core import Qgis
 
 from ..core.profile_plot import draw_profile, write_profile_csv
-from ..core.section_projection import project_outcrops
+from ..core.section_projection import project_outcrops_on_path
 from ..core.utils import log_error, notify_user
 
 try:  # matplotlib ships with QGIS, but guard against stripped installs
@@ -94,13 +94,9 @@ class ProfileDialog(QDialog):
         layout.addLayout(row)
 
     def _redraw(self, *_):
-        line = (self.profile["x"], self.profile["y"])
-        projected = project_outcrops(
-            self.outcrops,
-            (line[0][0], line[1][0]),
-            (line[0][-1], line[1][-1]),
-            self.buffer.value(),
-        )
+        x, y = self.profile["x"], self.profile["y"]
+        vertices = self.profile.get("vertices") or [(x[0], y[0]), (x[-1], y[-1])]
+        projected = project_outcrops_on_path(self.outcrops, vertices, self.buffer.value())
         self.figure.clear()
         draw_profile(
             self.figure.add_subplot(111),

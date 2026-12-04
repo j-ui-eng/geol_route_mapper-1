@@ -8,6 +8,7 @@ import tempfile
 
 from qgis.PyQt.QtCore import QSettings, Qt
 from qgis.PyQt.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QCheckBox,
     QComboBox,
@@ -103,6 +104,7 @@ from ..core.persistence import (
 )
 from ..core.trial_crs import reproject_trial
 from ..core.structure_modeler import (
+    create_busk_stratum_raster,
     create_curved_stratum_raster,
     clip_dem_to_extent,
     create_dip_constrained_stratum_raster,
@@ -112,7 +114,7 @@ from ..core.structure_modeler import (
     create_planar_stratum_raster,
     create_two_point_stratum_raster,
     default_trials_dir,
-    extract_cross_section_profile,
+    extract_path_profile,
     extract_stratum_contours_and_boundary,
     load_trial_json,
     next_trial_index,
@@ -130,6 +132,12 @@ from ..core.utils import (
 from .guide import DemGuideDialog
 from .map_tools import RectangleTool
 from .profile_dialog import ProfileDialog
+from .extra_tools import (
+    LABEL_KEY,
+    TRIAL_KEY,
+    ExtraToolsMixin,
+    run_with_progress,
+)
 from .field_inputs import FieldInputMixin
 from .range_selector import RangeSelector
 
@@ -191,6 +199,12 @@ CURVED_METHODS = (
         "2 点の走向・傾斜の平面を、間だけ曲線でつなぎます。2 点の外側は各露頭の平面です。曲がり方は α で変えます。ちょうど 2 点。",
     ),
     (
+        "busk_arc",
+        "2 露頭を円弧でつなぐ（Busk 法）",
+        "層厚が一定の平行褶曲を仮定し、走向に直交する断面で円弧を描きます。走向方向には形が変わりません。"
+        "1 つの円弧でつなげないときは、接する 2 つの円弧にします。走向の差 15° 以内の、ちょうど 2 点。",
+    ),
+    (
         "hermite_rbf",
         "走向・傾斜を使うなめらかな面",
         "標高と走向・傾斜の両方に合う、なめらかな面を解きます。影響の広がりは σ で変えます。"
@@ -244,7 +258,9 @@ class _CurrentPageStack(QStackedWidget):
         return False
 
 
-class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
+class GeolRouteMapperDockWidget(
+    AreaLibraryMixin, ExtraToolsMixin, FieldInputMixin, QDockWidget
+):
     """Main DockWidget providing Basemap, Structure Modeling, and Export tabs."""
 
     TRIAL_GROUP_PREFIX = "Trial_"
@@ -269,9 +285,19 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
         self._syncing_strike = False
         self._line_xy = None  # drawn structure contour for the planar mode
         self._line_crs = None
+        self._section_path = None  # polyline clicked on the map, in the DEM CRS
+        self._section_band = None
+        self._range_band = None
+        self._painted = set()  # trials recoloured for comparison
+        self._export_skip = set()
+        self._import_fields = {}  # field names used by the last point import
 
         self._build_ui()
         self._setup_field_inputs()
+        self.rg_range.changed.connect(self._show_range_band)
+        self.visibilityChanged.connect(self._show_range_band)
+        for spin in (self.pf_x1, self.pf_y1, self.pf_x2, self.pf_y2):
+            spin.valueChanged.connect(self._drop_section_path)
         self._connect_layer_tree_sync()
         self.sync_hypothesis_groups()
 
@@ -820,10 +846,27 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
         self.st_hyp_tree.setHeaderLabels(["モデル / 試行", "内容", "残す"])
         self.st_hyp_tree.header().setSectionResizeMode(QHeaderView.ResizeToContents)
         self.st_hyp_tree.setMinimumHeight(160)
-        self.st_hyp_tree.setToolTip("選んだ試行だけを地図に表示します。")
+        self.st_hyp_tree.setToolTip(
+            "選んだ試行だけを地図に表示します。重ねて比べるには、Ctrl で複数選んで「重ねて表示」。"
+        )
+        self.st_hyp_tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.st_hyp_tree.currentItemChanged.connect(self._on_hypothesis_selected)
         self.st_hyp_tree.itemChanged.connect(self._on_hypothesis_pinned)
         layout.addWidget(self.st_hyp_tree)
+
+        actions = QHBoxLayout()
+        for text, callback in (
+            ("重ねて表示", self._on_compare_hypotheses),
+            ("名前を付ける", self._on_label_hypothesis),
+            ("入力欄に呼び出す", self._on_recall_hypothesis),
+        ):
+            button = QPushButton(text, box)
+            button.clicked.connect(callback)
+            actions.addWidget(button)
+        layout.addLayout(actions)
+        self.st_compare_legend = QLabel(box)
+        self.st_compare_legend.setWordWrap(True)
+        layout.addWidget(self.st_compare_legend)
 
         form = QFormLayout()
         self.st_keep = QSpinBox(box)
@@ -996,8 +1039,11 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
         for label, spin in (("X", self.pf_x2), ("Y", self.pf_y2)):
             end_row.addWidget(QLabel(label, box))
             end_row.addWidget(spin)
-        form.addRow("始点 (m):", start_row)
-        form.addRow("終点 (m):", end_row)
+        numbers = self._collapsible("数値で指定（2 点）", box)
+        numbers_form = QFormLayout(numbers)
+        numbers_form.addRow("始点 (m):", start_row)
+        numbers_form.addRow("終点 (m):", end_row)
+        numbers.setCollapsed(True)
 
         self.pf_samples = QSpinBox(box)
         self.pf_samples.setRange(10, 5000)
@@ -1006,8 +1052,8 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
         form.addRow("サンプル数:", self.pf_samples)
 
         row = QHBoxLayout()
-        self.pf_pick_btn = QPushButton("地図上で2点指定", box)
-        self.pf_pick_btn.setToolTip("地図上で始点と終点を順にクリックします。")
+        self.pf_pick_btn = QPushButton("地図で測線を指定", box)
+        self.pf_pick_btn.setToolTip("左クリックで点を追加し、右クリックで確定します。折れ線にできます。")
         self.pf_pick_btn.clicked.connect(self._start_section_pick)
         self.pf_show_btn = QPushButton("断面を表示", box)
         _style_primary(self.pf_show_btn)
@@ -1015,8 +1061,12 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
         row.addWidget(self.pf_pick_btn)
         row.addWidget(self.pf_show_btn)
         form.addRow(row)
+        form.addRow(numbers)
         box.setCollapsed(True)
         return box
+
+    def _drop_section_path(self, *_):
+        self._section_path = None
 
     def _active_trial_group(self):
         """Name of the hypothesis group currently shown."""
@@ -1076,30 +1126,39 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
         notify_user(
             self.iface,
             "GeolRouteMapper",
-            "地図上で断面の始点、終点の順にクリックしてください。",
+            "左クリックで測線の点を順に追加し、右クリックで確定してください。",
             level=Qgis.Info,
             duration=6,
         )
 
-    def _on_section_click(self, point, _button):
-        group = self._active_trial_group()
-        record = self._profile_source(group)
-        canvas = self.iface.mapCanvas()
+    def _on_section_click(self, point, button=Qt.LeftButton):
+        record = self._profile_source(self._active_trial_group())
         if record is None:
             self._finish_section_pick()
             return
-        dem_crs = QgsCoordinateReferenceSystem(record["crs"])
+        if button == Qt.RightButton:
+            if len(self._section_points) >= 2:
+                self._finish_section()
+            return
+        canvas = self.iface.mapCanvas()
         xform = QgsCoordinateTransform(
-            canvas.mapSettings().destinationCrs(), dem_crs, QgsProject.instance()
+            canvas.mapSettings().destinationCrs(),
+            QgsCoordinateReferenceSystem(record["crs"]),
+            QgsProject.instance(),
         )
         mapped = xform.transform(point)
         self._section_points.append(mapped)
-        if len(self._section_points) == 1:
-            self.pf_x1.setValue(mapped.x())
-            self.pf_y1.setValue(mapped.y())
-            return
-        self.pf_x2.setValue(mapped.x())
-        self.pf_y2.setValue(mapped.y())
+        self._show_section_line(
+            [(p.x(), p.y()) for p in self._section_points], record["crs"]
+        )
+
+    def _finish_section(self):
+        path = [(p.x(), p.y()) for p in self._section_points]
+        self.pf_x1.setValue(path[0][0])
+        self.pf_y1.setValue(path[0][1])
+        self.pf_x2.setValue(path[-1][0])
+        self.pf_y2.setValue(path[-1][1])
+        self._section_path = path
         self._finish_section_pick()
 
     def _finish_section_pick(self):
@@ -1134,7 +1193,8 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
             return
         start = (self.pf_x1.value(), self.pf_y1.value())
         end = (self.pf_x2.value(), self.pf_y2.value())
-        if start == end:
+        vertices = self._section_path or [start, end]
+        if self._section_path is None and start == end:
             notify_user(
                 self.iface,
                 "GeolRouteMapper",
@@ -1144,12 +1204,8 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
             return
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            profile = extract_cross_section_profile(
-                record["dem"],
-                record["stratum"],
-                start,
-                end,
-                num_samples=self.pf_samples.value(),
+            profile = extract_path_profile(
+                record["dem"], record["stratum"], vertices, self.pf_samples.value()
             )
         except Exception as exc:
             log_error("Cross-section profile failed", exc)
@@ -1164,13 +1220,16 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
             QApplication.restoreOverrideCursor()
         node = self._trial_group(group)
         stored = "" if node is None else str(node.customProperty(OUTCROPS_KEY, ""))
-        ProfileDialog(
+        self._show_section_line(vertices, record["crs"])
+        # Not modal: the map stays usable while the section is open.
+        self._profile_dialog = ProfileDialog(
             profile,
             title=f"断面プロファイル: {group}",
             iface=self.iface,
             parent=self,
             outcrops=json.loads(stored) if stored else [],
-        ).exec_()
+        )
+        self._profile_dialog.show()
 
     def _build_planar_page(self):
         page = QWidget()
@@ -1343,8 +1402,23 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
             )
             for widget in (sigma_label, self.cv_sigma):
                 widget.setVisible(method == "hermite_rbf")
+            if hasattr(self, "cv_preview_btn"):
+                self.cv_preview_btn.setVisible(
+                    method in ("two_point_hermite", "busk_arc", "hermite_rbf")
+                )
             if hasattr(self, "st_stack"):
                 self.st_stack.updateGeometry()
+
+        tools = QHBoxLayout()
+        fit = QPushButton("点から面を求める", page)
+        fit.setToolTip("表の 3 点以上に合う平面の走向・傾斜と、ステレオネットを表示します。")
+        fit.clicked.connect(self._on_fit_plane)
+        self.cv_preview_btn = QPushButton("曲線の形を確認", page)
+        self.cv_preview_btn.setToolTip("2 露頭を結ぶ断面で、現在の α や σ の形を表示します。")
+        self.cv_preview_btn.clicked.connect(self._on_preview_curve)
+        tools.addWidget(fit)
+        tools.addWidget(self.cv_preview_btn)
+        vbox.addLayout(tools)
 
         self.cv_method_combo.currentIndexChanged.connect(update_smooth_enabled)
         update_smooth_enabled()
@@ -1879,6 +1953,8 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
         if result is None:
             return
         outcrops, skipped, source_crs = result
+        if outcrops and not self._confirm_import(outcrops, skipped, source_crs, self._import_fields):
+            return
 
         for message in skipped:
             log_error("Skipped outcrop", message)
@@ -1927,6 +2003,7 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
             if convention != CONVENTION_JAPANESE and not fields["dip"] and not ask("dip", "傾斜"):
                 return None
 
+        self._import_fields = fields
         try:
             target = ensure_projected_dem(dem, iface=self.iface).crs()
             outcrops, skipped = read_outcrops(
@@ -1945,6 +2022,7 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
 
     def _read_geotrail_features(self, layer, features, dem, names):
         """GeoTrail layers are read by the exchange rules, ignoring the notation choice."""
+        self._import_fields = {"strike": "rhr_strike", "dip": "dip"}
         versions = (
             [f["schema_version"] for f in features] if "schema_version" in names else []
         )
@@ -2084,55 +2162,60 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
                 dem_path, extent, os.path.join(work_dir, "dem_clip.tif")
             )
 
-        if mode == "planar" and p.get("line_xy"):
-            create_line_stratum_raster(
-                dem_path,
-                stratum_path,
-                p["line_xy"],
-                p["z0"],
-                p["strike_deg"],
-                p["dip_deg"],
-            )
-        elif mode == "planar":
-            create_planar_stratum_raster(
-                dem_path,
-                stratum_path,
-                x0=p["x0"],
-                y0=p["y0"],
-                z0=p["z0"],
-                strike_deg=p["strike_deg"],
-                dip_deg=p["dip_deg"],
-            )
-        else:
-            method = p.get("interpolation", "thin_plate")
-            if method == "dip_constrained":
-                create_dip_constrained_stratum_raster(
+        def compute():
+            if mode == "planar" and p.get("line_xy"):
+                create_line_stratum_raster(
                     dem_path,
                     stratum_path,
-                    outcrop_attitudes=p["outcrop_attitudes"],
+                    p["line_xy"],
+                    p["z0"],
+                    p["strike_deg"],
+                    p["dip_deg"],
                 )
-            elif method == "two_point_hermite":
-                create_two_point_stratum_raster(
+            elif mode == "planar":
+                create_planar_stratum_raster(
                     dem_path,
                     stratum_path,
-                    p["outcrop_attitudes"],
-                    alpha=p.get("alpha", ALPHA_DEFAULT),
-                )
-            elif method == "hermite_rbf":
-                create_hermite_rbf_stratum_raster(
-                    dem_path,
-                    stratum_path,
-                    p["outcrop_attitudes"],
-                    rbf_sigma=p.get("rbf_sigma", SIGMA_DEFAULT),
-                    regularization=p.get("regularization", 1.0e-8),
+                    x0=p["x0"],
+                    y0=p["y0"],
+                    z0=p["z0"],
+                    strike_deg=p["strike_deg"],
+                    dip_deg=p["dip_deg"],
                 )
             else:
-                create_curved_stratum_raster(
-                    dem_path,
-                    stratum_path,
-                    control_points=p["control_points"],
-                    rbf_function=method,
-                )
+                method = p.get("interpolation", "thin_plate")
+                if method == "dip_constrained":
+                    create_dip_constrained_stratum_raster(
+                        dem_path,
+                        stratum_path,
+                        outcrop_attitudes=p["outcrop_attitudes"],
+                    )
+                elif method == "two_point_hermite":
+                    create_two_point_stratum_raster(
+                        dem_path,
+                        stratum_path,
+                        p["outcrop_attitudes"],
+                        alpha=p.get("alpha", ALPHA_DEFAULT),
+                    )
+                elif method == "busk_arc":
+                    create_busk_stratum_raster(dem_path, stratum_path, p["outcrop_attitudes"])
+                elif method == "hermite_rbf":
+                    create_hermite_rbf_stratum_raster(
+                        dem_path,
+                        stratum_path,
+                        p["outcrop_attitudes"],
+                        rbf_sigma=p.get("rbf_sigma", SIGMA_DEFAULT),
+                        regularization=p.get("regularization", 1.0e-8),
+                    )
+                else:
+                    create_curved_stratum_raster(
+                        dem_path,
+                        stratum_path,
+                        control_points=p["control_points"],
+                        rbf_function=method,
+                    )
+
+        run_with_progress(compute, "地層面を計算しています…", self)
 
         self._trial_rasters[group_name] = {
             "dem": dem_path,
@@ -2188,7 +2271,11 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
             )
         if outcrops:
             outcrop_layer, worst_misfit = create_outcrop_layer(
-                outcrops, stratum_path, proj_dem.crs(), f"Outcrops_{group_name}"
+                outcrops,
+                stratum_path,
+                proj_dem.crs(),
+                f"Outcrops_{group_name}",
+                grid_strikes=[o[3] for o in trial_outcrops({**trial_data, "params": p})],
             )
             extra_layers.insert(0, outcrop_layer)
         saved = {
@@ -2212,6 +2299,10 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
         if trial_data.get("declination_west_deg"):
             summary += f" 偏角W{trial_data['declination_west_deg']:.1f}"
         group.setCustomProperty(trial_groups.SUMMARY_KEY, summary)
+        group.setCustomProperty(
+            TRIAL_KEY,
+            json.dumps({**trial_data, "crs": crs_text(proj_dem.crs()), "extent": extent}),
+        )
         self._keep_profile_source(group, group_name)
         # Grid strikes, so that sections can project them.
         group.setCustomProperty(
@@ -2263,7 +2354,7 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
                 method_key = self.cv_method_combo.currentData()
                 pts, attitudes = self._read_curved_rows(
                     require_attitudes=method_key
-                    in ("dip_constrained", "two_point_hermite", "hermite_rbf")
+                    in ("dip_constrained", "two_point_hermite", "hermite_rbf", "busk_arc")
                 )
                 trial_data = {
                     "model_name": model_name,
@@ -2298,6 +2389,7 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
             )
         except Exception as exc:
             log_error("Structure modeling failed", exc)
+            self._highlight_error(exc)
             notify_user(
                 self.iface,
                 "GeolRouteMapper",
@@ -2466,6 +2558,8 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
         if trial_data["mode"] == "planar":
             kind = "走向線" if p.get("line_xy") else "平面"
             text = f"{kind} {p['strike_deg']:.0f}/{p['dip_deg']:.0f}"
+            if not p.get("line_xy"):
+                text += " 1点"
         else:
             method = p.get("interpolation", "thin_plate")
             text = f"{method} {len(p.get('control_points') or [])}点"
@@ -2502,8 +2596,10 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
             parent.setExpanded(True)
             for group in trials:
                 name = group.name()
+                label = str(group.customProperty(LABEL_KEY, ""))
+                summary = str(group.customProperty(trial_groups.SUMMARY_KEY, ""))
                 item = QTreeWidgetItem(
-                    parent, [name, str(group.customProperty(trial_groups.SUMMARY_KEY, ""))]
+                    parent, [name, f"{label}: {summary}" if label else summary]
                 )
                 item.setData(0, Qt.UserRole, ("trial", name))
                 item.setCheckState(
@@ -2539,6 +2635,10 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
             return
         kind, name = item.data(0, Qt.UserRole)
         if kind == "trial":
+            # Ctrl-clicking more trials only selects them for comparison.
+            if QApplication.keyboardModifiers() & (Qt.ControlModifier | Qt.ShiftModifier):
+                return
+            self._end_comparison()
             self._active_trial = name
             self.set_exclusive_hypothesis_visibility(name)
 
@@ -2662,10 +2762,18 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
         dir_row.addWidget(dir_btn)
         gj_layout.addLayout(dir_row)
 
-        self.ex_geojson_btn = QPushButton("表示中の全ベクタレイヤを出力", gj_box)
+        choose = QPushButton("出力するレイヤを選ぶ…", gj_box)
+        choose.clicked.connect(self._choose_export_layers)
+        gj_layout.addWidget(choose)
+
+        self.ex_geojson_btn = QPushButton("表示中のベクタレイヤを出力", gj_box)
         _style_primary(self.ex_geojson_btn)
         self.ex_geojson_btn.clicked.connect(self._on_export_vector)
         gj_layout.addWidget(self.ex_geojson_btn)
+        gempy = QPushButton("入力中の露頭を GemPy 用 CSV に出力", gj_box)
+        gempy.setToolTip("上の出力先フォルダに、位置と姿勢の 2 つの CSV を書き出します。")
+        gempy.clicked.connect(self._on_export_gempy)
+        gj_layout.addWidget(gempy)
         vbox.addWidget(gj_box)
 
         # MBTiles offline package export
@@ -2739,12 +2847,7 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
             return
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            root = QgsProject.instance().layerTreeRoot()
-            visible_vectors = [
-                node.layer()
-                for node in root.findLayers()
-                if node.isVisible() and isinstance(node.layer(), QgsVectorLayer)
-            ]
+            visible_vectors = self._export_layers()
             if not visible_vectors:
                 notify_user(
                     self.iface, "GeolRouteMapper", "表示中のベクタレイヤがありません。"

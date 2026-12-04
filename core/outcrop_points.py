@@ -10,7 +10,10 @@ from qgis.core import (
     QgsMarkerSymbol,
     QgsPalLayerSettings,
     QgsPointXY,
+    QgsProperty,
+    QgsSimpleMarkerSymbolLayer,
     QgsSingleSymbolRenderer,
+    QgsSymbolLayer,
     QgsVectorLayer,
     QgsVectorLayerSimpleLabeling,
 )
@@ -53,7 +56,30 @@ def surface_elevations(raster_path, points):
     )
 
 
-def create_outcrop_layer(outcrops, stratum_path, crs, name):
+def _attitude_symbol():
+    """Dot with a strike bar and a dip tick, turned by ``symbol_strike``."""
+    symbol = QgsMarkerSymbol.createSimple(
+        {"name": "circle", "color": "#000000", "outline_color": "#FFFFFF", "size": "2"}
+    )
+    for size, turn, offset in ((7.0, 0, "0,0"), (2.5, 90, "0,-1.25")):
+        tick = QgsSimpleMarkerSymbolLayer.create(
+            {"name": "line", "outline_color": "#000000", "outline_width": "0.5",
+             "size": str(size), "offset": offset}
+        )
+        # An unknown attitude draws no bar (size 0).
+        tick.setDataDefinedProperty(
+            QgsSymbolLayer.PropertySize,
+            QgsProperty.fromExpression(f'if("symbol_strike" IS NULL, 0, {size})'),
+        )
+        tick.setDataDefinedProperty(
+            QgsSymbolLayer.PropertyAngle,
+            QgsProperty.fromExpression(f'coalesce("symbol_strike", 0) + {turn}'),
+        )
+        symbol.appendSymbolLayer(tick)
+    return symbol
+
+
+def create_outcrop_layer(outcrops, stratum_path, crs, name, grid_strikes=None):
     """Point layer of ``outcrops``; ``misfit_m`` is outcrop minus surface elevation.
 
     Returns:
@@ -62,7 +88,7 @@ def create_outcrop_layer(outcrops, stratum_path, crs, name):
     layer = QgsVectorLayer(
         "Point?field=no:integer&field=elev_m:double"
         "&field=strike:double&field=dip:double&field=surface_m:double"
-        "&field=misfit_m:double&field=label:string(32)",
+        "&field=misfit_m:double&field=label:string(32)&field=symbol_strike:double",
         name,
         "memory",
     )
@@ -81,17 +107,15 @@ def create_outcrop_layer(outcrops, stratum_path, crs, name):
             label += f": {strike:.0f}/{dip:.0f}"
         feature = QgsFeature(layer.fields())
         feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(x, y)))
+        grid = strike if grid_strikes is None else grid_strikes[number - 1]
         feature.setAttributes(
-            [number, z, strike, dip, float(modeled) if known else None, misfit, label]
+            [number, z, strike, dip, float(modeled) if known else None, misfit, label, grid]
         )
         features.append(feature)
     layer.dataProvider().addFeatures(features)
     layer.updateExtents()
 
-    symbol = QgsMarkerSymbol.createSimple(
-        {"name": "circle", "color": "#000000", "outline_color": "#FFFFFF", "size": "3"}
-    )
-    layer.setRenderer(QgsSingleSymbolRenderer(symbol))
+    layer.setRenderer(QgsSingleSymbolRenderer(_attitude_symbol()))
     settings = QgsPalLayerSettings()
     settings.fieldName = "label"
     layer.setLabeling(QgsVectorLayerSimpleLabeling(settings))

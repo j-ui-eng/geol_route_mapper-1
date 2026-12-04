@@ -41,3 +41,16 @@ def project_outcrops(outcrops, start, end, buffer):
                 }
             )
     return result
+
+
+def project_outcrops_on_path(outcrops, vertices, buffer):
+    """``project_outcrops`` onto the nearest segment of a polyline."""
+    best, start = {}, 0.0
+    for a, b in zip(vertices, vertices[1:]):
+        for item in project_outcrops(outcrops, a, b, buffer):
+            item["distance"] += start
+            known = best.get(item["number"])
+            if known is None or item["offset"] < known["offset"]:
+                best[item["number"]] = item
+        start += math.hypot(b[0] - a[0], b[1] - a[1])
+    return [best[number] for number in sorted(best)]

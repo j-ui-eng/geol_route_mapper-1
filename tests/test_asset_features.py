@@ -297,7 +297,8 @@ class TestImportAndDock(unittest.TestCase):
             points.selectAll()
             dock.cv_import_layer.setLayer(points)
             dock.cv_convention.setCurrentIndex(2)
-            dock._on_import_outcrops()
+            with patch.object(dock, "_confirm_import", return_value=True):
+                dock._on_import_outcrops()
             self.assertEqual(dock._read_curved_rows(True)[1][1][3:], (90.0, 30.0))
             dock.st_radio_curved.setChecked(True)
             for method, key, value in (

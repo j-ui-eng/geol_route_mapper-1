@@ -35,6 +35,7 @@ LARGE_DEM_CELLS = 25_000_000
 # Outcrops a curved method accepts: (fewest, most); others need at least one.
 METHOD_POINTS = {
     "two_point_hermite": (2, 2),
+    "busk_arc": (2, 2),
     "thin_plate": (3, None),
     "multiquadric": (3, None),
     "cubic": (3, None),
@@ -250,6 +251,11 @@ class FieldInputMixin:
         self.sync_hypothesis_groups()
 
     def _reset_inputs(self, *_):
+        self._section_path = None
+        self._export_skip = set()
+        self._painted = set()
+        self.st_compare_legend.setText("")
+        self._clear_bands()
         self._restoring = True
         try:
             for edit in (self.pl_attitude, self.pl_lat, self.pl_lon):
