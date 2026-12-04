@@ -16,7 +16,7 @@ from qgis.core import (  # noqa: E402
     QgsProject,
     QgsVectorLayer,
 )
-from qgis.PyQt.QtCore import Qt  # noqa: E402
+from qgis.PyQt.QtCore import QCoreApplication, Qt  # noqa: E402
 
 from geol_route_mapper.core.outcrop_import import read_outcrops, sample_dem  # noqa: E402
 
@@ -110,6 +110,33 @@ class TestPersistenceAndPicking(unittest.TestCase):
                 os.path.normcase(folder),
             )
             self.assertNotEqual(layer.providerType(), "memory")
+        self.assertTrue(os.path.isfile(os.path.join(folder, "trials", "trial_01.json")))
+        self.assertFalse(os.path.exists(os.path.join(trials, "trial_01.json")))
+
+    def test_basemap_is_saved_beside_the_project(self):
+        project = QgsProject.instance()
+        self.assertTrue(project.write(os.path.join(self.tmp, "survey.qgz")))
+        main_dock, dock = self._dock()
+        dock.bm_dem_combo.setLayer(self.dem)
+        dock.bm_fetch_roads.setChecked(False)
+        messages = []
+        with patch.object(
+            main_dock, "notify_user", lambda *a, **k: messages.append(a[2])
+        ), patch.object(main_dock, "extract_streams", lambda *a, **k: None):
+            dock._on_generate_basemap()
+            dock._on_generate_basemap()  # regeneration must not overwrite files
+        self.assertIn("生成しました", messages[-1])
+        folder = os.path.join(self.tmp, "survey_geol")
+        for name in ("basemap.gpkg", "basemap_2.gpkg", "hillshade.tif", "hillshade_2.tif"):
+            self.assertTrue(os.path.isfile(os.path.join(folder, name)), name)
+        QCoreApplication.processEvents()  # removed layers are dropped later
+        made = [l for l in project.mapLayers().values() if l.id() != self.dem.id()]
+        self.assertEqual(len(made), 3)  # two contour instances and the hillshade
+        for layer in made:
+            self.assertTrue(layer.isValid(), layer.name())
+            self.assertIn("survey_geol", layer.source())
+        contours = [l for l in made if l.name().startswith("Contours")]
+        self.assertTrue(all(l.labelsEnabled() for l in contours))
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Keep hypothesis vector layers in GeoPackage files next to the project."""
+"""Keep generated layers and trial JSON in a folder next to the project."""
 
 import os
 
@@ -16,12 +16,20 @@ def outputs_dir(fallback_root, project=None):
     return os.path.join(fallback_root, "outputs")
 
 
-def _unused_path(folder, stem):
-    """Never overwrite an earlier result."""
-    path, number = os.path.join(folder, f"{stem}.gpkg"), 1
+def trials_dir(fallback_root, project=None):
+    """``<project>_geol/trials`` for a saved project, else ``fallback_root``."""
+    folder = outputs_dir(fallback_root, project)
+    if folder == os.path.join(fallback_root, "outputs"):
+        return fallback_root
+    return os.path.join(folder, "trials")
+
+
+def unused_path(folder, stem, extension=".gpkg"):
+    """A path in ``folder`` that does not overwrite an earlier result."""
+    path, number = os.path.join(folder, f"{stem}{extension}"), 1
     while os.path.exists(path):
         number += 1
-        path = os.path.join(folder, f"{stem}_{number}.gpkg")
+        path = os.path.join(folder, f"{stem}_{number}{extension}")
     return path
 
 
@@ -35,7 +43,7 @@ def persist_layers(layers, folder, stem):
     """
     os.makedirs(folder, exist_ok=True)
     safe = "".join("_" if c in '\\/:*?"<>|' else c for c in stem)
-    path = _unused_path(folder, safe)
+    path = unused_path(folder, safe)
     saved = []
     for source in layers:
         if source is None or not source.isValid():

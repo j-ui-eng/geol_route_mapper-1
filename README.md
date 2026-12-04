@@ -87,7 +87,7 @@ MIT License. See [LICENSE](LICENSE).
 - Basemap, modeling and MBTiles export can be limited to a dragged, typed or current-view rectangle. Streams are accumulated inside the rectangle only, so they differ near its edges.
 - Import outcrops from selected point features; missing elevations are read from the DEM.
 - Outcrops can also be picked on the map, with the DEM cell value as elevation.
-- Results are stored as GeoPackage files in `<project>_geol/` beside the project (a plugin folder for unsaved projects). Files remain after a trial is removed from the map.
+- Basemap layers, modeling results and trial JSON are stored in `<project>_geol/` beside the project (a plugin folder for unsaved projects). Earlier files are never overwritten and remain after layers are removed.
 - Pick the model from a dropdown. Trials are nested in `Model_<name>` groups; beyond the per-model limit (default 5, 0 = unlimited) the oldest are removed from the map, except pinned ones. Trial JSON files are kept.
 - Enter outcrop positions as latitude/longitude (decimal or DMS; a pasted "lat, lon" pair is split), or switch to DEM coordinates in metres.
 - Two-point local interpolation with adjustable bending, and a gradient-constrained RBF.

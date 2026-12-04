@@ -71,7 +71,7 @@ from ..core.coordinates import parse_latlon, split_pair
 from ..core.exporter import export_layers_to_vector, export_to_mbtiles
 from ..core.interpolation import ALPHA_DEFAULT, SIGMA_DEFAULT
 from ..core.outcrop_import import guess_fields, read_outcrops, sample_dem
-from ..core.persistence import outputs_dir, persist_layers
+from ..core.persistence import outputs_dir, persist_layers, trials_dir, unused_path
 from ..core.structure_modeler import (
     create_curved_stratum_raster,
     clip_dem_to_extent,
@@ -287,6 +287,18 @@ class GeolRouteMapperDockWidget(QDockWidget):
             settings.setValue("GeolRouteMapper/last_road_dir", os.path.dirname(path))
         return path
 
+    def _trials_dir(self):
+        return trials_dir(default_trials_dir())
+
+    def _unsaved_note(self):
+        if QgsProject.instance().fileName():
+            return ""
+        return "（プロジェクト未保存のため、結果はプラグインの保存フォルダに置きました）"
+
+    def _project_dir(self):
+        """Start folder for export dialogs."""
+        return os.path.dirname(QgsProject.instance().fileName())
+
     def _on_generate_basemap(self):
         dem = self.bm_dem_combo.currentLayer()
         if dem is None:
@@ -300,6 +312,8 @@ class GeolRouteMapperDockWidget(QDockWidget):
             c_interval = self.bm_contour_interval.value()
             i_interval = self.bm_index_interval.value()
             label_mode = self.bm_label_mode.currentData()
+            folder = outputs_dir(default_trials_dir())
+            os.makedirs(folder, exist_ok=True)
             contours = generate_contours(
                 proj_dem,
                 interval=c_interval,
@@ -312,7 +326,11 @@ class GeolRouteMapperDockWidget(QDockWidget):
                 min_slope=self.bm_stream_min_slope.value(),
             )
             hillshade = (
-                generate_hillshade(proj_dem, opacity=0.40)
+                generate_hillshade(
+                    proj_dem,
+                    opacity=0.40,
+                    output_path=unused_path(folder, "hillshade", ".tif"),
+                )
                 if self.bm_add_hillshade.isChecked()
                 else None
             )
@@ -324,6 +342,14 @@ class GeolRouteMapperDockWidget(QDockWidget):
                     iface=self.iface,
                     fallback_file_picker=self._pick_local_road_file,
                 )
+            saved = {
+                layer.name(): layer
+                for layer in persist_layers([contours, streams, roads], folder, "basemap")
+            }
+            contours, streams, roads = (
+                None if layer is None else saved.get(layer.name())
+                for layer in (contours, streams, roads)
+            )
             create_basemap_groups(
                 contours,
                 stream_layer=streams,
@@ -336,7 +362,8 @@ class GeolRouteMapperDockWidget(QDockWidget):
                 self.iface,
                 "GeolRouteMapper",
                 "ベースマップ（「等高線のみ」「沢・道入り」）を生成しました。"
-                + ("" if roads is not None or not self.bm_fetch_roads.isChecked() else "（道路なし）"),
+                + ("" if roads is not None or not self.bm_fetch_roads.isChecked() else "（道路なし）")
+                + self._unsaved_note(),
                 level=Qgis.Success,
                 duration=5,
             )
@@ -1350,7 +1377,7 @@ class GeolRouteMapperDockWidget(QDockWidget):
         proj_dem = ensure_projected_dem(dem, iface=self.iface)
         model_name = (trial_data.get("model_name") or "hypothesis").strip()
         trial_index = next_trial_index(
-            default_trials_dir(),
+            self._trials_dir(),
             trial_groups.all_group_names(QgsProject.instance().layerTreeRoot()),
         )
         group_name = f"{self.TRIAL_GROUP_PREFIX}{trial_index:02d}_{model_name}"
@@ -1479,7 +1506,7 @@ class GeolRouteMapperDockWidget(QDockWidget):
                 payload["extent"] = extent
             save_trial_json(
                 payload,
-                trials_dir=default_trials_dir(),
+                trials_dir=self._trials_dir(),
                 trial_index=trial_index,
             )
 
@@ -1538,11 +1565,7 @@ class GeolRouteMapperDockWidget(QDockWidget):
                 self.iface,
                 "GeolRouteMapper",
                 f"仮説グループ「{group_name}」を作成・保存しました。"
-                + (
-                    ""
-                    if QgsProject.instance().fileName()
-                    else "（プロジェクト未保存のため、結果はプラグインの保存フォルダに置きました）"
-                ),
+                + self._unsaved_note(),
                 level=Qgis.Success,
                 duration=5,
             )
@@ -1610,7 +1633,7 @@ class GeolRouteMapperDockWidget(QDockWidget):
         json_path, _ = QFileDialog.getOpenFileName(
             self,
             "試行パラメータJSONを選択",
-            default_trials_dir(),
+            self._trials_dir(),
             "JSON Files (*.json);;All Files (*)",
         )
         if not json_path:
@@ -1907,13 +1930,15 @@ class GeolRouteMapperDockWidget(QDockWidget):
         return tab
 
     def _browse_geojson_dir(self):
-        d = QFileDialog.getExistingDirectory(self, "ベクタ出力先フォルダを選択")
+        d = QFileDialog.getExistingDirectory(
+            self, "ベクタ出力先フォルダを選択", self._project_dir()
+        )
         if d:
             self.ex_geojson_dir.setText(d)
 
     def _browse_mbtiles_path(self):
         p, _ = QFileDialog.getSaveFileName(
-            self, "MBTiles保存先を指定", "", "MBTiles (*.mbtiles)"
+            self, "MBTiles保存先を指定", self._project_dir(), "MBTiles (*.mbtiles)"
         )
         if p:
             self.ex_mbtiles_path.setText(p)
