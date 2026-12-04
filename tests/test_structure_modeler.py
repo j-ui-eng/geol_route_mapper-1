@@ -392,6 +392,40 @@ class TestStructureModeler(unittest.TestCase):
         wkt2 = [f.geometry().asWkt() for f in r2["boundary_layer"].getFeatures()]
         self.assertEqual(wkt1, wkt2)
 
+    def test_nan_nodata_and_all_nodata_dem(self):
+        """DEMs with NaN NoData write -9999.0, and all-NoData DEMs raise ValueError."""
+        nan_dem = os.path.join(self.tmp_dir, "nan_dem.tif")
+        _create_v_valley_dem(nan_dem, rows=10, cols=10)
+        ds = gdal.Open(nan_dem, gdal.GA_Update)
+        band = ds.GetRasterBand(1)
+        arr = band.ReadAsArray().astype(np.float32)
+        arr[0, 0] = np.nan
+        band.SetNoDataValue(float("nan"))
+        band.WriteArray(arr)
+        ds = None
+
+        out_tif = os.path.join(self.tmp_dir, "nan_out.tif")
+        create_planar_stratum_raster(nan_dem, out_tif, 50.0, 50.0, 100.0, 90.0, 20.0)
+        out_ds = gdal.Open(out_tif, gdal.GA_ReadOnly)
+        out_band = out_ds.GetRasterBand(1)
+        self.assertEqual(out_band.GetNoDataValue(), -9999.0)
+        self.assertEqual(out_band.ReadAsArray()[0, 0], -9999.0)
+        out_ds = None
+
+        all_nan_dem = os.path.join(self.tmp_dir, "all_nan_dem.tif")
+        _create_v_valley_dem(all_nan_dem, rows=5, cols=5)
+        ds = gdal.Open(all_nan_dem, gdal.GA_Update)
+        band = ds.GetRasterBand(1)
+        band.SetNoDataValue(float("nan"))
+        band.WriteArray(np.full((5, 5), np.nan, dtype=np.float32))
+        ds = None
+        with self.assertRaises(ValueError):
+            create_dip_constrained_stratum_raster(
+                all_nan_dem,
+                os.path.join(self.tmp_dir, "all_nan_out.tif"),
+                [(50.0, 50.0, 100.0, 90.0, 20.0)],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

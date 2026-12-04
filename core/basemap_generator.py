@@ -381,6 +381,16 @@ def mask_flat_stream_cells(stream_raster_path, dem_path, output_path, min_slope_
     return int(keep.sum())
 
 
+def area_ha_to_cells(dem_layer, area_ha, minimum=50):
+    """Convert drainage area threshold in hectares (1 ha = 10,000 m^2) to DEM cells."""
+    px = abs(float(dem_layer.rasterUnitsPerPixelX()))
+    py = abs(float(dem_layer.rasterUnitsPerPixelY()))
+    cell_area_m2 = px * py
+    if cell_area_m2 <= 0:
+        raise ValueError("DEM の解像度（セル面積）を取得できませんでした。")
+    return max(int(minimum), int(round((float(area_ha) * 10000.0) / cell_area_m2)))
+
+
 def extract_streams(
     dem_layer, threshold=500, output_dir=None, use_cache=True, min_slope=2.0
 ):

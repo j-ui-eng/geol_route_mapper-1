@@ -19,7 +19,10 @@ _PROCESSING_PATH = os.path.join(_QGIS_PREFIX, "python", "plugins")
 if os.path.isdir(_PROCESSING_PATH) and _PROCESSING_PATH not in sys.path:
     sys.path.append(_PROCESSING_PATH)
 
-from geol_route_mapper.core.basemap_generator import mask_flat_stream_cells  # noqa: E402
+from geol_route_mapper.core.basemap_generator import (  # noqa: E402
+    area_ha_to_cells,
+    mask_flat_stream_cells,
+)
 
 CELL = 10.0
 ROWS = COLS = 100
@@ -86,6 +89,21 @@ class StreamMaskTest(unittest.TestCase):
     def test_high_threshold_removes_all(self):
         kept = mask_flat_stream_cells(self.stream_path, self.dem_path, self.out_path, 60.0)
         self.assertEqual(kept, 0)
+
+    def test_area_ha_to_cells_scales_with_resolution(self):
+        class _FakeDem:
+            def __init__(self, px, py):
+                self._px, self._py = px, py
+
+            def rasterUnitsPerPixelX(self):
+                return self._px
+
+            def rasterUnitsPerPixelY(self):
+                return self._py
+
+        self.assertEqual(area_ha_to_cells(_FakeDem(5.0, -5.0), 25.0), 10000)
+        self.assertEqual(area_ha_to_cells(_FakeDem(10.0, -10.0), 25.0), 2500)
+        self.assertEqual(area_ha_to_cells(_FakeDem(30.0, -30.0), 0.1), 50)
 
 
 if __name__ == "__main__":
