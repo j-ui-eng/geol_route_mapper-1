@@ -2,7 +2,9 @@
 """Keep generated layers and trial JSON in a folder next to the project."""
 
 import os
+import tempfile
 
+from osgeo import gdal
 from qgis.core import QgsProject, QgsVectorFileWriter, QgsVectorLayer
 from qgis.PyQt.QtXml import QDomDocument
 
@@ -31,6 +33,41 @@ def unused_path(folder, stem, extension=".gpkg"):
         number += 1
         path = os.path.join(folder, f"{stem}_{number}{extension}")
     return path
+
+
+def is_temporary(path):
+    """True if ``path`` is inside the system temporary folder."""
+    temp = os.path.normcase(os.path.realpath(tempfile.gettempdir()))
+    return os.path.normcase(os.path.realpath(path)).startswith(temp + os.sep)
+
+
+def persist_raster(source, folder, stem):
+    """Save a compressed copy of a raster in ``folder`` without overwriting.
+
+    Raises:
+        RuntimeError: If the copy cannot be written.
+    """
+    os.makedirs(folder, exist_ok=True)
+    safe = "".join("_" if c in '\\/:*?"<>|' else c for c in stem)
+    path = unused_path(folder, safe, ".tif")
+    copy = gdal.Translate(path, source, creationOptions=["COMPRESS=DEFLATE"])
+    if copy is None:
+        raise RuntimeError(f"ラスタを保存できませんでした: {path}")
+    copy = None  # close and flush
+    return path
+
+
+def resolve_path(stored, folder):
+    """``stored`` if it exists, else the same file name in ``folder``, else None.
+
+    The second case covers a project folder that was moved or copied.
+    """
+    if not stored:
+        return None
+    for path in (stored, os.path.join(folder, os.path.basename(stored))):
+        if os.path.exists(path):
+            return path
+    return None
 
 
 def persist_layers(layers, folder, stem):

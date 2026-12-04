@@ -123,6 +123,7 @@ def export_layers_to_vector(
     driver_name="GeoJSON",
     project=None,
     stratum_name=None,
+    stratum_names=None,
 ):
     """Batch-export vector layers to EPSG:4326 UTF-8 GeoJSON or FlatGeobuf.
 
@@ -135,6 +136,8 @@ def export_layers_to_vector(
         driver_name (str): OGR driver name (``'GeoJSON'`` or ``'FlatGeobuf'``).
         project (QgsProject, optional): Project providing transform context.
         stratum_name (str, optional): Stratum/model name recorded in ``stratum_name``.
+        stratum_names (dict, optional): Layer id to name; takes precedence. Layers
+            without an entry use ``stratum_name``, else their own name.
 
     Returns:
         list[str]: Paths of exported vector files.
@@ -158,7 +161,9 @@ def export_layers_to_vector(
         if not isinstance(layer, QgsVectorLayer) or not layer.isValid():
             continue
 
-        styled_copy = _clone_with_style_attributes(layer, stratum_name=stratum_name)
+        styled_copy = _clone_with_style_attributes(
+            layer, stratum_name=(stratum_names or {}).get(layer.id(), stratum_name)
+        )
         out_path = os.path.join(output_dir, f"{_sanitize_filename(layer.name())}{ext}")
         options = QgsVectorFileWriter.SaveVectorOptions()
         options.driverName = driver_name

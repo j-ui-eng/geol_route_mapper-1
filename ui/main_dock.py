@@ -73,7 +73,16 @@ from ..core.exporter import export_layers_to_vector, export_to_mbtiles
 from ..core.interpolation import ALPHA_DEFAULT, SIGMA_DEFAULT
 from ..core.outcrop_import import guess_fields, read_outcrops, sample_dem
 from ..core.review import build_label, dem_info, save_review
-from ..core.persistence import outputs_dir, persist_layers, trials_dir, unused_path
+from ..core.outcrop_points import create_outcrop_layer, trial_outcrops
+from ..core.persistence import (
+    is_temporary,
+    outputs_dir,
+    persist_layers,
+    persist_raster,
+    resolve_path,
+    trials_dir,
+    unused_path,
+)
 from ..core.structure_modeler import (
     create_curved_stratum_raster,
     clip_dem_to_extent,
@@ -820,11 +829,48 @@ class GeolRouteMapperDockWidget(QDockWidget):
         """Name of the hypothesis group currently shown."""
         return self._active_trial
 
+    PROFILE_KEYS = {
+        "dem": "geol_route_mapper/profile_dem",
+        "stratum": "geol_route_mapper/profile_stratum",
+        "crs": "geol_route_mapper/profile_crs",
+    }
+
+    def _keep_profile_source(self, group, group_name):
+        """Save the rasters a section needs and record them on the layer group."""
+        record = self._trial_rasters[group_name]
+        folder = outputs_dir(default_trials_dir())
+        record["stratum"] = persist_raster(
+            record["stratum"], folder, f"{group_name}_stratum"
+        )
+        if is_temporary(record["dem"]):
+            record["dem"] = persist_raster(record["dem"], folder, f"{group_name}_dem")
+        for key, name in self.PROFILE_KEYS.items():
+            group.setCustomProperty(name, record[key])
+
+    def _profile_source(self, group_name):
+        """Rasters for a section: this session's, else those saved with the group."""
+        if not group_name:
+            return None
+        record = self._trial_rasters.get(group_name)
+        if record is not None:
+            return record
+        group = self._trial_group(group_name)
+        if group is None:
+            return None
+        folder = outputs_dir(default_trials_dir())
+        record = {
+            key: str(group.customProperty(name, ""))
+            for key, name in self.PROFILE_KEYS.items()
+        }
+        record["dem"] = resolve_path(record["dem"], folder)
+        record["stratum"] = resolve_path(record["stratum"], folder)
+        return record if all(record.values()) else None
+
     def _start_section_pick(self):
         self._finish_point_pick()
         self._finish_rect_pick()
         group = self._active_trial_group()
-        record = self._trial_rasters.get(group) if group else None
+        record = self._profile_source(group)
         if record is None:
             self._notify_no_profile_source(group)
             return
@@ -844,7 +890,7 @@ class GeolRouteMapperDockWidget(QDockWidget):
 
     def _on_section_click(self, point, _button):
         group = self._active_trial_group()
-        record = self._trial_rasters.get(group) if group else None
+        record = self._profile_source(group)
         canvas = self.iface.mapCanvas()
         if record is None:
             self._finish_section_pick()
@@ -889,7 +935,7 @@ class GeolRouteMapperDockWidget(QDockWidget):
 
     def _on_show_profile(self):
         group = self._active_trial_group()
-        record = self._trial_rasters.get(group) if group else None
+        record = self._profile_source(group)
         if record is None:
             self._notify_no_profile_source(group)
             return
@@ -1689,6 +1735,13 @@ class GeolRouteMapperDockWidget(QDockWidget):
                     group_name,
                 )
             )
+        worst_misfit = None
+        outcrops = trial_outcrops(trial_data)
+        if outcrops:
+            outcrop_layer, worst_misfit = create_outcrop_layer(
+                outcrops, stratum_path, proj_dem.crs().authid(), f"Outcrops_{group_name}"
+            )
+            extra_layers.append(outcrop_layer)
         saved = {
             layer.name(): layer
             for layer in persist_layers(
@@ -1704,7 +1757,11 @@ class GeolRouteMapperDockWidget(QDockWidget):
             extra_layers=list(saved.values()),
             model_name=model_name,
         )
-        group.setCustomProperty(trial_groups.SUMMARY_KEY, self._summarise(trial_data))
+        summary = self._summarise(trial_data)
+        if worst_misfit is not None and worst_misfit >= 0.5:
+            summary += f" 最大差 {worst_misfit:.1f} m"
+        group.setCustomProperty(trial_groups.SUMMARY_KEY, summary)
+        self._keep_profile_source(group, group_name)
         self.sync_hypothesis_groups(active_group_name=group_name)
 
         if save_json:
@@ -2149,6 +2206,18 @@ class GeolRouteMapperDockWidget(QDockWidget):
         if p:
             self.ex_mbtiles_path.setText(p)
 
+    def _stratum_names(self, layers):
+        """Model name for each layer that belongs to a trial group."""
+        wanted = {layer.id() for layer in layers}
+        names = {}
+        models = trial_groups.list_trials(QgsProject.instance().layerTreeRoot())
+        for model, groups in models.items():
+            for group in groups:
+                for node in group.findLayers():
+                    if node.layerId() in wanted:
+                        names[node.layerId()] = model or group.name()
+        return names
+
     def _on_export_vector(self):
         out_dir = self.ex_geojson_dir.text().strip()
         if not out_dir:
@@ -2172,7 +2241,7 @@ class GeolRouteMapperDockWidget(QDockWidget):
                 visible_vectors,
                 out_dir,
                 driver_name=driver,
-                stratum_name=self.st_model_name.currentText().strip() or None,
+                stratum_names=self._stratum_names(visible_vectors),
             )
             notify_user(
                 self.iface,

@@ -60,7 +60,7 @@ Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $ExcludeDirs = @('.git', '__pycache__', '.pytest_cache', 'tests', 'dist')
-$ExcludeFiles = @('.gitignore', 'reinstall.ps1', 'reinstall.bat', 'REVIEW_BUNDLE.md', 'TODO.md')
+$ExcludeFiles = @('.gitignore', 'reinstall.ps1', 'reinstall.bat', 'REVIEW_BUNDLE.md', 'TODO.md', 'plan.md')
 $ExcludeExts = @('.pyc', '.pyo')
 
 $zip = [System.IO.Compression.ZipFile]::Open($ZipPath, [System.IO.Compression.ZipArchiveMode]::Create)

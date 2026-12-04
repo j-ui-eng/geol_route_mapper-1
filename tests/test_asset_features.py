@@ -262,7 +262,7 @@ class TestImportAndDock(unittest.TestCase):
             dock.rg_points.setChecked(True)
             data = run()
             layers = layers_of(data)
-            self.assertEqual(len(layers), 3, layers)
+            self.assertEqual(len(layers), 4, layers)
             for name, layer in layers.items():
                 self.assertGreater(layer.featureCount(), 0, name)
                 extent = layer.extent()
