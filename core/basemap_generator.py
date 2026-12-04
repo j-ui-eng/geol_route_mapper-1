@@ -28,6 +28,7 @@ from qgis.core import (
 )
 from qgis.PyQt.QtGui import QColor
 
+from .gsi_roads import fetch_gsi_roads
 from .utils import log_error, log_info, notify_user, resolve_algorithm_id
 
 OVERPASS_ENDPOINTS = (
@@ -53,7 +54,7 @@ LINE_PRESETS = {
     "濃色（青・橙）": ("#0030A0", "#E06C00"),
     "色覚に配慮": ("#0072B2", "#D55E00"),
 }
-DEFAULT_LINE_OPACITY = 0.6
+DEFAULT_LINE_OPACITY = 0.4  # 60 % transparent
 
 LOCAL_ROAD_FILE_FILTER = (
     "Vector Files (*.geojson *.json *.gml *.gpkg *.shp *.fgb);;All Files (*)"
@@ -126,7 +127,7 @@ def apply_contour_labels(
     contour_layer.triggerRepaint()
 
 
-LINE_OPACITY = 0.9  # streams and roads: 10 % transparent
+LINE_OPACITY = DEFAULT_LINE_OPACITY  # streams and roads
 
 
 def style_contour_layer(
@@ -605,12 +606,30 @@ def _prepare_local_roads(path, dem_layer, work_dir, iface=None):
     return result
 
 
+def _gsi_substitute(dem_layer, timeout, iface):
+    """GSI roads for the DEM extent, or None (with the reason logged)."""
+    try:
+        layer = fetch_gsi_roads(dem_layer.extent(), dem_layer.crs(), timeout)
+    except (OSError, ValueError) as exc:
+        log_error("GSI road download failed", exc)
+        return None
+    notify_user(
+        iface,
+        "GeolRouteMapper",
+        "OpenStreetMap に接続できないため、国土地理院ベクトルタイルの道路を使いました。",
+        level=Qgis.Warning,
+        duration=10,
+    )
+    return layer
+
+
 def fetch_osm_roads(
     dem_layer,
     timeout=15,
     iface=None,
     fallback_file_picker=None,
     output_dir=None,
+    gsi_fallback=False,
 ):
     """Fetch OSM highway vectors within DEM extent via Overpass API, with local fallback.
 
@@ -620,6 +639,8 @@ def fetch_osm_roads(
         iface: Optional QgisInterface for messageBar alerts.
         fallback_file_picker (callable, optional): Callback returning a local GeoJSON/GML path.
         output_dir (str, optional): Directory to save temporary road GeoJSON.
+        gsi_fallback (bool): If Overpass fails, use GSI vector tiles (Japan only)
+            before asking for a local file.
 
     Returns:
         QgsVectorLayer | None: Road vector layer, or None if cancelled.
@@ -662,27 +683,29 @@ def fetch_osm_roads(
             json.dump(geojson, f, ensure_ascii=False)
         road_layer = QgsVectorLayer(road_geojson_path, "Roads_OSM", "ogr")
     except (OverpassError, ValueError, KeyError) as exc:
-        log_error("Overpass API request failed; switching to local file fallback", exc)
-        notify_user(
-            iface,
-            "GeolRouteMapper",
-            f"Overpass API取得に失敗しました（{exc}）。ローカルの道路ベクタファイル"
-            f"（{LOCAL_ROAD_FORMATS_TEXT}）を選択してください。",
-            level=Qgis.Warning,
-            duration=10,
-        )
-        local_path = fallback_file_picker() if fallback_file_picker is not None else ""
-        if local_path:
-            road_layer = _prepare_local_roads(local_path, dem_layer, work_dir, iface)
-        else:
+        log_error("Overpass API request failed", exc)
+        road_layer = _gsi_substitute(dem_layer, effective_timeout, iface) if gsi_fallback else None
+        if road_layer is None:
             notify_user(
                 iface,
                 "GeolRouteMapper",
-                "道路ファイルが選択されなかったため、道路なしでベースマップを生成します。",
-                level=Qgis.Info,
-                duration=6,
+                f"Overpass API取得に失敗しました（{exc}）。ローカルの道路ベクタファイル"
+                f"（{LOCAL_ROAD_FORMATS_TEXT}）を選択してください。",
+                level=Qgis.Warning,
+                duration=10,
             )
-            return None
+            local_path = fallback_file_picker() if fallback_file_picker is not None else ""
+            if local_path:
+                road_layer = _prepare_local_roads(local_path, dem_layer, work_dir, iface)
+            else:
+                notify_user(
+                    iface,
+                    "GeolRouteMapper",
+                    "道路ファイルが選択されなかったため、道路なしでベースマップを生成します。",
+                    level=Qgis.Info,
+                    duration=6,
+                )
+                return None
 
     if road_layer is None:
         return None

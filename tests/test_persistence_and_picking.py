@@ -125,6 +125,7 @@ class TestPersistenceAndPicking(unittest.TestCase):
         with patch.object(
             main_dock, "notify_user", lambda *a, **k: messages.append(a[2])
         ), patch.object(main_dock, "extract_streams", lambda *a, **k: None):
+            dock.bm_add_hillshade.setChecked(True)  # off by default
             dock._on_generate_basemap()
             dock._on_generate_basemap()  # regeneration must not overwrite files
         self.assertIn("生成しました", messages[-1])

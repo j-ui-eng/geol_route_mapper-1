@@ -84,7 +84,7 @@ class FieldInputMixin:
             "sigma": self.cv_sigma.value(),
             "declination_west": self.st_declination.value(),
             "line_preset": self.bm_line_preset.currentText(),
-            "line_opacity": self.bm_line_opacity.value(),
+            "line_transparency": self.bm_line_opacity.value(),
             "table": [
                 [self._cell(r, c) for c in range(5)]
                 for r in range(self.cv_table.rowCount())
@@ -149,9 +149,9 @@ class FieldInputMixin:
             self.cv_alpha.setValue(state["alpha"])
             self.cv_sigma.setValue(state["sigma"])
             self.st_declination.setValue(state["declination_west"])
-            if "line_preset" in state:
+            if "line_transparency" in state:
                 self.bm_line_preset.setCurrentText(state["line_preset"])
-                self.bm_line_opacity.setValue(state["line_opacity"])
+                self.bm_line_opacity.setValue(state["line_transparency"])
             self.cv_table.clearContents()
             self.cv_table.setRowCount(max(MIN_ROWS, len(state["table"])))
             for r, row in enumerate(state["table"]):

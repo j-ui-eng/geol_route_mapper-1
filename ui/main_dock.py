@@ -466,22 +466,22 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
         self.bm_line_preset.addItems(list(LINE_PRESETS))
         form.addRow("沢・道路の配色:", self.bm_line_preset)
         self.bm_line_opacity = QSpinBox(tab)
-        self.bm_line_opacity.setRange(10, 100)
+        self.bm_line_opacity.setRange(0, 90)
         self.bm_line_opacity.setSingleStep(10)
         self.bm_line_opacity.setSuffix(" %")
-        self.bm_line_opacity.setValue(round(DEFAULT_LINE_OPACITY * 100))
-        self.bm_line_opacity.setToolTip("小さいほど薄く（下の地図が透けて）表示します。")
-        form.addRow("沢・道路の不透明度:", self.bm_line_opacity)
+        self.bm_line_opacity.setValue(round((1.0 - DEFAULT_LINE_OPACITY) * 100))
+        self.bm_line_opacity.setToolTip("大きいほど薄く（下の地図が透けて）表示します。")
+        form.addRow("沢・道路の透明度:", self.bm_line_opacity)
         self.bm_line_preset.currentIndexChanged.connect(self._apply_line_style)
         self.bm_line_opacity.valueChanged.connect(self._apply_line_style)
 
         self.bm_add_hillshade = QCheckBox(
             "陰影起伏ラスタを追加（不透明度40%）", tab
         )
-        self.bm_add_hillshade.setChecked(True)
+        self.bm_add_hillshade.setChecked(False)
         form.addRow(self.bm_add_hillshade)
 
-        self.bm_fetch_roads = QCheckBox("Overpass API (OSM) から道路を取得する", tab)
+        self.bm_fetch_roads = QCheckBox("道路を取得する（OSM、失敗時は地理院）", tab)
         self.bm_fetch_roads.setChecked(True)
         form.addRow(self.bm_fetch_roads)
 
@@ -490,7 +490,7 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
 
     def _apply_line_style(self, *_):
         apply_line_style(
-            self.bm_line_preset.currentText(), self.bm_line_opacity.value() / 100.0
+            self.bm_line_preset.currentText(), 1.0 - self.bm_line_opacity.value() / 100.0
         )
 
     def _remember_basemap_extent(self, proj_dem):
@@ -598,6 +598,7 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
                     timeout=15,
                     iface=self.iface,
                     fallback_file_picker=self._pick_local_road_file,
+                    gsi_fallback=True,
                 )
             saved = {
                 layer.name(): layer
@@ -1229,7 +1230,7 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
         self.cv_convention.addItem("日本式 (N30E / 50W)", CONVENTION_JAPANESE)
         _shrinkable(self.cv_convention)
         import_form.addRow("属性の表記:", self.cv_convention)
-        import_btn = QPushButton("選択地物から読込", page)
+        import_btn = QPushButton("読み込む（選択がなければ全点）", page)
         import_btn.clicked.connect(self._on_import_outcrops)
         import_form.addRow(import_btn)
         vbox.addWidget(import_box)
@@ -1610,21 +1611,39 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
         _shrinkable(self.pl_convention)
         form.addRow("属性の表記:", self.pl_convention)
         button = QPushButton("この点の走向・傾斜を読み込む", box)
-        button.setToolTip("地物が複数あるレイヤでは、1 点を選択してから押します。")
+        button.setToolTip("点が複数あるときは、一覧から 1 点を選びます。")
         button.clicked.connect(self._on_import_planar)
         form.addRow(button)
         return box
 
+    def _choose_feature(self, layer, features):
+        """Ask which of several points is the reference outcrop."""
+        field = next(
+            (f.name() for f in layer.fields() if f.name().lower() in ("name", "名前")), None
+        )
+        labels = [
+            f"{feature.id()}: {feature[field]}" if field else f"地物 {feature.id()}"
+            for feature in features
+        ]
+        label, accepted = QInputDialog.getItem(
+            self, "露頭の選択", "基準にする露頭:", labels, 0, False
+        )
+        return [features[labels.index(label)]] if accepted else []
+
     def _on_import_planar(self):
         layer = self.pl_import_layer.currentLayer()
         features = [] if layer is None else list(layer.selectedFeatures())
-        if layer is not None and not features and layer.featureCount() == 1:
+        if layer is not None and not features:
             features = list(layer.getFeatures())
-        if len(features) != 1:
+        if len(features) > 1:
+            features = self._choose_feature(layer, features)
+            if not features:
+                return
+        if not features:
             notify_user(
                 self.iface,
                 "GeolRouteMapper",
-                "点レイヤを選び、読み込む地物を 1 点だけ選択してください。",
+                "点のある点レイヤを選んでください。",
                 level=Qgis.Warning,
             )
             return
@@ -1712,17 +1731,20 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
         if dem is None:
             self._notify_missing_dem()
             return
-        if layer is None or not layer.selectedFeatures():
+        features = [] if layer is None else list(layer.selectedFeatures())
+        if layer is not None and not features:
+            features = list(layer.getFeatures())
+        if not features:
             notify_user(
                 self.iface,
                 "GeolRouteMapper",
-                "点レイヤを選び、取り込む地物を選択してください。",
+                "点のある点レイヤを選んでください。",
                 level=Qgis.Warning,
             )
             return
 
         result = self._read_point_features(
-            layer, layer.selectedFeatures(), self.cv_convention.currentData()
+            layer, features, self.cv_convention.currentData()
         )
         if result is None:
             return

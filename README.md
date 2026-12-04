@@ -4,6 +4,8 @@
 
 [日本語版 README (README.ja.md)](README.ja.md)
 
+Road source: if OpenStreetMap fails, GSI vector tiles (experimental, Japan only) are used. Credit the source when sharing maps.
+
 ## Before using a model in the field
 
 - **Magnetic declination**: if strikes were read against magnetic north, enter the declination (west positive). Leave 0 if the clinometer is already corrected. Grid convergence of the DEM CRS is corrected automatically.
