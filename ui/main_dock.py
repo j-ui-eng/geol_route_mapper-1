@@ -82,6 +82,7 @@ from ..core.azimuth import azimuth_correction, corrected_params
 from ..core.coordinates import parse_latlon, split_pair
 from ..core.exporter import export_layers_to_vector, export_to_mbtiles
 from ..core.interpolation import ALPHA_DEFAULT, SIGMA_DEFAULT
+from ..core.geotrail_import import check_schema, is_geotrail, read_geotrail_outcrops
 from ..core.outcrop_import import guess_fields, read_outcrops, sample_dem
 from ..core.review import build_label, dem_info, save_review
 from ..core.alpha_overlay import OVERLAY_ALPHAS, alpha_boundaries
@@ -1900,6 +1901,8 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
             self._notify_missing_dem()
             return None
         names = [f.name() for f in layer.fields()]
+        if is_geotrail(names):
+            return self._read_geotrail_features(layer, features, dem, names)
         fields = guess_fields(names)
 
         def ask(role, label):
@@ -1938,6 +1941,44 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
             log_error("Outcrop import failed", exc)
             notify_user(self.iface, "GeolRouteMapper", f"読込エラー: {exc}", level=Qgis.Critical)
             return None
+        return outcrops, skipped, target
+
+    def _read_geotrail_features(self, layer, features, dem, names):
+        """GeoTrail layers are read by the exchange rules, ignoring the notation choice."""
+        versions = (
+            [f["schema_version"] for f in features] if "schema_version" in names else []
+        )
+        error, warnings = check_schema(names, versions)
+        if error:
+            notify_user(self.iface, "GeolRouteMapper", error, level=Qgis.Critical)
+            return None
+        if warnings:
+            answer = QMessageBox.question(
+                self, "GeoTrail の取り込み", "\n".join(warnings) + "\n\n続けて読み込みますか？"
+            )
+            if answer != QMessageBox.Yes:
+                return None
+        try:
+            target = ensure_projected_dem(dem, iface=self.iface).crs()
+            outcrops, skipped, overturned = read_geotrail_outcrops(
+                layer, features, target, lambda x, y: sample_dem(dem, x, y, target)
+            )
+        except Exception as exc:
+            log_error("GeoTrail import failed", exc)
+            notify_user(self.iface, "GeolRouteMapper", f"読込エラー: {exc}", level=Qgis.Critical)
+            return None
+        if outcrops:
+            # rhr_strike is already referred to true north.
+            self.st_declination.setValue(0.0)
+            message = "GeoTrail の真北基準の走向を使うため、磁気偏角を 0 にしました。"
+            if overturned:
+                message += f" 逆転層を {overturned} 点含みます。"
+            notify_user(
+                self.iface,
+                "GeolRouteMapper",
+                message,
+                level=Qgis.Warning if overturned else Qgis.Info,
+            )
         return outcrops, skipped, target
 
     def _fill_table(self, rows, source_crs=None):
