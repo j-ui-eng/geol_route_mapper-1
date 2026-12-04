@@ -3,7 +3,7 @@
 
 import json
 
-from qgis.core import QgsProject
+from qgis.core import QgsProject, QgsRectangle
 from qgis.gui import QgsMapCanvas, QgsVertexMarker
 from qgis.PyQt.QtCore import QEvent, Qt
 from qgis.PyQt.QtGui import QColor, QKeySequence
@@ -40,6 +40,33 @@ METHOD_POINTS = {
     "cubic": (3, None),
     "linear": (3, None),
 }
+# Saved with the project in addition to the outcrop input.
+SAVED_WIDGETS = (
+    "bm_contour_interval",
+    "bm_index_interval",
+    "bm_label_mode",
+    "bm_stream_threshold",
+    "bm_stream_min_slope",
+    "bm_add_hillshade",
+    "bm_fetch_roads",
+    "rg_min_check",
+    "rg_min",
+    "rg_max_check",
+    "rg_max",
+    "rg_points",
+)
+# Saved elsewhere in the state; listed so that a new project starts clean.
+RESET_WIDGETS = (
+    "st_model_name",
+    "st_contour_interval",
+    "st_radio_planar",
+    "cv_method_combo",
+    "cv_alpha",
+    "cv_sigma",
+    "ex_vector_format",
+    "ex_z_min",
+    "ex_z_max",
+)
 # Default model names that follow the structure mode; other names are kept.
 MODE_NAMES = ("Monoclinic", "Fold")
 
@@ -77,6 +104,15 @@ class FieldInputMixin:
         project.writeProject.connect(self._save_inputs)
         project.readProject.connect(self._on_project_read)
         project.cleared.connect(self._reset_inputs)
+        self._defaults = self._widget_values(SAVED_WIDGETS + RESET_WIDGETS)
+        for name in SAVED_WIDGETS:
+            widget = getattr(self, name)
+            signal = getattr(widget, "toggled", None) or getattr(
+                widget, "valueChanged", None
+            ) or widget.currentIndexChanged
+            signal.connect(self._on_input_edited)
+        for selector in self._selectors():
+            selector.changed.connect(self._on_input_edited)
         self.st_radio_planar.toggled.connect(self._follow_mode_name)
         self.cv_method_combo.currentIndexChanged.connect(self._on_input_edited)
         self.area_combo.activated.connect(self._on_input_edited)
@@ -112,6 +148,57 @@ class FieldInputMixin:
         self._update_run_status()
 
     # -- keep the input with the project --------------------------------
+    def _widget_values(self, names):
+        values = {}
+        for name in names:
+            widget = getattr(self, name)
+            if isinstance(widget, QComboBox):
+                values[name] = widget.currentText() if widget.isEditable() else widget.currentIndex()
+            elif hasattr(widget, "isChecked"):
+                values[name] = widget.isChecked()
+            else:
+                values[name] = widget.value()
+        return values
+
+    def _set_widget_values(self, values):
+        for name, value in values.items():
+            widget = getattr(self, name)
+            if isinstance(widget, QComboBox):
+                if widget.isEditable():
+                    widget.setCurrentText(value)
+                else:
+                    widget.setCurrentIndex(value)
+            elif name == "st_radio_planar":
+                (self.st_radio_planar if value else self.st_radio_curved).setChecked(True)
+            elif hasattr(widget, "isChecked"):
+                widget.setChecked(value)
+            else:
+                widget.setValue(value)
+
+    def _range_state(self):
+        return [
+            None
+            if s.extent is None
+            else [
+                s.extent[0].xMinimum(),
+                s.extent[0].yMinimum(),
+                s.extent[0].xMaximum(),
+                s.extent[0].yMaximum(),
+                s.extent[1],
+            ]
+            for s in self._selectors()
+        ]
+
+    def _restore_ranges(self, ranges):
+        self._applying_area = True  # keep the selected area name
+        try:
+            for selector, item in zip(self._selectors(), ranges):
+                selector.set_extent(
+                    None if item is None else (QgsRectangle(*item[:4]), item[4])
+                )
+        finally:
+            self._applying_area = False
+
     def _input_state(self):
         return {
             "dem": self.dem_combo.currentLayer().id() if self.dem_combo.currentLayer() else "",
@@ -134,6 +221,9 @@ class FieldInputMixin:
             "area": self.area_combo.currentText(),
             "road_source": self.bm_road_source.currentData(),
             "streams": self.bm_extract_streams.isChecked(),
+            "widgets": self._widget_values(SAVED_WIDGETS),
+            "ranges": self._range_state(),
+            "line": None if self._line_xy is None else [self._line_xy, self._line_crs],
             "trust_distance": self.rg_trust.value(),
             "export": [
                 self.ex_geojson_dir.text(),
@@ -157,6 +247,7 @@ class FieldInputMixin:
         # Never carry one project's outcrops into another.
         self._reset_inputs()
         self._restore_inputs()
+        self.sync_hypothesis_groups()
 
     def _reset_inputs(self, *_):
         self._restoring = True
@@ -169,6 +260,10 @@ class FieldInputMixin:
             # Areas belong to the project being opened.
             self._reload_areas()
             self._apply_area(0)
+            self._set_widget_values(self._defaults)
+            self._set_line(None, None)
+            self._trial_rasters.clear()
+            self._active_trial = None
             self.cv_overlay.setChecked(False)
             self.bm_extract_streams.setChecked(True)
             self.rg_trust.setValue(0.0)
@@ -216,6 +311,11 @@ class FieldInputMixin:
             self.cv_sigma.setValue(state["sigma"])
             self.st_declination.setValue(state["declination_west"])
             self._select_area(state.get("area", ""))
+            self._set_widget_values(state.get("widgets", {}))
+            if "ranges" in state:
+                self._restore_ranges(state["ranges"])
+            if state.get("line"):
+                self._set_line(*state["line"])
             self.bm_extract_streams.setChecked(state.get("streams", True))
             self.rg_trust.setValue(state.get("trust_distance", 0.0))
             if "export" in state:

@@ -152,6 +152,7 @@ def rhr_from_parts(angle, side, direction):
 
 def parts_from_rhr(strike):
     """``(angle, side, dip direction)`` for an RHR strike."""
+    strike = round(float(strike), 1) % 360.0  # the precision that is written
     line = round(strike % 180.0, 6) % 180.0
     angle, side = (line, "E") if line <= 90.0 else (180.0 - line, "W")
     return angle, side, _bearing_letters(strike + 90.0)

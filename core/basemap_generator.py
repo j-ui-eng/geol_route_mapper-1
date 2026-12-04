@@ -18,6 +18,7 @@ from qgis.core import (
     QgsLineSymbol,
     QgsPalLayerSettings,
     QgsProject,
+    QgsReferencedRectangle,
     QgsRasterLayer,
     QgsRuleBasedLabeling,
     QgsRuleBasedRenderer,
@@ -69,6 +70,14 @@ LABEL_ALL = "all"
 CONTOUR_LABEL_REPEAT_MM = 120.0
 
 
+def index_expression(field_name, interval):
+    """True for multiples of ``interval``, also when it is not a whole number."""
+    if float(interval).is_integer():
+        return f'"{field_name}" % {int(interval)} = 0'
+    ratio = f'"{field_name}" / {float(interval)!r}'
+    return f"abs({ratio} - round({ratio})) < 0.000001"
+
+
 def apply_contour_labels(
     contour_layer,
     index_interval=50.0,
@@ -102,7 +111,10 @@ def apply_contour_labels(
     text_format.setBuffer(buffer)
 
     settings = QgsPalLayerSettings()
-    settings.fieldName = f'to_int("{field_name}")'
+    settings.fieldName = (
+        f'if("{field_name}" = round("{field_name}"), to_int("{field_name}"), '
+        f'round("{field_name}", 2))'
+    )
     settings.isExpression = True
     settings.setFormat(text_format)
     curved = (
@@ -122,7 +134,7 @@ def apply_contour_labels(
     root = QgsRuleBasedLabeling.Rule(None)
     rule = QgsRuleBasedLabeling.Rule(settings)
     if mode == LABEL_INDEX:
-        rule.setFilterExpression(f'"{field_name}" % {int(index_interval)} = 0')
+        rule.setFilterExpression(index_expression(field_name, index_interval))
     root.appendChild(rule)
     contour_layer.setLabeling(QgsRuleBasedLabeling(root))
     contour_layer.setLabelsEnabled(True)
@@ -152,8 +164,8 @@ def style_contour_layer(
         {"color": "#000000", "width": "0.55", "line_style": "solid"}
     )
     index_rule = QgsRuleBasedRenderer.Rule(index_sym)
-    index_rule.setLabel(f"Index contour ({int(index_interval)} m)")
-    index_rule.setFilterExpression(f'"{field_name}" % {int(index_interval)} = 0')
+    index_rule.setLabel(f"Index contour ({index_interval:g} m)")
+    index_rule.setFilterExpression(index_expression(field_name, index_interval))
     root_rule.appendChild(index_rule)
 
     inter_sym = QgsLineSymbol.createSimple(
@@ -215,7 +227,7 @@ def generate_contours(
         os.makedirs(os.path.dirname(os.path.abspath(out_target)), exist_ok=True)
     else:
         tmp_dir = tempfile.mkdtemp(prefix="geol_contours_")
-        out_target = os.path.join(tmp_dir, f"contours_{int(interval)}m.gpkg")
+        out_target = os.path.join(tmp_dir, f"contours_{interval:g}m.gpkg")
 
     result = processing.run(
         "gdal:contour",
@@ -234,10 +246,10 @@ def generate_contours(
         },
     )
     out = _simplify_contours(result["OUTPUT"], dem_layer)
-    layer = QgsVectorLayer(out, f"Contours_{int(interval)}m", "ogr")
+    layer = QgsVectorLayer(out, f"Contours_{interval:g}m", "ogr")
     if not layer.isValid():
         raise RuntimeError(f"Failed to load generated contour layer from {out}")
-    layer.setName(f"Contours_{int(interval)}m")
+    layer.setName(f"Contours_{interval:g}m")
     style_contour_layer(
         layer,
         index_interval=index_interval,
@@ -555,7 +567,12 @@ def _query_overpass(query, timeout, endpoints=OVERPASS_ENDPOINTS):
         )
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
+                payload = json.loads(resp.read().decode("utf-8"))
+            # A server-side timeout still answers 200, with partial data.
+            remark = str(payload.get("remark", ""))
+            if "error" in remark.lower():
+                raise ValueError(remark)
+            return payload
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
             log_error(f"Overpass request failed at {endpoint} ({type(exc).__name__})", exc)
             errors.append(f"{type(exc).__name__}: {exc}")
@@ -589,10 +606,7 @@ def _prepare_local_roads(path, dem_layer, work_dir, iface=None):
             "native:extractbyextent",
             {
                 "INPUT": layer,
-                "EXTENT": (
-                    f"{ext.xMinimum()},{ext.xMaximum()},{ext.yMinimum()},{ext.yMaximum()}"
-                    f" [{dem_crs.authid()}]"
-                ),
+                "EXTENT": QgsReferencedRectangle(ext, dem_crs),
                 "CLIP": False,
                 "OUTPUT": os.path.join(work_dir, "roads_local_clipped.gpkg"),
             },

@@ -37,6 +37,7 @@ from qgis.PyQt.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from osgeo import gdal
 from qgis.core import (
     Qgis,
     QgsCoordinateReferenceSystem,
@@ -99,6 +100,7 @@ from ..core.persistence import (
     trials_dir,
     unused_path,
 )
+from ..core.trial_crs import reproject_trial
 from ..core.structure_modeler import (
     create_curved_stratum_raster,
     clip_dem_to_extent,
@@ -117,8 +119,9 @@ from ..core.structure_modeler import (
     save_trial_json,
 )
 from ..core.utils import (
-    compute_utm_crs,
+    crs_text,
     ensure_projected_dem,
+    working_crs,
     log_error,
     log_info,
     notify_user,
@@ -199,6 +202,22 @@ def _shrinkable(combo):
     """Let a combo box be narrower than its longest item."""
     combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
     combo.setMinimumContentsLength(12)
+
+
+def _value_range(path):
+    """Exact minimum and maximum of a raster."""
+    dataset = gdal.Open(path)
+    return dataset.GetRasterBand(1).ComputeRasterMinMax(False)
+
+
+def _table_rows(params):
+    """Every stored outcrop; strike and dip are blank where none was entered."""
+    attitudes = params.get("outcrop_attitudes") or []
+    points = params.get("control_points") or []
+    if not points:
+        return attitudes
+    known = {(a[0], a[1]): (a[3], a[4]) for a in attitudes}
+    return [[x, y, z, *known.get((x, y), ("", ""))] for x, y, z in points]
 
 
 def _is_float(text):
@@ -557,7 +576,7 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
             "geol_route_mapper",
             "basemap_extent",
             f"{rect.xMinimum()},{rect.yMinimum()},{rect.xMaximum()},{rect.yMaximum()},"
-            f"{proj_dem.crs().authid()}",
+            f"{crs_text(proj_dem.crs())}",
         )
 
     def _use_basemap_extent(self, selector):
@@ -572,7 +591,7 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
                 level=Qgis.Warning,
             )
             return
-        *corners, authid = stored.split(",")
+        *corners, authid = stored.split(",", 4)  # a WKT has commas
         selector.set_extent((QgsRectangle(*map(float, corners)), authid))
 
     def _show_dem_guide(self):
@@ -638,14 +657,19 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
             )
             clock.lap("等高線")
             streams = None
+            stream_error = ""
             if self.bm_extract_streams.isChecked():
-                streams = extract_streams(
-                    proj_dem,
-                    threshold=area_ha_to_cells(
-                        proj_dem, self.bm_stream_threshold.value()
-                    ),
-                    min_slope=self.bm_stream_min_slope.value(),
-                )
+                try:
+                    streams = extract_streams(
+                        proj_dem,
+                        threshold=area_ha_to_cells(
+                            proj_dem, self.bm_stream_threshold.value()
+                        ),
+                        min_slope=self.bm_stream_min_slope.value(),
+                    )
+                except Exception as exc:  # the rest of the basemap is still useful
+                    log_error("Stream extraction failed", exc)
+                    stream_error = f"沢は抽出できませんでした: {exc} "
             clock.lap("沢")
             hillshade = (
                 generate_hillshade(
@@ -690,10 +714,11 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
                 self.iface,
                 "GeolRouteMapper",
                 "ベースマップを生成しました。"
+                + stream_error
                 + ("" if roads is not None or not self.bm_fetch_roads.isChecked() else "（道路なし）")
                 + f"（{clock.text()}）"
                 + self._unsaved_note(),
-                level=Qgis.Success,
+                level=Qgis.Warning if stream_error else Qgis.Success,
                 duration=10,
             )
         except Exception as exc:
@@ -935,7 +960,7 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
 
     def _on_rect_selected(self, rect):
         crs = self.iface.mapCanvas().mapSettings().destinationCrs()
-        self._rect_target.set_extent((QgsRectangle(rect), crs.authid()))
+        self._rect_target.set_extent((QgsRectangle(rect), crs_text(crs)))
         self._finish_rect_pick()
 
     def _finish_rect_pick(self):
@@ -1391,13 +1416,7 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
         """Projected CRS used for ``dem``, without reprojecting it."""
         if dem is None:
             return None
-        crs = dem.crs()
-        if not crs.isGeographic():
-            return crs
-        center = QgsCoordinateTransform(
-            crs, QgsCoordinateReferenceSystem(WGS84), QgsProject.instance()
-        ).transform(dem.extent().center())
-        return compute_utm_crs(center.x(), center.y())
+        return working_crs(dem)
 
     def _require_model_crs(self):
         crs = self._model_crs()
@@ -1833,7 +1852,7 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
                 level=Qgis.Warning,
             )
             return
-        self._set_line([[p.x(), p.y()] for p in parts[0]], layer.crs().authid())
+        self._set_line([[p.x(), p.y()] for p in parts[0]], crs_text(layer.crs()))
 
     def _on_import_outcrops(self):
         layer = self.cv_import_layer.currentLayer()
@@ -2003,6 +2022,7 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
 
         work_dir = tempfile.mkdtemp(prefix="geol_hyp_")
         stratum_path = os.path.join(work_dir, f"{group_name}_stratum.tif")
+        trial_data = reproject_trial(trial_data, proj_dem.crs())
         mode = trial_data["mode"]
         # Trials saved before this correction existed are redrawn unchanged.
         p = corrected_params(
@@ -2076,7 +2096,7 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
         self._trial_rasters[group_name] = {
             "dem": dem_path,
             "stratum": stratum_path,
-            "crs": proj_dem.crs().authid(),
+            "crs": crs_text(proj_dem.crs()),
         }
 
         interval = trial_data.get("contour_interval", 10.0)
@@ -2090,6 +2110,14 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
             elev_min=trial_data.get("elev_min"),
             elev_max=trial_data.get("elev_max"),
         )
+        self._no_boundary_note = ""
+        if not res["boundary_layer"].featureCount():
+            low, high = _value_range(stratum_path)
+            ground_low, ground_high = _value_range(dem_path)
+            self._no_boundary_note = (
+                f"地層面が地形と交わらないため、境界線はありません（地層面 {low:.0f}〜{high:.0f} m、"
+                f"地形 {ground_low:.0f}〜{ground_high:.0f} m）。標高と傾斜の向きを確認してください。"
+            )
         extra_layers = []
         if mode != "planar" and p.get("interpolation") == "two_point_hermite":
             extra_layers += alpha_boundaries(
@@ -2119,7 +2147,7 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
             )
         if outcrops:
             outcrop_layer, worst_misfit = create_outcrop_layer(
-                outcrops, stratum_path, proj_dem.crs().authid(), f"Outcrops_{group_name}"
+                outcrops, stratum_path, proj_dem.crs(), f"Outcrops_{group_name}"
             )
             extra_layers.insert(0, outcrop_layer)
         saved = {
@@ -2154,7 +2182,7 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
             payload = dict(trial_data)
             payload["group_name"] = group_name
             payload["dem_source"] = dem.source()
-            payload["crs"] = proj_dem.crs().authid()
+            payload["crs"] = crs_text(proj_dem.crs())
             if extent:
                 payload["extent"] = extent
             save_trial_json(
@@ -2222,9 +2250,10 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
                 self.iface,
                 "GeolRouteMapper",
                 f"仮説グループ「{group_name}」を作成・保存しました。"
-                + self._unsaved_note(),
-                level=Qgis.Success,
-                duration=5,
+                + self._unsaved_note()
+                + self._no_boundary_note,
+                level=Qgis.Warning if self._no_boundary_note else Qgis.Success,
+                duration=10 if self._no_boundary_note else 5,
             )
         except Exception as exc:
             log_error("Structure modeling failed", exc)
@@ -2297,7 +2326,7 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
                 rect.xMaximum(),
                 rect.yMaximum(),
             ]
-            trial_data["crs"] = target.authid()
+            trial_data["crs"] = crs_text(target)
         if use_line:
             xform = transform(self._line_crs)
             points = [xform.transform(QgsPointXY(x, y)) for x, y in self._line_xy]
@@ -2325,8 +2354,8 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
             notify_user(
                 self.iface,
                 "GeolRouteMapper",
-                f"試行JSONから「{group_name}」を再描画しました。",
-                level=Qgis.Success,
+                f"試行JSONから「{group_name}」を再描画しました。" + self._no_boundary_note,
+                level=Qgis.Warning if self._no_boundary_note else Qgis.Success,
                 duration=5,
             )
         except Exception as exc:
@@ -2388,10 +2417,7 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
             self.cv_alpha.setValue(float(p.get("alpha", ALPHA_DEFAULT)))
             self.cv_overlay.setChecked(bool(trial_data.get("alpha_overlay")))
             self.cv_sigma.setValue(float(p.get("rbf_sigma", SIGMA_DEFAULT)))
-            self._fill_table(
-                p.get("outcrop_attitudes") or p.get("control_points") or [],
-                QgsCoordinateReferenceSystem(crs),
-            )
+            self._fill_table(_table_rows(p), QgsCoordinateReferenceSystem(crs))
 
     def _summarise(self, trial_data):
         """One line describing a trial in the list."""

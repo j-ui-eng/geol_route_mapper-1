@@ -26,6 +26,8 @@ from qgis.core import (
     QgsLineSymbol,
     QgsPointXY,
     QgsProject,
+    QgsRectangle,
+    QgsReferencedRectangle,
     QgsSingleSymbolRenderer,
     QgsVectorLayer,
 )
@@ -365,12 +367,12 @@ def filter_contours(contours_path, output_dir, name, extent=None, elev_min=None,
 
 def _clip_lines(path, extent, output_path):
     xmin, ymin, xmax, ymax = (float(v) for v in extent)
-    crs = QgsVectorLayer(path, "tmp", "ogr").crs().authid()
+    crs = QgsVectorLayer(path, "tmp", "ogr").crs()
     return processing.run(
         "native:extractbyextent",
         {
             "INPUT": path,
-            "EXTENT": f"{xmin},{xmax},{ymin},{ymax} [{crs}]",
+            "EXTENT": QgsReferencedRectangle(QgsRectangle(xmin, ymin, xmax, ymax), crs),
             "CLIP": True,
             "OUTPUT": output_path,
         },
@@ -396,10 +398,9 @@ def create_intersection_points(dem_path, contours_path, output_dir, interval, na
 
     strata = QgsVectorLayer(contours_path, "strata", "ogr")
     layer = QgsVectorLayer(
-        f"Point?crs={strata.crs().authid()}&field=ELV:double",
-        f"Contour_Intersections_{name}",
-        "memory",
+        "Point?field=ELV:double", f"Contour_Intersections_{name}", "memory"
     )
+    layer.setCrs(strata.crs())
     points = []
     for feat in strata.getFeatures():
         level = round(float(feat["STRAT_ELEV"]), 3)

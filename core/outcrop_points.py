@@ -4,6 +4,7 @@
 import numpy as np
 from osgeo import gdal
 from qgis.core import (
+    QgsCoordinateReferenceSystem,
     QgsFeature,
     QgsGeometry,
     QgsMarkerSymbol,
@@ -52,19 +53,20 @@ def surface_elevations(raster_path, points):
     )
 
 
-def create_outcrop_layer(outcrops, stratum_path, crs_authid, name):
+def create_outcrop_layer(outcrops, stratum_path, crs, name):
     """Point layer of ``outcrops``; ``misfit_m`` is outcrop minus surface elevation.
 
     Returns:
         tuple[QgsVectorLayer, float | None]: Layer and largest absolute misfit.
     """
     layer = QgsVectorLayer(
-        f"Point?crs={crs_authid}&field=no:integer&field=elev_m:double"
+        "Point?field=no:integer&field=elev_m:double"
         "&field=strike:double&field=dip:double&field=surface_m:double"
         "&field=misfit_m:double&field=label:string(32)",
         name,
         "memory",
     )
+    layer.setCrs(QgsCoordinateReferenceSystem(crs))
     features, worst = [], None
     surface = surface_elevations(stratum_path, outcrops)
     for number, ((x, y, z, strike, dip), modeled) in enumerate(

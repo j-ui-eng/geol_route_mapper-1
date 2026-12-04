@@ -21,7 +21,7 @@ from qgis.PyQt.QtWidgets import (
 )
 
 from ..core.coordinates import parse_latlon, split_pair
-from ..core.utils import notify_user
+from ..core.utils import crs_text, notify_user
 
 LATLON = "latlon"
 METRES = "metres"
@@ -94,7 +94,7 @@ class RangeSelector(QgsCollapsibleGroupBox):
     def use_canvas_extent(self):
         canvas = self.iface.mapCanvas()
         self.set_extent(
-            (QgsRectangle(canvas.extent()), canvas.mapSettings().destinationCrs().authid())
+            (QgsRectangle(canvas.extent()), crs_text(canvas.mapSettings().destinationCrs()))
         )
 
     def add_action(self, text, callback):
@@ -121,7 +121,7 @@ class RangeSelector(QgsCollapsibleGroupBox):
                 crs = self.crs_provider()
                 if crs is None:
                     raise ValueError("入力DEMを選択してください。")
-                authid = crs.authid()
+                authid = crs_text(crs)
             if not (west < east and south < north):
                 raise ValueError("南西の角は北東の角より小さい値にしてください。")
         except ValueError as exc:

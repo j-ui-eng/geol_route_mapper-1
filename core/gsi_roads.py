@@ -80,9 +80,8 @@ def fetch_gsi_roads(extent, crs, timeout=15, download=_download):
         QgsCoordinateReferenceSystem("EPSG:3857"), crs, QgsProject.instance()
     )
     clip = QgsGeometry.fromRect(extent)
-    layer = QgsVectorLayer(
-        f"MultiLineString?crs={crs.authid()}&field=ft_code:integer", "Roads_GSI", "memory"
-    )
+    layer = QgsVectorLayer("MultiLineString?field=ft_code:integer", "Roads_GSI", "memory")
+    layer.setCrs(crs)
     features = []
     folder = tempfile.mkdtemp(prefix="geol_gsi_")
     for x, y in tiles:

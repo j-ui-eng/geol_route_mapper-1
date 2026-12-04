@@ -12,6 +12,7 @@ from qgis.core import (
     QgsFeature,
     QgsField,
     QgsProject,
+    QgsReferencedRectangle,
     QgsVectorFileWriter,
     QgsVectorLayer,
     QgsWkbTypes,
@@ -79,9 +80,8 @@ def _extract_layer_style_attrs(layer, stratum_name=None):
 def _clone_with_style_attributes(layer, stratum_name=None):
     """Create a temporary memory copy of ``layer`` with style attribute fields."""
     geom_str = QgsWkbTypes.displayString(layer.wkbType())
-    crs_auth = layer.crs().authid()
-    uri = f"{geom_str}?crs={crs_auth}" if crs_auth else geom_str
-    mem_layer = QgsVectorLayer(uri, layer.name(), "memory")
+    mem_layer = QgsVectorLayer(geom_str, layer.name(), "memory")
+    mem_layer.setCrs(layer.crs())  # also a CRS without an authority id
     prov = mem_layer.dataProvider()
 
     existing_fields = list(layer.fields())
@@ -163,6 +163,7 @@ def export_layers_to_vector(
     target_crs = QgsCoordinateReferenceSystem("EPSG:4326")
     exported_paths = []
     ext = ext_map[driver_name]
+    used_names = set()
 
     for layer in layers:
         if not isinstance(layer, QgsVectorLayer) or not layer.isValid():
@@ -171,7 +172,13 @@ def export_layers_to_vector(
         styled_copy = _clone_with_style_attributes(
             layer, stratum_name=(stratum_names or {}).get(layer.id(), stratum_name)
         )
-        out_path = os.path.join(output_dir, f"{_sanitize_filename(layer.name())}{ext}")
+        stem = base = _sanitize_filename(layer.name())
+        number = 1
+        while stem.lower() in used_names:
+            number += 1
+            stem = f"{base}_{number}"
+        used_names.add(stem.lower())
+        out_path = os.path.join(output_dir, f"{stem}{ext}")
         options = QgsVectorFileWriter.SaveVectorOptions()
         options.driverName = driver_name
         options.fileEncoding = "UTF-8"
@@ -235,15 +242,11 @@ def export_to_mbtiles(
     alg_mbtiles = resolve_algorithm_id(
         ["native:tilesxyzmbtiles", "qgis:tilesxyzmbtiles"]
     )
-    extent_str = (
-        f"{extent.xMinimum()},{extent.xMaximum()},"
-        f"{extent.yMinimum()},{extent.yMaximum()} [{crs.authid()}]"
-    )
 
     result = processing.run(
         alg_mbtiles,
         {
-            "EXTENT": extent_str,
+            "EXTENT": QgsReferencedRectangle(extent, crs),
             "ZOOM_MIN": int(min_zoom),
             "ZOOM_MAX": int(max_zoom),
             "DPI": int(dpi),

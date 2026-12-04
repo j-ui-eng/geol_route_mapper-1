@@ -21,9 +21,8 @@ def mark_extrapolation(layer, points, distance):
     reach = QgsGeometry.unaryUnion(
         [QgsGeometry.fromPointXY(QgsPointXY(x, y)).buffer(distance, 32) for x, y in points]
     )
-    result = QgsVectorLayer(
-        f"MultiLineString?crs={layer.crs().authid()}&field=near:integer", layer.name(), "memory"
-    )
+    result = QgsVectorLayer("MultiLineString?field=near:integer", layer.name(), "memory")
+    result.setCrs(layer.crs())
     features = []
     for source in layer.getFeatures():
         for near, part in (

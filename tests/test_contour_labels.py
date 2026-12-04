@@ -52,7 +52,7 @@ class ContourLabelTest(unittest.TestCase):
         self.assertTrue(layer.labelsEnabled())
         rule = self._rule(layer)
         self.assertIn("% 50 = 0", rule.filterExpression())
-        self.assertEqual(rule.settings().fieldName, 'to_int("ELEV")')
+        self.assertEqual(rule.settings().fieldName, 'if("ELEV" = round("ELEV"), to_int("ELEV"), round("ELEV", 2))')
         self.assertTrue(rule.settings().isExpression)
         self.assertGreater(rule.settings().repeatDistance, 0)
 

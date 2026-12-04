@@ -11,7 +11,7 @@ from qgis.PyQt.QtWidgets import (
 )
 
 from ..core.areas import list_areas, remove_area, save_area
-from ..core.utils import notify_user
+from ..core.utils import crs_text, notify_user
 
 WHOLE = "全域（DEM 全体）"
 SCOPES = ("このプロジェクト", "すべてのプロジェクトで共有")
@@ -84,7 +84,7 @@ class AreaLibraryMixin:
         if selected is not None:
             return selected
         canvas = self.iface.mapCanvas()
-        return canvas.extent(), canvas.mapSettings().destinationCrs().authid()
+        return canvas.extent(), crs_text(canvas.mapSettings().destinationCrs())
 
     def add_area(self, name, extent, shared):
         rect, authid = extent
