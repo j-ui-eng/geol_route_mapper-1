@@ -19,7 +19,14 @@ from qgis.PyQt.QtWidgets import (
 )
 from qgis.gui import QgsCollapsibleGroupBox
 
-from ..core.attitude import dip_direction_choices, parse_attitude, parts_from_rhr
+from ..core.attitude import (
+    dip_direction_choices,
+    format_japanese,
+    parse_attitude,
+    parse_japanese_attitude,
+    parts_from_rhr,
+    rhr_from_parts,
+)
 from ..core.coordinates import parse_latlon
 
 SCOPE, KEY = "geol_route_mapper", "inputs"
@@ -62,7 +69,10 @@ class FieldInputMixin:
 
     def _setup_field_inputs(self):
         self._restoring = False
+        self._applying_notation = False
         self._markers = []
+        self.pl_strike.valueChanged.connect(self._sync_attitude_text)
+        self.pl_dip.valueChanged.connect(self._sync_attitude_text)
         project = QgsProject.instance()
         project.writeProject.connect(self._save_inputs)
         project.readProject.connect(self._on_project_read)
@@ -115,6 +125,7 @@ class FieldInputMixin:
             ],
             "method": self.cv_method_combo.currentData(),
             "alpha": self.cv_alpha.value(),
+            "overlay": self.cv_overlay.isChecked(),
             "sigma": self.cv_sigma.value(),
             "declination_west": self.st_declination.value(),
             "line_preset": self.bm_line_preset.currentText(),
@@ -143,6 +154,7 @@ class FieldInputMixin:
             for spin in (self.pl_x0, self.pl_y0, self.pl_z0, self.pl_strike):
                 spin.setValue(0.0)
             self.pl_dip.setValue(30.0)
+            self.cv_overlay.setChecked(False)
             self.st_declination.setValue(0.0)
             self.cv_table.clearContents()
             self.cv_table.setRowCount(MIN_ROWS)
@@ -181,6 +193,7 @@ class FieldInputMixin:
                 max(0, self.cv_method_combo.findData(state["method"]))
             )
             self.cv_alpha.setValue(state["alpha"])
+            self.cv_overlay.setChecked(state.get("overlay", False))
             self.cv_sigma.setValue(state["sigma"])
             self.st_declination.setValue(state["declination_west"])
             if "line_transparency" in state:
@@ -247,11 +260,11 @@ class FieldInputMixin:
         if row < 0:
             self.tbl_converted.setText("先に表の行を選んでください。")
             return
-        angle, side, dip = self.tbl_angle.value(), self.tbl_side.currentText(), self.tbl_dip.value()
-        strike = {0.0: "NS", 90.0: "EW"}.get(angle, f"N{angle:g}{side}")
-        direction = self.tbl_dir.currentText() if dip else ""
-        # Read the choices before writing: each write reloads the pull-downs.
-        for column, text in ((3, strike), (4, f"{dip:g}{direction}")):
+        rhr = rhr_from_parts(
+            self.tbl_angle.value(), self.tbl_side.currentText(), self.tbl_dir.currentText()
+        )
+        # Format before writing: each write reloads the pull-downs.
+        for column, text in zip((3, 4), format_japanese(rhr, self.tbl_dip.value())):
             self.cv_table.setItem(row, column, QTableWidgetItem(text))
 
     def _show_row_attitude(self, *_):
@@ -277,6 +290,19 @@ class FieldInputMixin:
         self.tbl_dip.setValue(dip)
 
     # -- choices that depend on the input ---------------------------------
+    def _sync_attitude_text(self, *_):
+        """Never leave a typed attitude that differs from the values in use."""
+        text = self.pl_attitude.text().strip()
+        if not text or self._applying_notation or self._restoring:
+            return
+        current = (self.pl_strike.value(), self.pl_dip.value())
+        try:
+            typed = parse_japanese_attitude(text)
+        except ValueError:
+            typed = None
+        if typed is None or any(abs(a - b) > 0.05 for a, b in zip(typed, current)):
+            self.pl_attitude.setText(" ".join(format_japanese(*current)))
+
     def _follow_mode_name(self, planar):
         if not self._restoring and self.st_model_name.currentText() in MODE_NAMES:
             self.st_model_name.setCurrentText(MODE_NAMES[0 if planar else 1])

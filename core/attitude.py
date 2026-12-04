@@ -156,3 +156,11 @@ def parts_from_rhr(strike):
     angle, side = (line, "E") if line <= 90.0 else (180.0 - line, "W")
     return angle, side, _bearing_letters(strike + 90.0)
 
+
+
+def format_japanese(strike, dip):
+    """``("N30E", "50NW")`` for an RHR attitude."""
+    angle, side, direction = parts_from_rhr(strike)
+    angle = round(angle, 1)
+    text = {0.0: "NS", 90.0: "EW"}.get(angle, f"N{angle:g}{side}")
+    return text, f"{round(dip, 1):g}{direction if dip else ''}"

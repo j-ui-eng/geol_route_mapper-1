@@ -80,6 +80,8 @@ from ..core.exporter import export_layers_to_vector, export_to_mbtiles
 from ..core.interpolation import ALPHA_DEFAULT, SIGMA_DEFAULT
 from ..core.outcrop_import import guess_fields, read_outcrops, sample_dem
 from ..core.review import build_label, dem_info, save_review
+from ..core.alpha_overlay import OVERLAY_ALPHAS, alpha_boundaries
+from ..core.cleanup import find_unused, set_aside
 from ..core.road_credit import credits_of, write_mbtiles_attribution
 from ..core.outcrop_points import create_outcrop_layer, trial_outcrops
 from ..core.persistence import (
@@ -752,6 +754,10 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
         row.addWidget(delete)
         row.addWidget(tidy)
         layout.addLayout(row)
+        files = QPushButton("使っていない出力ファイルを退避", box)
+        files.setToolTip("どのレイヤからも使われていないファイルを _unused フォルダへ移します。削除はしません。")
+        files.clicked.connect(self._on_set_aside_files)
+        layout.addWidget(files)
         return box
 
     def _show_model_page(self, index):
@@ -1206,12 +1212,19 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
         self.cv_sigma.setToolTip("大きいほど各露頭の影響が広がります（点間距離の中央値が基準）。")
         sigma_label = QLabel("影響範囲 σ:", page)
         smooth_form.addRow(sigma_label, self.cv_sigma)
+        self.cv_overlay = QCheckBox("α 違いの境界線も重ねる", page)
+        self.cv_overlay.setToolTip(
+            "α = 0.10（青）、0.33（緑）、0.60（橙）の地層境界線を同じ試行に追加します。\n"
+            "線が離れる場所ほど形がデータで決まらないので、次の調査の候補になります。"
+        )
+        smooth_form.addRow(self.cv_overlay)
         vbox.addLayout(smooth_form)
 
         def update_smooth_enabled(*_):
             method = self.cv_method_combo.currentData()
             for widget in (alpha_label, self.cv_alpha_slider, self.cv_alpha):
                 widget.setVisible(method == "two_point_hermite")
+            self.cv_overlay.setVisible(method == "two_point_hermite")
             for widget in (sigma_label, self.cv_sigma):
                 widget.setVisible(method == "hermite_rbf")
             if hasattr(self, "st_stack"):
@@ -1691,8 +1704,13 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
         except ValueError as exc:
             notify_user(self.iface, "GeolRouteMapper", str(exc), level=Qgis.Warning)
             return
-        self.pl_strike.setValue(strike)
-        self.pl_dip.setValue(dip)
+        # Keep the typed text while the two values are applied one by one.
+        self._applying_notation = True
+        try:
+            self.pl_strike.setValue(strike)
+            self.pl_dip.setValue(dip)
+        finally:
+            self._applying_notation = False
 
     def _set_line(self, line_xy, crs_authid):
         self._line_xy = line_xy
@@ -1981,6 +1999,15 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
             elev_max=trial_data.get("elev_max"),
         )
         extra_layers = []
+        if mode != "planar" and p.get("interpolation") == "two_point_hermite":
+            extra_layers += alpha_boundaries(
+                dem_path,
+                p["outcrop_attitudes"],
+                trial_data.get("alpha_overlay") or [],
+                work_dir,
+                group_name,
+                extent,
+            )
         if trial_data.get("intersections"):
             extra_layers.append(
                 create_intersection_points(
@@ -2080,6 +2107,9 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
                         "rbf_sigma": self.cv_sigma.value(),
                         "regularization": 1.0e-8,
                     },
+                    "alpha_overlay": list(OVERLAY_ALPHAS)
+                    if method_key == "two_point_hermite" and self.cv_overlay.isChecked()
+                    else [],
                     "style": {"boundary_color": "#D32F2F", "contour_color": "#7B1FA2"},
                 }
 
@@ -2253,6 +2283,7 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
             if index >= 0:
                 self.cv_method_combo.setCurrentIndex(index)
             self.cv_alpha.setValue(float(p.get("alpha", ALPHA_DEFAULT)))
+            self.cv_overlay.setChecked(bool(trial_data.get("alpha_overlay")))
             self.cv_sigma.setValue(float(p.get("rbf_sigma", SIGMA_DEFAULT)))
             self._fill_table(
                 p.get("outcrop_attitudes") or p.get("control_points") or [],
@@ -2398,6 +2429,40 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
                 trial_groups.remove_trial(group)
         self._forget_trials(names)
         self.sync_hypothesis_groups()
+
+    def _on_set_aside_files(self):
+        project = QgsProject.instance()
+
+        def tell(message, level=Qgis.Info):
+            notify_user(self.iface, "GeolRouteMapper", message, level=level)
+
+        # The saved project must match what is on screen, or it could lose files.
+        if not project.fileName() or project.isDirty():
+            tell("先に QGIS プロジェクトを保存してください。", Qgis.Warning)
+            return
+        folder = outputs_dir(default_trials_dir())
+        unused, total, freed = find_unused(folder)
+        size = f"出力ファイルは合計 {total / 1e6:.1f} MB です。"
+        if not unused:
+            tell(size + "使っていないファイルはありません。")
+            return
+        names = "\n".join(os.path.basename(path) for path in unused[:10])
+        answer = QMessageBox.question(
+            self,
+            "出力ファイルの退避",
+            f"{size}\n使っていない {len(unused)} 件（{freed / 1e6:.1f} MB）を "
+            f"_unused フォルダへ移します。削除はしません。\n\n{names}"
+            + ("\nほか" if len(unused) > 10 else ""),
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        target, failed = set_aside(unused, folder)
+        tell(
+            f"移動先: {target}" + (f"（{len(failed)} 件は使用中で移せません）" if failed else ""),
+            Qgis.Warning if failed else Qgis.Success,
+        )
 
     # ------------------------------------------------------------------
     # Tab 3: Mobile App Export (GeoJSON / FlatGeobuf & MBTiles)
