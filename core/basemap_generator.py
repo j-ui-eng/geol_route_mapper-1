@@ -81,7 +81,7 @@ def apply_contour_labels(
 
     text_format = QgsTextFormat()
     text_format.setSize(8.0)
-    text_format.setColor(QColor("#5C4033"))
+    text_format.setColor(QColor("#000000"))
     text_format.setBuffer(buffer)
 
     settings = QgsPalLayerSettings()
@@ -112,6 +112,9 @@ def apply_contour_labels(
     contour_layer.triggerRepaint()
 
 
+LINE_OPACITY = 0.9  # streams and roads: 10 % transparent
+
+
 def style_contour_layer(
     contour_layer,
     index_interval=50.0,
@@ -129,7 +132,7 @@ def style_contour_layer(
     root_rule = QgsRuleBasedRenderer.Rule(None)
 
     index_sym = QgsLineSymbol.createSimple(
-        {"color": "#5C4033", "width": "0.55", "line_style": "solid"}
+        {"color": "#000000", "width": "0.55", "line_style": "solid"}
     )
     index_rule = QgsRuleBasedRenderer.Rule(index_sym)
     index_rule.setLabel(f"Index contour ({int(index_interval)} m)")
@@ -137,7 +140,7 @@ def style_contour_layer(
     root_rule.appendChild(index_rule)
 
     inter_sym = QgsLineSymbol.createSimple(
-        {"color": "#8B7355", "width": "0.22", "line_style": "solid"}
+        {"color": "#000000", "width": "0.22", "line_style": "solid"}
     )
     inter_rule = QgsRuleBasedRenderer.Rule(inter_sym)
     inter_rule.setLabel("Intermediate contour")
@@ -440,9 +443,10 @@ def extract_streams(
         raise RuntimeError(f"Failed to load stream vector layer from {vect_res['output']}")
 
     stream_sym = QgsLineSymbol.createSimple(
-        {"color": "#1E88E5", "width": "0.45", "line_style": "solid"}
+        {"color": "#0050FF", "width": "0.45", "line_style": "solid"}
     )
     layer.setRenderer(QgsSingleSymbolRenderer(stream_sym))
+    layer.setOpacity(LINE_OPACITY)
     layer.triggerRepaint()
     return layer
 
@@ -681,9 +685,10 @@ def fetch_osm_roads(
         return None
 
     road_sym = QgsLineSymbol.createSimple(
-        {"color": "#D95F02", "width": "0.50", "line_style": "solid"}
+        {"color": "#E60000", "width": "0.50", "line_style": "solid"}
     )
     road_layer.setRenderer(QgsSingleSymbolRenderer(road_sym))
+    road_layer.setOpacity(LINE_OPACITY)
     road_layer.triggerRepaint()
     return road_layer
 

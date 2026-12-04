@@ -90,6 +90,12 @@ try {
 } finally {
     $zip.Dispose()
 }
+
+# Shown in the panel so that the tested version is unambiguous.
+$commit = git -C $RepoDir rev-parse --short HEAD
+if (git -C $RepoDir status --porcelain) { $commit = "$commit+uncommitted" }
+$build = "$commit / installed $(Get-Date -Format 'yyyy-MM-dd HH:mm')"
+[System.IO.File]::WriteAllText((Join-Path $PluginDest "build.txt"), $build)
 Write-Host "Deployed and packaged: $ZipPath"
 
 if ($Push) {

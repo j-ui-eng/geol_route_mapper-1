@@ -71,6 +71,7 @@ from ..core.coordinates import parse_latlon, split_pair
 from ..core.exporter import export_layers_to_vector, export_to_mbtiles
 from ..core.interpolation import ALPHA_DEFAULT, SIGMA_DEFAULT
 from ..core.outcrop_import import guess_fields, read_outcrops, sample_dem
+from ..core.review import build_label, dem_info, save_review
 from ..core.persistence import outputs_dir, persist_layers, trials_dir, unused_path
 from ..core.structure_modeler import (
     create_curved_stratum_raster,
@@ -170,6 +171,16 @@ class GeolRouteMapperDockWidget(QDockWidget):
     def _build_ui(self):
         container = QWidget(self)
         layout = QVBoxLayout(container)
+        # One DEM for every tab; hillshades and images are not offered.
+        self.dem_combo = QgsMapLayerComboBox(container)
+        self.dem_combo.setFilters(QgsMapLayerProxyModel.RasterLayer)
+        self.dem_combo.setToolTip("標高の DEM を選びます。陰影起伏や画像は候補に出ません。")
+        self._exclude_non_dems()
+        QgsProject.instance().layersAdded.connect(self._exclude_non_dems)
+        dem_form = QFormLayout()
+        dem_form.addRow("入力DEM:", self.dem_combo)
+        layout.addLayout(dem_form)
+        self.bm_dem_combo = self.st_dem_combo = self.ex_mb_dem_combo = self.dem_combo
         self.tabs = QTabWidget(container)
 
         basemap_scroll = QScrollArea()
@@ -186,7 +197,125 @@ class GeolRouteMapperDockWidget(QDockWidget):
         self.tabs.addTab(export_scroll, "3. アプリ出力")
 
         layout.addWidget(self.tabs)
+        layout.addLayout(self._build_review_row(container))
         self.setWidget(container)
+
+    @staticmethod
+    def _is_dem(layer):
+        if not isinstance(layer, QgsRasterLayer) or not layer.isValid():
+            return False
+        provider = layer.dataProvider()
+        names = f"{layer.name()} {os.path.basename(layer.source())}".lower()
+        return (
+            layer.providerType() == "gdal"
+            and layer.bandCount() == 1
+            and provider.dataType(1) != Qgis.Byte
+            and "hillshade" not in names
+            and "陰影" not in names
+        )
+
+    def _exclude_non_dems(self, *_):
+        self.dem_combo.setExceptedLayerList(
+            [
+                layer
+                for layer in QgsProject.instance().mapLayers().values()
+                if isinstance(layer, QgsRasterLayer) and not self._is_dem(layer)
+            ]
+        )
+
+    # ------------------------------------------------------------------
+    # Review record for on-device testing
+    # ------------------------------------------------------------------
+    def _build_review_row(self, parent):
+        column = QVBoxLayout()
+        row = QHBoxLayout()
+        self.review_comment = QLineEdit(parent)
+        self.review_comment.setPlaceholderText("気づいたことを一言（空欄でも可）")
+        button = QPushButton("レビュー記録", parent)
+        button.setToolTip(
+            "画面の画像、入力値、レイヤ一覧、直近のメッセージを手元のフォルダに保存します。"
+            "画像には地図やファイル名も写ります。"
+        )
+        button.clicked.connect(self._on_save_review)
+        row.addWidget(self.review_comment)
+        row.addWidget(button)
+        column.addLayout(row)
+        self.build_text = build_label(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        )
+        version = QLabel(f"版: {self.build_text}", parent)
+        version.setWordWrap(True)
+        column.addWidget(version)
+        return column
+
+    def _review_state(self):
+        """Every named input widget of the panel, plus the table and the DEM."""
+        inputs = {}
+        for name, widget in vars(self).items():
+            if isinstance(widget, (QDoubleSpinBox, QSpinBox)):
+                inputs[name] = widget.value()
+            elif isinstance(widget, QComboBox):
+                inputs[name] = widget.currentText()
+            elif isinstance(widget, QLineEdit):
+                inputs[name] = widget.text()
+            elif isinstance(widget, (QCheckBox, QRadioButton)):
+                inputs[name] = widget.isChecked()
+        ranges = {
+            name: None
+            if selector.extent is None
+            else [selector.extent[0].toString(), selector.extent[1]]
+            for name, selector in (
+                ("basemap", self.bm_range),
+                ("model", self.rg_range),
+                ("export", self.ex_range),
+            )
+        }
+        table = [
+            [self._cell(r, c) for c in range(5)] for r in range(self.cv_table.rowCount())
+        ]
+        return {
+            "build": self.build_text,
+            "tab": self.tabs.tabText(self.tabs.currentIndex()),
+            "dem": dem_info(self.dem_combo.currentLayer()),
+            "inputs": inputs,
+            "ranges": ranges,
+            "outcrop_table": table,
+            "line_xy": self._line_xy,
+            "active_trial": self._active_trial,
+        }
+
+    def _review_images(self):
+        page = self.tabs.currentWidget()
+        panel = page.widget() if isinstance(page, QScrollArea) else page
+        window = self.iface.mainWindow() if self.iface is not None else None
+        return {
+            "window": window.grab() if isinstance(window, QWidget) else None,
+            "panel": panel.grab(),  # the whole tab, including scrolled parts
+        }
+
+    def _on_save_review(self):
+        try:
+            folder = save_review(
+                os.path.join(outputs_dir(default_trials_dir()), "review"),
+                self.review_comment.text(),
+                self._review_state(),
+                self._review_images(),
+            )
+        except Exception as exc:
+            log_error("Saving the review record failed", exc)
+            notify_user(
+                self.iface, "GeolRouteMapper", f"レビュー記録の保存に失敗: {exc}",
+                level=Qgis.Critical,
+            )
+            return
+        self.review_comment.clear()
+        notify_user(
+            self.iface,
+            "GeolRouteMapper",
+            f"レビューを記録しました: {folder}",
+            level=Qgis.Success,
+            duration=6,
+        )
 
     # ------------------------------------------------------------------
     # Tab 1: Basemap Generation
@@ -199,10 +328,6 @@ class GeolRouteMapperDockWidget(QDockWidget):
         self.bm_guide_btn.setToolTip("DEM の入手から、QGIS への追加、生成までの手順を表示します。")
         self.bm_guide_btn.clicked.connect(self._show_dem_guide)
         form.addRow(self.bm_guide_btn)
-
-        self.bm_dem_combo = QgsMapLayerComboBox(tab)
-        self.bm_dem_combo.setFilters(QgsMapLayerProxyModel.RasterLayer)
-        form.addRow("入力DEM:", self.bm_dem_combo)
 
         self.bm_range = self._make_range("生成する範囲", self.bm_dem_combo, tab)
         form.addRow(self.bm_range)
@@ -386,10 +511,6 @@ class GeolRouteMapperDockWidget(QDockWidget):
         vbox = QVBoxLayout(tab)
 
         top_form = QFormLayout()
-        self.st_dem_combo = QgsMapLayerComboBox(tab)
-        self.st_dem_combo.setFilters(QgsMapLayerProxyModel.RasterLayer)
-        top_form.addRow("入力DEM:", self.st_dem_combo)
-
         self.st_model_name = QComboBox(tab)
         self.st_model_name.setEditable(True)
         self.st_model_name.setInsertPolicy(QComboBox.NoInsert)
@@ -1893,10 +2014,6 @@ class GeolRouteMapperDockWidget(QDockWidget):
         # MBTiles offline package export
         mb_box = QGroupBox("オフライン MBTiles 出力", tab)
         mb_form = QFormLayout(mb_box)
-
-        self.ex_mb_dem_combo = QgsMapLayerComboBox(mb_box)
-        self.ex_mb_dem_combo.setFilters(QgsMapLayerProxyModel.RasterLayer)
-        mb_form.addRow("範囲基準DEM:", self.ex_mb_dem_combo)
 
         self.ex_range = self._make_range("出力する範囲", self.ex_mb_dem_combo, mb_box)
         mb_form.addRow(self.ex_range)

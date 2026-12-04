@@ -1,9 +1,12 @@
 # -*- coding: utf-8 -*-
 """Shared utilities for GeolRouteMapper."""
 
+import collections
+import datetime
 import os
 import re
 import tempfile
+import traceback
 import uuid
 import processing
 from qgis.core import (
@@ -17,10 +20,17 @@ from qgis.core import (
 )
 
 LOG_TAG = "GeolRouteMapper"
+RECENT_MESSAGES = collections.deque(maxlen=50)
+
+
+def _remember(kind, text):
+    time = datetime.datetime.now().strftime("%H:%M:%S")
+    RECENT_MESSAGES.append(f"{time} [{kind}] {text}")
 
 
 def log_info(message):
     """Log an informational message to QgsMessageLog."""
+    _remember("info", message)
     QgsMessageLog.logMessage(str(message), tag=LOG_TAG, level=Qgis.Info)
 
 
@@ -28,10 +38,17 @@ def log_error(message, exc=None):
     """Log an error message (and optional exception) to QgsMessageLog."""
     detail = f"{message}: {exc}" if exc is not None else str(message)
     QgsMessageLog.logMessage(detail, tag=LOG_TAG, level=Qgis.Critical)
+    trace = (
+        "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        if isinstance(exc, BaseException)
+        else ""
+    )
+    _remember("error", f"{detail}\n{trace}".strip())
 
 
 def notify_user(iface, title, message, level=Qgis.Warning, duration=8):
     """Push a notification to the QGIS message bar if iface is available."""
+    _remember("message", message)
     if iface is not None:
         try:
             iface.messageBar().pushMessage(title, message, level=level, duration=duration)

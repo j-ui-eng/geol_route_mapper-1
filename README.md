@@ -88,6 +88,9 @@ MIT License. See [LICENSE](LICENSE).
 - Import outcrops from selected point features; missing elevations are read from the DEM.
 - Outcrops can also be picked on the map, with the DEM cell value as elevation.
 - Basemap layers, modeling results and trial JSON are stored in `<project>_geol/` beside the project (a plugin folder for unsaved projects). Earlier files are never overwritten and remain after layers are removed.
+- The input DEM is chosen once at the top of the panel; hillshades, images and tile maps are not offered.
+- "Review record" saves screenshots, panel inputs, layers and recent messages to `<project>_geol/review/<time>/`. Screenshots include the map and file names.
+- Contours are black, streams blue and roads red (streams and roads 10% transparent).
 - Pick the model from a dropdown. Trials are nested in `Model_<name>` groups; beyond the per-model limit (default 5, 0 = unlimited) the oldest are removed from the map, except pinned ones. Trial JSON files are kept.
 - Enter outcrop positions as latitude/longitude (decimal or DMS; a pasted "lat, lon" pair is split), or switch to DEM coordinates in metres.
 - Two-point local interpolation with adjustable bending, and a gradient-constrained RBF.
