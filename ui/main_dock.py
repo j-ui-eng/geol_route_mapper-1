@@ -82,6 +82,8 @@ from ..core.outcrop_import import guess_fields, read_outcrops, sample_dem
 from ..core.review import build_label, dem_info, save_review
 from ..core.alpha_overlay import OVERLAY_ALPHAS, alpha_boundaries
 from ..core.cleanup import find_unused, set_aside
+from ..core.timing import StepClock
+from .area_library import AreaLibraryMixin
 from ..core.road_credit import credits_of, write_mbtiles_attribution
 from ..core.outcrop_points import create_outcrop_layer, trial_outcrops
 from ..core.persistence import (
@@ -187,7 +189,7 @@ class _CurrentPageStack(QStackedWidget):
         return False
 
 
-class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
+class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
     """Main DockWidget providing Basemap, Structure Modeling, and Export tabs."""
 
     TRIAL_GROUP_PREFIX = "Trial_"
@@ -238,6 +240,7 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
         QgsProject.instance().layersAdded.connect(self._exclude_own_points)
         dem_form = QFormLayout()
         dem_form.addRow("入力DEM:", self.dem_combo)
+        dem_form.addRow("調査範囲:", self._build_area_row(container))
         layout.addLayout(dem_form)
         self.bm_dem_combo = self.st_dem_combo = self.ex_mb_dem_combo = self.dem_combo
         self.tabs = QTabWidget(container)
@@ -285,6 +288,7 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
             form.setRowWrapPolicy(QFormLayout.WrapLongRows)
         self.setWidget(container)
         self._exclude_own_points()
+        self._connect_areas()
 
     @staticmethod
     def _is_dem(layer):
@@ -484,9 +488,14 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
         self.bm_add_hillshade.setChecked(False)
         form.addRow(self.bm_add_hillshade)
 
-        self.bm_fetch_roads = QCheckBox("道路を取得する（OSM、失敗時は地理院）", tab)
+        self.bm_fetch_roads = QCheckBox("道路を取得する", tab)
         self.bm_fetch_roads.setChecked(True)
         form.addRow(self.bm_fetch_roads)
+        self.bm_road_source = QComboBox(tab)
+        self.bm_road_source.addItem("地理院（失敗時と国外は OSM）", "gsi")
+        self.bm_road_source.addItem("OSM（失敗時は地理院）", "osm")
+        _shrinkable(self.bm_road_source)
+        form.addRow("道路の取得元:", self.bm_road_source)
 
 
         return tab
@@ -565,6 +574,7 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
             self._notify_missing_dem()
             return
         QApplication.setOverrideCursor(Qt.WaitCursor)
+        clock = StepClock()
         try:
             proj_dem = ensure_projected_dem(dem, iface=self.iface)
             if self.bm_range.extent is not None:
@@ -580,11 +590,13 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
                 index_interval=i_interval,
                 label_mode=label_mode,
             )
+            clock.lap("等高線")
             streams = extract_streams(
                 proj_dem,
                 threshold=self.bm_stream_threshold.value(),
                 min_slope=self.bm_stream_min_slope.value(),
             )
+            clock.lap("沢")
             hillshade = (
                 generate_hillshade(
                     proj_dem,
@@ -594,6 +606,7 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
                 if self.bm_add_hillshade.isChecked()
                 else None
             )
+            clock.lap("陰影起伏")
             roads = None
             if self.bm_fetch_roads.isChecked():
                 roads = fetch_osm_roads(
@@ -602,7 +615,9 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
                     iface=self.iface,
                     fallback_file_picker=self._pick_local_road_file,
                     gsi_fallback=True,
+                    prefer_gsi=self.bm_road_source.currentData() == "gsi",
                 )
+            clock.lap("道路")
             saved = {
                 layer.name(): layer
                 for layer in persist_layers([contours, streams, roads], folder, "basemap")
@@ -619,14 +634,17 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
             )
             self._apply_line_style()
             self._remember_basemap_extent(proj_dem)
+            clock.lap("保存と表示")
+            log_info(f"Basemap timing: {clock.text()}")
             notify_user(
                 self.iface,
                 "GeolRouteMapper",
                 "ベースマップを生成しました。"
                 + ("" if roads is not None or not self.bm_fetch_roads.isChecked() else "（道路なし）")
+                + f"（{clock.text()}）"
                 + self._unsaved_note(),
                 level=Qgis.Success,
-                duration=5,
+                duration=10,
             )
         except Exception as exc:
             log_error("Basemap generation failed", exc)

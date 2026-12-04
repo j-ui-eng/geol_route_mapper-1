@@ -79,6 +79,7 @@ class FieldInputMixin:
         project.cleared.connect(self._reset_inputs)
         self.st_radio_planar.toggled.connect(self._follow_mode_name)
         self.cv_method_combo.currentIndexChanged.connect(self._on_input_edited)
+        self.area_combo.activated.connect(self._on_input_edited)
         self.cv_table.currentCellChanged.connect(self._show_row_attitude)
         self.cv_table.itemChanged.connect(self._show_row_attitude)
         self.cv_table.installEventFilter(self)
@@ -130,6 +131,8 @@ class FieldInputMixin:
             "declination_west": self.st_declination.value(),
             "line_preset": self.bm_line_preset.currentText(),
             "line_transparency": self.bm_line_opacity.value(),
+            "area": self.area_combo.currentText(),
+            "road_source": self.bm_road_source.currentData(),
             "table": [
                 [self._cell(r, c) for c in range(5)]
                 for r in range(self.cv_table.rowCount())
@@ -154,6 +157,9 @@ class FieldInputMixin:
             for spin in (self.pl_x0, self.pl_y0, self.pl_z0, self.pl_strike):
                 spin.setValue(0.0)
             self.pl_dip.setValue(30.0)
+            # Areas belong to the project being opened.
+            self._reload_areas()
+            self._apply_area(0)
             self.cv_overlay.setChecked(False)
             self.st_declination.setValue(0.0)
             self.cv_table.clearContents()
@@ -196,6 +202,10 @@ class FieldInputMixin:
             self.cv_overlay.setChecked(state.get("overlay", False))
             self.cv_sigma.setValue(state["sigma"])
             self.st_declination.setValue(state["declination_west"])
+            self._select_area(state.get("area", ""))
+            self.bm_road_source.setCurrentIndex(
+                max(0, self.bm_road_source.findData(state.get("road_source")))
+            )
             if "line_transparency" in state:
                 self.bm_line_preset.setCurrentText(state["line_preset"])
                 self.bm_line_opacity.setValue(state["line_transparency"])
