@@ -55,6 +55,10 @@ def model_group(root, model_name):
     for child in _child_groups(root):
         if child.name() == name:
             return child
+    # Keep models above the basemap, in the order they were created.
+    names = [child.name() for child in root.children()]
+    if "Basemap" in names:
+        return root.insertGroup(names.index("Basemap"), name)
     return root.addGroup(name)
 
 

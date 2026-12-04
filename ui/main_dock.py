@@ -54,6 +54,9 @@ from ..core.basemap_generator import (
     LABEL_INDEX,
     LABEL_NONE,
     LOCAL_ROAD_FILE_FILTER,
+    DEFAULT_LINE_OPACITY,
+    LINE_PRESETS,
+    apply_line_style,
     create_basemap_groups,
     extract_streams,
     fetch_osm_roads,
@@ -62,6 +65,9 @@ from ..core.basemap_generator import (
 )
 from ..core import trial_groups
 from ..core.attitude import (
+    dip_direction_choices,
+    parts_from_rhr,
+    rhr_from_parts,
     CONVENTION_JAPANESE,
     CONVENTION_RHR,
     CONVENTION_SIGNED,
@@ -200,6 +206,7 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
         self._rect_tool = None
         self._rect_prev_tool = None
         self._rect_target = None  # RangeSelector receiving the dragged rectangle
+        self._syncing_strike = False
         self._line_xy = None  # drawn structure contour for the planar mode
         self._line_crs = None
 
@@ -225,6 +232,7 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
         self.dem_combo.setToolTip("標高の DEM を選びます。陰影起伏や画像は候補に出ません。")
         self._exclude_non_dems()
         QgsProject.instance().layersAdded.connect(self._exclude_non_dems)
+        QgsProject.instance().layersAdded.connect(self._exclude_own_points)
         dem_form = QFormLayout()
         dem_form.addRow("入力DEM:", self.dem_combo)
         layout.addLayout(dem_form)
@@ -234,7 +242,7 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
         basemap_scroll = QScrollArea()
         basemap_scroll.setWidgetResizable(True)
         basemap_scroll.setWidget(self._build_basemap_tab())
-        self.bm_run_btn = QPushButton("ベースマップ2グループを生成")
+        self.bm_run_btn = QPushButton("ベースマップを生成")
         _style_primary(self.bm_run_btn)
         self.bm_run_btn.clicked.connect(self._on_generate_basemap)
         basemap_page = QWidget()
@@ -273,6 +281,7 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
         for form in container.findChildren(QFormLayout):
             form.setRowWrapPolicy(QFormLayout.WrapLongRows)
         self.setWidget(container)
+        self._exclude_own_points()
 
     @staticmethod
     def _is_dem(layer):
@@ -296,6 +305,16 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
                 if isinstance(layer, QgsRasterLayer) and not self._is_dem(layer)
             ]
         )
+
+    def _exclude_own_points(self, *_):
+        """Do not offer the plugin's own result points as input."""
+        own = [
+            layer
+            for layer in QgsProject.instance().mapLayers().values()
+            if layer.name().startswith(("Outcrops_Trial_", "Contour_Intersections_"))
+        ]
+        for combo in (self.pl_import_layer, self.cv_import_layer):
+            combo.setExceptedLayerList(own)
 
     # ------------------------------------------------------------------
     # Review record for on-device testing
@@ -443,6 +462,19 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
         )
         form.addRow("平地除外の傾斜閾値 (沢):", self.bm_stream_min_slope)
 
+        self.bm_line_preset = QComboBox(tab)
+        self.bm_line_preset.addItems(list(LINE_PRESETS))
+        form.addRow("沢・道路の配色:", self.bm_line_preset)
+        self.bm_line_opacity = QSpinBox(tab)
+        self.bm_line_opacity.setRange(10, 100)
+        self.bm_line_opacity.setSingleStep(10)
+        self.bm_line_opacity.setSuffix(" %")
+        self.bm_line_opacity.setValue(round(DEFAULT_LINE_OPACITY * 100))
+        self.bm_line_opacity.setToolTip("小さいほど薄く（下の地図が透けて）表示します。")
+        form.addRow("沢・道路の不透明度:", self.bm_line_opacity)
+        self.bm_line_preset.currentIndexChanged.connect(self._apply_line_style)
+        self.bm_line_opacity.valueChanged.connect(self._apply_line_style)
+
         self.bm_add_hillshade = QCheckBox(
             "陰影起伏ラスタを追加（不透明度40%）", tab
         )
@@ -455,6 +487,35 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
 
 
         return tab
+
+    def _apply_line_style(self, *_):
+        apply_line_style(
+            self.bm_line_preset.currentText(), self.bm_line_opacity.value() / 100.0
+        )
+
+    def _remember_basemap_extent(self, proj_dem):
+        rect = proj_dem.extent()
+        QgsProject.instance().writeEntry(
+            "geol_route_mapper",
+            "basemap_extent",
+            f"{rect.xMinimum()},{rect.yMinimum()},{rect.xMaximum()},{rect.yMaximum()},"
+            f"{proj_dem.crs().authid()}",
+        )
+
+    def _use_basemap_extent(self, selector):
+        stored, found = QgsProject.instance().readEntry(
+            "geol_route_mapper", "basemap_extent", ""
+        )
+        if not (found and stored):
+            notify_user(
+                self.iface,
+                "GeolRouteMapper",
+                "このプロジェクトでは、まだベースマップを生成していません。",
+                level=Qgis.Warning,
+            )
+            return
+        *corners, authid = stored.split(",")
+        selector.set_extent((QgsRectangle(*map(float, corners)), authid))
 
     def _show_dem_guide(self):
         DemGuideDialog(self).exec_()
@@ -551,13 +612,13 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
                 stream_layer=streams,
                 road_layer=roads,
                 hillshade_layer=hillshade,
-                index_interval=i_interval,
-                label_mode=label_mode,
             )
+            self._apply_line_style()
+            self._remember_basemap_extent(proj_dem)
             notify_user(
                 self.iface,
                 "GeolRouteMapper",
-                "ベースマップ（「等高線のみ」「沢・道入り」）を生成しました。"
+                "ベースマップを生成しました。"
                 + ("" if roads is not None or not self.bm_fetch_roads.isChecked() else "（道路なし）")
                 + self._unsaved_note(),
                 level=Qgis.Success,
@@ -713,6 +774,9 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
         column = QVBoxLayout(outer)
         column.setContentsMargins(0, 0, 0, 0)
         self.rg_range = self._make_range("計算する範囲", self.st_dem_combo, outer)
+        self.rg_range.add_action(
+            "ベースマップと同じ", lambda: self._use_basemap_extent(self.rg_range)
+        )
         column.addWidget(self.rg_range)
         box = self._collapsible("出力の指定", outer)
         column.addWidget(box)
@@ -993,11 +1057,27 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
     def _build_planar_page(self):
         page = QWidget()
         form = QFormLayout(page)
+        form.addRow(self._build_planar_import(page))
+
+        self.pl_strike_angle = QDoubleSpinBox(page)
+        self.pl_strike_angle.setRange(0.0, 90.0)
+        self.pl_strike_angle.setDecimals(1)
+        self.pl_strike_angle.setPrefix("N ")
+        self.pl_strike_angle.setSuffix(" °")
+        self.pl_strike_side = QComboBox(page)
+        self.pl_strike_side.addItems(["E", "W"])
+        strike_row = QHBoxLayout()
+        strike_row.addWidget(self.pl_strike_angle, 1)
+        strike_row.addWidget(self.pl_strike_side)
+        form.addRow("走向:", strike_row)
+        self.pl_dip_dir = QComboBox(page)
+        self.pl_dip_row = QHBoxLayout()
+        form.addRow("傾斜:", self.pl_dip_row)
 
         self.pl_attitude = QLineEdit(page)
         self.pl_attitude.setPlaceholderText("例: N30E 50W（入力すると走向・傾斜に反映）")
         self.pl_attitude.editingFinished.connect(self._apply_planar_notation)
-        form.addRow("日本式入力:", self.pl_attitude)
+        form.addRow("まとめ入力:", self.pl_attitude)
 
         self.pl_lat = QLineEdit(page)
         self.pl_lat.setPlaceholderText("36.2381 / 36°14′17″（「緯度, 経度」の貼付可）")
@@ -1047,7 +1127,13 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
         self.pl_dip.setDecimals(1)
         self.pl_dip.setValue(30.0)
         self.pl_dip.setSuffix(" °")
-        form.addRow("傾斜 (0–90°):", self.pl_dip)
+        self.pl_dip_row.addWidget(self.pl_dip, 1)
+        self.pl_dip_row.addWidget(self.pl_dip_dir)
+        self.pl_strike.valueChanged.connect(self._show_japanese_strike)
+        self.pl_strike_angle.valueChanged.connect(self._apply_japanese_parts)
+        self.pl_strike_side.currentIndexChanged.connect(self._apply_japanese_parts)
+        self.pl_dip_dir.currentIndexChanged.connect(self._apply_japanese_parts)
+        self._show_japanese_strike()
 
         line_row = QHBoxLayout()
         use_line = QPushButton("選択中の線を使う", page)
@@ -1146,7 +1232,6 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
         import_btn = QPushButton("選択地物から読込", page)
         import_btn.clicked.connect(self._on_import_outcrops)
         import_form.addRow(import_btn)
-        import_box.setCollapsed(True)
         vbox.addWidget(import_box)
 
         self.cv_table = QTableWidget(3, 5, page)
@@ -1467,6 +1552,115 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
             level=Qgis.Warning if failed else Qgis.Success,
         )
 
+    def _set_dip_choices(self, current):
+        choices = dip_direction_choices(
+            self.pl_strike_angle.value(), self.pl_strike_side.currentText()
+        )
+        self.pl_dip_dir.blockSignals(True)
+        self.pl_dip_dir.clear()
+        self.pl_dip_dir.addItems(choices)
+        self.pl_dip_dir.setCurrentIndex(max(0, self.pl_dip_dir.findText(current)))
+        self.pl_dip_dir.blockSignals(False)
+
+    def _show_japanese_strike(self, *_):
+        """Reflect the RHR value in the pull-downs."""
+        if self._syncing_strike:
+            return
+        angle, side, direction = parts_from_rhr(self.pl_strike.value())
+        for widget in (self.pl_strike_angle, self.pl_strike_side):
+            widget.blockSignals(True)
+        self.pl_strike_angle.setValue(angle)
+        self.pl_strike_side.setCurrentText(side)
+        for widget in (self.pl_strike_angle, self.pl_strike_side):
+            widget.blockSignals(False)
+        self._set_dip_choices(direction)
+
+    def _apply_japanese_parts(self, *_):
+        """Set the RHR value from the pull-downs."""
+        previous = self.pl_dip_dir.currentText()
+        if self.sender() is not self.pl_dip_dir:
+            self._set_dip_choices(previous)
+        self._syncing_strike = True
+        try:
+            self.pl_strike.setValue(
+                rhr_from_parts(
+                    self.pl_strike_angle.value(),
+                    self.pl_strike_side.currentText(),
+                    self.pl_dip_dir.currentText(),
+                )
+            )
+        finally:
+            self._syncing_strike = False
+
+    # -- planar outcrop from a point layer -------------------------------
+    def _build_planar_import(self, page):
+        box = QgsCollapsibleGroupBox("点レイヤから読込", page)
+        box.setSaveCollapsedState(False)
+        form = QFormLayout(box)
+        self.pl_import_layer = QgsMapLayerComboBox(box)
+        self.pl_import_layer.setFilters(QgsMapLayerProxyModel.PointLayer)
+        form.addRow("点レイヤ:", self.pl_import_layer)
+        self.pl_convention = QComboBox(box)
+        for text, key in (
+            ("右手則の方位角（度）", CONVENTION_RHR),
+            ("日本式（N30E 50W）", CONVENTION_JAPANESE),
+            ("正負の傾斜（asset 式）", CONVENTION_SIGNED),
+        ):
+            self.pl_convention.addItem(text, key)
+        _shrinkable(self.pl_convention)
+        form.addRow("属性の表記:", self.pl_convention)
+        button = QPushButton("この点の走向・傾斜を読み込む", box)
+        button.setToolTip("地物が複数あるレイヤでは、1 点を選択してから押します。")
+        button.clicked.connect(self._on_import_planar)
+        form.addRow(button)
+        return box
+
+    def _on_import_planar(self):
+        layer = self.pl_import_layer.currentLayer()
+        features = [] if layer is None else list(layer.selectedFeatures())
+        if layer is not None and not features and layer.featureCount() == 1:
+            features = list(layer.getFeatures())
+        if len(features) != 1:
+            notify_user(
+                self.iface,
+                "GeolRouteMapper",
+                "点レイヤを選び、読み込む地物を 1 点だけ選択してください。",
+                level=Qgis.Warning,
+            )
+            return
+        result = self._read_point_features(layer, features, self.pl_convention.currentData())
+        if result is None:
+            return
+        outcrops, skipped, crs = result
+        if not outcrops:
+            notify_user(
+                self.iface,
+                "GeolRouteMapper",
+                f"読み込めません: {skipped[0]}",
+                level=Qgis.Warning,
+            )
+            return
+        x, y, z, strike, dip = outcrops[0]
+        first, second = self._coord_texts(x, y, crs)
+        if self._coord_mode == COORD_LATLON:
+            self.pl_lat.setText(first)
+            self.pl_lon.setText(second)
+        else:
+            self.pl_x0.setValue(float(first))
+            self.pl_y0.setValue(float(second))
+        self.pl_z0.setValue(z)
+        self.pl_strike.setValue(strike)
+        self.pl_dip.setValue(dip)
+        self.pl_attitude.clear()
+        angle, side, direction = parts_from_rhr(strike)
+        notify_user(
+            self.iface,
+            "GeolRouteMapper",
+            f"{layer.name()} の点を読み込みました: N{angle:.0f}{side} {dip:.0f}{direction}、"
+            f"標高 {z:.1f} m",
+            level=Qgis.Success,
+        )
+
     def _apply_planar_notation(self):
         text = self.pl_attitude.text().strip()
         if not text:
@@ -1527,47 +1721,12 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
             )
             return
 
-        names = [f.name() for f in layer.fields()]
-        fields = guess_fields(names)
-        convention = self.cv_convention.currentData()
-
-        def ask(role, label):
-            value, ok = QInputDialog.getItem(
-                self, "フィールドの指定", f"{label}のフィールド:", names, 0, False
-            )
-            if ok:
-                fields[role] = value
-            return ok
-
-        if not fields["elevation"]:
-            value, ok = QInputDialog.getItem(
-                self, "フィールドの指定", "標高のフィールド:", [FROM_DEM, *names], 0, False
-            )
-            if not ok:
-                return
-            fields["elevation"] = None if value == FROM_DEM else value
-        single = convention == CONVENTION_JAPANESE and fields["attitude"] and not fields["strike"]
-        if not single:
-            if not fields["strike"] and not ask("strike", "走向（日本式 1 列ならその列）"):
-                return
-            if convention != CONVENTION_JAPANESE and not fields["dip"] and not ask("dip", "傾斜"):
-                return
-
-        try:
-            target = ensure_projected_dem(dem, iface=self.iface).crs()
-            outcrops, skipped = read_outcrops(
-                layer,
-                layer.selectedFeatures(),
-                target,
-                fields,
-                convention,
-                elevation_of=lambda x, y: sample_dem(dem, x, y, target),
-            )
-            source_crs = target
-        except Exception as exc:
-            log_error("Outcrop import failed", exc)
-            notify_user(self.iface, "GeolRouteMapper", f"読込エラー: {exc}", level=Qgis.Critical)
+        result = self._read_point_features(
+            layer, layer.selectedFeatures(), self.cv_convention.currentData()
+        )
+        if result is None:
             return
+        outcrops, skipped, source_crs = result
 
         for message in skipped:
             log_error("Skipped outcrop", message)
@@ -1582,6 +1741,53 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
             summary,
             level=Qgis.Warning if skipped else Qgis.Success,
         )
+
+    def _read_point_features(self, layer, features, convention):
+        """``(outcrops, skipped, crs)`` from point features, or None if cancelled."""
+        dem = self.st_dem_combo.currentLayer()
+        if dem is None:
+            self._notify_missing_dem()
+            return None
+        names = [f.name() for f in layer.fields()]
+        fields = guess_fields(names)
+
+        def ask(role, label):
+            value, ok = QInputDialog.getItem(
+                self, "フィールドの指定", f"{label}のフィールド:", names, 0, False
+            )
+            if ok:
+                fields[role] = value
+            return ok
+
+        if not fields["elevation"]:
+            value, ok = QInputDialog.getItem(
+                self, "フィールドの指定", "標高のフィールド:", [FROM_DEM, *names], 0, False
+            )
+            if not ok:
+                return None
+            fields["elevation"] = None if value == FROM_DEM else value
+        single = convention == CONVENTION_JAPANESE and fields["attitude"] and not fields["strike"]
+        if not single:
+            if not fields["strike"] and not ask("strike", "走向（日本式 1 列ならその列）"):
+                return None
+            if convention != CONVENTION_JAPANESE and not fields["dip"] and not ask("dip", "傾斜"):
+                return None
+
+        try:
+            target = ensure_projected_dem(dem, iface=self.iface).crs()
+            outcrops, skipped = read_outcrops(
+                layer,
+                features,
+                target,
+                fields,
+                convention,
+                elevation_of=lambda x, y: sample_dem(dem, x, y, target),
+            )
+        except Exception as exc:
+            log_error("Outcrop import failed", exc)
+            notify_user(self.iface, "GeolRouteMapper", f"読込エラー: {exc}", level=Qgis.Critical)
+            return None
+        return outcrops, skipped, target
 
     def _fill_table(self, rows, source_crs=None):
         """Fill the table from (x, y, z, ...) rows given in ``source_crs``."""
@@ -1767,7 +1973,7 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
             outcrop_layer, worst_misfit = create_outcrop_layer(
                 outcrops, stratum_path, proj_dem.crs().authid(), f"Outcrops_{group_name}"
             )
-            extra_layers.append(outcrop_layer)
+            extra_layers.insert(0, outcrop_layer)
         saved = {
             layer.name(): layer
             for layer in persist_layers(
@@ -2208,6 +2414,9 @@ class GeolRouteMapperDockWidget(FieldInputMixin, QDockWidget):
         mb_form = QFormLayout(mb_box)
 
         self.ex_range = self._make_range("出力する範囲", self.ex_mb_dem_combo, mb_box)
+        self.ex_range.add_action(
+            "ベースマップと同じ", lambda: self._use_basemap_extent(self.ex_range)
+        )
         mb_form.addRow(self.ex_range)
 
         self.ex_z_min = QSpinBox(mb_box)

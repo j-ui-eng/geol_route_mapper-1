@@ -83,6 +83,8 @@ class FieldInputMixin:
             "alpha": self.cv_alpha.value(),
             "sigma": self.cv_sigma.value(),
             "declination_west": self.st_declination.value(),
+            "line_preset": self.bm_line_preset.currentText(),
+            "line_opacity": self.bm_line_opacity.value(),
             "table": [
                 [self._cell(r, c) for c in range(5)]
                 for r in range(self.cv_table.rowCount())
@@ -147,6 +149,9 @@ class FieldInputMixin:
             self.cv_alpha.setValue(state["alpha"])
             self.cv_sigma.setValue(state["sigma"])
             self.st_declination.setValue(state["declination_west"])
+            if "line_preset" in state:
+                self.bm_line_preset.setCurrentText(state["line_preset"])
+                self.bm_line_opacity.setValue(state["line_opacity"])
             self.cv_table.clearContents()
             self.cv_table.setRowCount(max(MIN_ROWS, len(state["table"])))
             for r, row in enumerate(state["table"]):
@@ -253,4 +258,10 @@ class FieldInputMixin:
             cells = dem.width() * dem.height()
             if cells > LARGE_DEM_CELLS:
                 parts.append(f"{cells / 1e6:.0f} 百万セル。範囲を指定すると速くなります")
+        points = self._entered_points() if self.st_radio_planar.isChecked() else []
+        if self.st_radio_planar.isChecked() and self._line_xy is None:
+            if self._coord_mode == "latlon" and points:
+                parts.insert(0, f"露頭: {self.pl_lat.text()}, {self.pl_lon.text()}")
+            elif not points:
+                parts.insert(0, "露頭: 未入力")
         self.st_status.setText(" / ".join(parts))

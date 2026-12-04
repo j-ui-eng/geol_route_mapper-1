@@ -54,6 +54,8 @@ class RangeSelector(QgsCollapsibleGroupBox):
             button.clicked.connect(slot)
             row.addWidget(button)
         layout.addLayout(row)
+        self.extra_row = QHBoxLayout()
+        layout.addLayout(self.extra_row)
         self.label = QLabel("DEM 全域", self)
         self.label.setWordWrap(True)
         layout.addWidget(self.label)
@@ -94,6 +96,13 @@ class RangeSelector(QgsCollapsibleGroupBox):
         self.set_extent(
             (QgsRectangle(canvas.extent()), canvas.mapSettings().destinationCrs().authid())
         )
+
+    def add_action(self, text, callback):
+        """Add a caller-defined button below the standard ones."""
+        button = QPushButton(text, self)
+        button.clicked.connect(callback)
+        self.extra_row.addWidget(button)
+        return button
 
     def apply_numbers(self):
         """Set the extent from the typed corners. Returns True on success."""

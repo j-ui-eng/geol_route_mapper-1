@@ -37,9 +37,23 @@ OVERPASS_ENDPOINTS = (
 OVERPASS_ENDPOINT = OVERPASS_ENDPOINTS[0]
 MAX_RECOMMENDED_AREA_KM2 = 200.0
 
-BASEMAP_GROUP_NAMES = ("Basemap_Contours_Only", "Basemap_Streams_Roads")
-# Group names used before the layer names were switched to English.
-LEGACY_BASEMAP_GROUP_NAMES = ("ベースマップ_等高線のみ", "ベースマップ_沢・道入り")
+BASEMAP_GROUP_NAME = "Basemap"
+# Replaced on regeneration: the earlier two-group layout and its Japanese names.
+LEGACY_BASEMAP_GROUP_NAMES = (
+    "Basemap_Contours_Only",
+    "Basemap_Streams_Roads",
+    "ベースマップ_等高線のみ",
+    "ベースマップ_沢・道入り",
+)
+
+# name -> (stream colour, road colour)
+LINE_PRESETS = {
+    "標準（青・赤）": ("#0050FF", "#E60000"),
+    "淡色": ("#5B9BD5", "#E57373"),
+    "濃色（青・橙）": ("#0030A0", "#E06C00"),
+    "色覚に配慮": ("#0072B2", "#D55E00"),
+}
+DEFAULT_LINE_OPACITY = 0.6
 
 LOCAL_ROAD_FILE_FILTER = (
     "Vector Files (*.geojson *.json *.gml *.gpkg *.shp *.fgb);;All Files (*)"
@@ -698,73 +712,52 @@ def create_basemap_groups(
     stream_layer=None,
     road_layer=None,
     hillshade_layer=None,
-    index_interval=50.0,
-    field_name="ELEV",
     project=None,
-    label_mode=LABEL_INDEX,
 ):
-    """Register 'Basemap_Contours_Only' and 'Basemap_Streams_Roads' groups.
+    """Register the layers in one 'Basemap' group, each of them once.
 
-    Creates a separate ``QgsVectorLayer`` instance from ``contour_layer.source()``
-    for the second group (avoiding ``clone()`` on memory layers) and re-applies
-    the contour renderer style.
-
-    Args:
-        contour_layer (QgsVectorLayer): Styled contour layer (file-backed).
-        stream_layer (QgsVectorLayer, optional): Styled stream layer.
-        road_layer (QgsVectorLayer, optional): Styled road layer.
-        hillshade_layer (QgsRasterLayer, optional): Hillshade raster (placed at bottom).
-        index_interval (float): Index contour interval for re-styling.
-        field_name (str): Elevation field name for re-styling.
-        project (QgsProject, optional): Target QGIS project (defaults to instance()).
-        label_mode (str): Label mode re-applied to the contour layer of group 2; the
-            group 1 layer keeps the mode it was generated with.
+    Top to bottom: roads, streams, contours, hillshade. A previous basemap
+    (including the older two-group layout) is replaced.
 
     Returns:
-        tuple[QgsLayerTreeGroup, QgsLayerTreeGroup]: The two created layer groups.
+        QgsLayerTreeGroup: The created group.
     """
     proj = project or QgsProject.instance()
     root = proj.layerTreeRoot()
-
-    group_names = BASEMAP_GROUP_NAMES
-    for name in group_names + LEGACY_BASEMAP_GROUP_NAMES:
+    for name in (BASEMAP_GROUP_NAME,) + LEGACY_BASEMAP_GROUP_NAMES:
         existing = root.findGroup(name)
         if existing is not None:
             root.removeChildNode(existing)
 
-    # Group 1: Contours only
-    grp_contour = root.addGroup(group_names[0])
-    proj.addMapLayer(contour_layer, False)
-    grp_contour.addLayer(contour_layer)
+    group = root.addGroup(BASEMAP_GROUP_NAME)
+    for layer in (road_layer, stream_layer, contour_layer, hillshade_layer):
+        if layer is not None and layer.isValid():
+            proj.addMapLayer(layer, False)
+            group.addLayer(layer)
+    return group
 
-    # Group 2: Roads + Streams + Contours + Hillshade (bottom)
-    grp_full = root.addGroup(group_names[1])
-    if contour_layer.providerType() == "ogr":
-        contour_copy = QgsVectorLayer(
-            contour_layer.source(), contour_layer.name(), "ogr"
-        )
-    else:
-        contour_copy = contour_layer.clone()
-        contour_copy.setName(contour_layer.name())
-    style_contour_layer(
-        contour_copy,
-        index_interval=index_interval,
-        field_name=field_name,
-        label_mode=label_mode,
-    )
 
-    if road_layer is not None and road_layer.isValid():
-        proj.addMapLayer(road_layer, False)
-        grp_full.addLayer(road_layer)
-    if stream_layer is not None and stream_layer.isValid():
-        proj.addMapLayer(stream_layer, False)
-        grp_full.addLayer(stream_layer)
-
-    proj.addMapLayer(contour_copy, False)
-    grp_full.addLayer(contour_copy)
-
-    if hillshade_layer is not None and hillshade_layer.isValid():
-        proj.addMapLayer(hillshade_layer, False)
-        grp_full.addLayer(hillshade_layer)
-
-    return grp_contour, grp_full
+def apply_line_style(preset, opacity, project=None):
+    """Recolour the basemap's streams and roads in place; returns the layer count."""
+    stream_colour, road_colour = LINE_PRESETS[preset]
+    group = (project or QgsProject.instance()).layerTreeRoot().findGroup(BASEMAP_GROUP_NAME)
+    if group is None:
+        return 0
+    changed = 0
+    for node in group.findLayers():
+        layer = node.layer()
+        if layer is None:
+            continue
+        if layer.name().startswith("Streams"):
+            colour = stream_colour
+        elif layer.name().startswith("Roads"):
+            colour = road_colour
+        else:
+            continue
+        renderer = layer.renderer().clone()
+        renderer.symbol().setColor(QColor(colour))
+        layer.setRenderer(renderer)
+        layer.setOpacity(opacity)
+        layer.triggerRepaint()
+        changed += 1
+    return changed

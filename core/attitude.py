@@ -119,3 +119,40 @@ def parse_attitude(strike_text, dip_text="", convention=None):
     if not (0.0 <= strike <= 360.0 and 0.0 <= dip < 90.0):
         raise ValueError(f"RHR の範囲外です (走向 0–360, 傾斜 0–90 未満): {first} / {second}")
     return strike, dip
+
+
+def _bearing_letters(azimuth):
+    """Quadrant letters of a direction, e.g. 300 -> "NW", 90 -> "E"."""
+    radians = math.radians(azimuth)
+    north, east = math.cos(radians), math.sin(radians)
+    letters = "" if abs(north) < 1e-6 else ("N" if north > 0 else "S")
+    return letters + ("" if abs(east) < 1e-6 else ("E" if east > 0 else "W"))
+
+
+def _line_azimuth(angle, side):
+    """Azimuth (0-180) of the strike line written ``N<angle><side>``."""
+    return float(angle) if side == "E" else (180.0 - float(angle)) % 180.0
+
+
+def dip_direction_choices(angle, side):
+    """The two possible dip directions of the strike ``N<angle><side>``."""
+    line = _line_azimuth(angle, side)
+    choices = [_bearing_letters(line + 90.0), _bearing_letters(line - 90.0)]
+    return sorted(choices, key=lambda text: ("E" not in text, "N" not in text))
+
+
+def rhr_from_parts(angle, side, direction):
+    """RHR strike for strike ``N<angle><side>`` dipping towards ``direction``."""
+    line = _line_azimuth(angle, side)
+    for strike in (line, line + 180.0):
+        if _bearing_letters(strike + 90.0) == direction:
+            return strike % 360.0
+    raise ValueError(f"走向に対して傾斜の向きが決まりません: {direction}")
+
+
+def parts_from_rhr(strike):
+    """``(angle, side, dip direction)`` for an RHR strike."""
+    line = round(strike % 180.0, 6) % 180.0
+    angle, side = (line, "E") if line <= 90.0 else (180.0 - line, "W")
+    return angle, side, _bearing_letters(strike + 90.0)
+

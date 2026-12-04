@@ -133,7 +133,7 @@ class TestPersistenceAndPicking(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(folder, name)), name)
         QCoreApplication.processEvents()  # removed layers are dropped later
         made = [l for l in project.mapLayers().values() if l.id() != self.dem.id()]
-        self.assertEqual(len(made), 3)  # two contour instances and the hillshade
+        self.assertEqual(len(made), 2)  # contours once, and the hillshade
         for layer in made:
             self.assertTrue(layer.isValid(), layer.name())
             self.assertIn("survey_geol", layer.source())

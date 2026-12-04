@@ -69,28 +69,19 @@ class ContourLabelTest(unittest.TestCase):
         self.assertFalse(layer.labelsEnabled())
         self.assertIsNone(layer.labeling())
 
-    def test_groups_use_english_names_and_replace_legacy_groups(self):
+    def test_one_basemap_group_replaces_legacy_groups(self):
         project = QgsProject()
         root = project.layerTreeRoot()
-        for legacy in ("ベースマップ_等高線のみ", "ベースマップ_沢・道入り"):
+        for legacy in ("ベースマップ_等高線のみ", "Basemap_Streams_Roads"):
             root.addGroup(legacy)
-        create_basemap_groups(_contour_layer(), project=project)
-        names = [child.name() for child in root.children()]
-        self.assertEqual(names, ["Basemap_Contours_Only", "Basemap_Streams_Roads"])
-
-    def test_both_groups_have_same_labeling(self):
-        project = QgsProject()
         layer = _contour_layer()
         style_contour_layer(layer, index_interval=50.0, label_mode=LABEL_INDEX)
-        create_basemap_groups(layer, index_interval=50.0, project=project, label_mode=LABEL_INDEX)
-        root = project.layerTreeRoot()
-        for group_name in ("Basemap_Contours_Only", "Basemap_Streams_Roads"):
-            group = root.findGroup(group_name)
-            self.assertIsNotNone(group)
-            layers = [n.layer() for n in group.findLayers() if n.layer().name() == "contours"]
-            self.assertEqual(len(layers), 1)
-            self.assertTrue(layers[0].labelsEnabled())
-            self.assertIn("% 50 = 0", self._rule(layers[0]).filterExpression())
+        create_basemap_groups(layer, project=project)
+        self.assertEqual([child.name() for child in root.children()], ["Basemap"])
+        layers = [n.layer() for n in root.findGroup("Basemap").findLayers()]
+        self.assertEqual(len(layers), 1)
+        self.assertTrue(layers[0].labelsEnabled())
+        self.assertIn("% 50 = 0", self._rule(layers[0]).filterExpression())
 
 
 if __name__ == "__main__":

@@ -578,6 +578,12 @@ def register_hypothesis_group(
 
     parent = trial_groups.model_group(root, model_name) if model_name else root
     grp = parent.addGroup(group_name)
+    # Points are drawn above the lines.
+    points = [layer for layer in extra_layers if layer.name().startswith("Outcrops_")]
+    for layer in points:
+        proj.addMapLayer(layer, False)
+        grp.addLayer(layer)
+    extra_layers = [layer for layer in extra_layers if layer not in points]
     if boundary_layer is not None and boundary_layer.isValid():
         proj.addMapLayer(boundary_layer, False)
         grp.addLayer(boundary_layer)
