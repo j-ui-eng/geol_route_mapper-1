@@ -1,0 +1,160 @@
+# -*- coding: utf-8 -*-
+"""Choose a processing rectangle by dragging, typing corners, or the map view."""
+
+from qgis.core import (
+    Qgis,
+    QgsCoordinateReferenceSystem,
+    QgsCoordinateTransform,
+    QgsProject,
+    QgsRectangle,
+)
+from qgis.PyQt.QtCore import pyqtSignal
+from qgis.PyQt.QtWidgets import (
+    QComboBox,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QVBoxLayout,
+)
+
+from ..core.coordinates import parse_latlon, split_pair
+from ..core.utils import notify_user
+
+LATLON = "latlon"
+METRES = "metres"
+WGS84 = "EPSG:4326"
+
+
+class RangeSelector(QGroupBox):
+    """``extent`` is ``(QgsRectangle, crs authid)``, or None for the whole DEM."""
+
+    pickRequested = pyqtSignal(object)
+
+    def __init__(self, title, iface, crs_provider, parent=None):
+        """``crs_provider()`` returns the projected CRS of the DEM, or None."""
+        super().__init__(title, parent)
+        self.iface = iface
+        self.crs_provider = crs_provider
+        self.extent = None
+
+        layout = QVBoxLayout(self)
+        row = QHBoxLayout()
+        for text, slot in (
+            ("地図でドラッグ", lambda: self.pickRequested.emit(self)),
+            ("現在の表示範囲", self.use_canvas_extent),
+            ("全域に戻す", lambda: self.set_extent(None)),
+        ):
+            button = QPushButton(text, self)
+            button.clicked.connect(slot)
+            row.addWidget(button)
+        layout.addLayout(row)
+        self.label = QLabel("DEM 全域", self)
+        self.label.setWordWrap(True)
+        layout.addWidget(self.label)
+
+        grid = QGridLayout()
+        self.unit = QComboBox(self)
+        self.unit.addItem("緯度, 経度", LATLON)
+        self.unit.addItem("X, Y (m)", METRES)
+        self.unit.currentIndexChanged.connect(lambda *_: self._fill_fields())
+        grid.addWidget(QLabel("数値の単位:", self), 0, 0)
+        grid.addWidget(self.unit, 0, 1, 1, 2)
+        self.fields = []
+        for line, name in enumerate(("南西の角:", "北東の角:"), start=1):
+            grid.addWidget(QLabel(name, self), line, 0)
+            for column in (1, 2):
+                edit = QLineEdit(self)
+                grid.addWidget(edit, line, column)
+                self.fields.append(edit)
+        for first, second in ((0, 1), (2, 3)):
+            self.fields[first].editingFinished.connect(
+                lambda a=first, b=second: self._split(a, b)
+            )
+        layout.addLayout(grid)
+        apply = QPushButton("数値の範囲を適用", self)
+        apply.clicked.connect(self.apply_numbers)
+        layout.addWidget(apply)
+
+    def _split(self, first, second):
+        pair = split_pair(self.fields[first].text())
+        if pair:
+            self.fields[first].setText(pair[0])
+            self.fields[second].setText(pair[1])
+
+    def use_canvas_extent(self):
+        canvas = self.iface.mapCanvas()
+        self.set_extent(
+            (QgsRectangle(canvas.extent()), canvas.mapSettings().destinationCrs().authid())
+        )
+
+    def apply_numbers(self):
+        """Set the extent from the typed corners. Returns True on success."""
+        try:
+            for first, second in ((0, 1), (2, 3)):
+                self._split(first, second)
+            texts = [edit.text().strip() for edit in self.fields]
+            if not all(texts):
+                raise ValueError("南西と北東の 4 つの値を入力してください。")
+            if self.unit.currentData() == LATLON:
+                south, west = parse_latlon(texts[0], texts[1])
+                north, east = parse_latlon(texts[2], texts[3])
+                authid = WGS84
+            else:
+                west, south, east, north = (float(t) for t in texts)
+                crs = self.crs_provider()
+                if crs is None:
+                    raise ValueError("入力DEMを選択してください。")
+                authid = crs.authid()
+            if not (west < east and south < north):
+                raise ValueError("南西の角は北東の角より小さい値にしてください。")
+        except ValueError as exc:
+            notify_user(self.iface, "GeolRouteMapper", f"範囲の指定: {exc}", level=Qgis.Warning)
+            return False
+        self.set_extent((QgsRectangle(west, south, east, north), authid))
+        return True
+
+    def _converted(self, target):
+        rect, authid = self.extent
+        source = QgsCoordinateReferenceSystem(authid)
+        if source == target:
+            return rect
+        return QgsCoordinateTransform(
+            source, target, QgsProject.instance()
+        ).transformBoundingBox(rect)
+
+    def _fill_fields(self):
+        latlon = self.unit.currentData() == LATLON
+        target = QgsCoordinateReferenceSystem(WGS84) if latlon else self.crs_provider()
+        if self.extent is None or target is None or not QgsCoordinateReferenceSystem(
+            self.extent[1]
+        ).isValid():
+            for edit in self.fields:
+                edit.clear()
+            return
+        r = self._converted(target)
+        if latlon:
+            values = (r.yMinimum(), r.xMinimum(), r.yMaximum(), r.xMaximum())
+            texts = [f"{v:.6f}" for v in values]
+        else:
+            values = (r.xMinimum(), r.yMinimum(), r.xMaximum(), r.yMaximum())
+            texts = [f"{v:.1f}" for v in values]
+        for edit, text in zip(self.fields, texts):
+            edit.setText(text)
+
+    def set_extent(self, extent):
+        self.extent = extent
+        self._fill_fields()
+        if extent is None:
+            self.label.setText("DEM 全域")
+            return
+        crs = self.crs_provider()
+        if crs is not None and QgsCoordinateReferenceSystem(extent[1]).isValid():
+            r = self._converted(crs)
+            self.label.setText(f"指定範囲: 約 {r.width():.0f} × {r.height():.0f} m")
+        else:
+            self.label.setText(
+                f"指定範囲: {extent[0].width():.6g} × {extent[0].height():.6g} ({extent[1]})"
+            )

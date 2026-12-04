@@ -21,12 +21,26 @@ from osgeo import gdal
 from scipy.interpolate import Rbf
 from qgis.core import (
     Qgis,
+    QgsFeature,
+    QgsGeometry,
     QgsLineSymbol,
+    QgsPointXY,
     QgsProject,
     QgsSingleSymbolRenderer,
     QgsVectorLayer,
 )
 
+from . import trial_groups
+from .interpolation import (
+    ALPHA_DEFAULT,
+    SIGMA_DEFAULT,
+    check_no_duplicates,
+    check_not_collinear,
+    fit_hermite_rbf,
+    line_surface,
+    outcrops_xy,
+    two_point_surface,
+)
 from .utils import log_error, log_info
 
 
@@ -176,6 +190,7 @@ def create_dip_constrained_stratum_raster(
     if not outcrop_attitudes:
         raise ValueError("At least 1 outcrop attitude (x, y, z, strike, dip) is required.")
 
+    check_no_duplicates(outcrops_xy(outcrop_attitudes))
     terrain, nodata, gt, proj, x_grid, y_grid = _read_dem_grid(dem_path)
     num_acc = np.zeros_like(x_grid, dtype=np.float64)
     den_acc = np.zeros_like(x_grid, dtype=np.float64)
@@ -241,6 +256,8 @@ def create_curved_stratum_raster(
 
     pts = np.asarray(control_points, dtype=np.float64)
     xs, ys, zs = pts[:, 0], pts[:, 1], pts[:, 2]
+    check_no_duplicates(pts)
+    check_not_collinear(pts)
 
     terrain, nodata, gt, proj, x_grid, y_grid = _read_dem_grid(dem_path)
     rbf = Rbf(xs, ys, zs, function=rbf_function)
@@ -256,6 +273,166 @@ def create_curved_stratum_raster(
         f"Created curved stratum raster ({len(control_points)} pts, rbf={rbf_function}) at {output_path}"
     )
     return output_path
+
+
+def _write_surface(dem_path, output_path, surface):
+    """Evaluate ``surface(x_grid, y_grid)`` on the DEM grid; NaN becomes NoData."""
+    terrain, nodata, gt, proj, x_grid, y_grid = _read_dem_grid(dem_path)
+    z_stratum = surface(x_grid, y_grid)
+    out_nodata = nodata if nodata is not None and not np.isnan(nodata) else -9999.0
+    mask = np.isnan(z_stratum)
+    if nodata is not None:
+        mask |= np.isnan(terrain) if np.isnan(nodata) else (terrain == nodata)
+    if mask.all():
+        raise ValueError("計算範囲内に地層面を作成できる画素がありません。")
+    z_stratum = np.where(mask, out_nodata, z_stratum)
+    return _write_float_geotiff(output_path, z_stratum, gt, proj, nodata=out_nodata)
+
+
+def create_two_point_stratum_raster(
+    dem_path, output_path, outcrop_attitudes, alpha=ALPHA_DEFAULT
+):
+    """Stratum raster blended between exactly two outcrops (see two_point_surface)."""
+    return _write_surface(
+        dem_path,
+        output_path,
+        lambda x, y: two_point_surface(x, y, outcrop_attitudes, alpha),
+    )
+
+
+def create_hermite_rbf_stratum_raster(
+    dem_path,
+    output_path,
+    outcrop_attitudes,
+    rbf_sigma=SIGMA_DEFAULT,
+    regularization=1.0e-8,
+):
+    """Stratum raster from the gradient-constrained Gaussian RBF."""
+    surface = fit_hermite_rbf(outcrop_attitudes, rbf_sigma, regularization)
+    return _write_surface(dem_path, output_path, surface)
+
+
+def create_line_stratum_raster(
+    dem_path, output_path, line_xy, z0, strike_deg, dip_deg
+):
+    """Stratum raster made by shifting a drawn structure contour along dip."""
+    return _write_surface(
+        dem_path,
+        output_path,
+        lambda x, y: line_surface(x, y, line_xy, z0, strike_deg, dip_deg),
+    )
+
+
+def clip_dem_to_extent(dem_path, extent, output_path, margin_pixels=2):
+    """Cut the DEM to ``(xmin, ymin, xmax, ymax)`` plus a pixel margin."""
+    ds = gdal.Open(dem_path, gdal.GA_ReadOnly)
+    if ds is None:
+        raise RuntimeError(f"Unable to open DEM raster: {dem_path}")
+    gt, cols, rows = ds.GetGeoTransform(), ds.RasterXSize, ds.RasterYSize
+    xmin, ymin, xmax, ymax = (float(v) for v in extent)
+    col0 = max(int(np.floor((xmin - gt[0]) / gt[1])) - margin_pixels, 0)
+    col1 = min(int(np.ceil((xmax - gt[0]) / gt[1])) + margin_pixels, cols)
+    row0 = max(int(np.floor((ymax - gt[3]) / gt[5])) - margin_pixels, 0)
+    row1 = min(int(np.ceil((ymin - gt[3]) / gt[5])) + margin_pixels, rows)
+    overlaps = (
+        xmax > gt[0]
+        and xmin < gt[0] + cols * gt[1]
+        and ymin < gt[3]
+        and ymax > gt[3] + rows * gt[5]
+    )
+    if not overlaps or col1 - col0 < 2 or row1 - row0 < 2:
+        raise ValueError("指定した範囲が DEM の外か、小さすぎます。")
+    out = gdal.Translate(output_path, ds, srcWin=[col0, row0, col1 - col0, row1 - row0])
+    if out is None:
+        raise RuntimeError("DEM の切り抜きに失敗しました。")
+    out = None
+    ds = None
+    return output_path
+
+
+def filter_contours(contours_path, output_dir, name, extent=None, elev_min=None, elev_max=None):
+    """Limit stratum contours by elevation and cut them to the rectangle."""
+    path = contours_path
+    conditions = []
+    if elev_min is not None:
+        conditions.append(f'"STRAT_ELEV" >= {float(elev_min)}')
+    if elev_max is not None:
+        conditions.append(f'"STRAT_ELEV" <= {float(elev_max)}')
+    if conditions:
+        path = processing.run(
+            "native:extractbyexpression",
+            {
+                "INPUT": path,
+                "EXPRESSION": " AND ".join(conditions),
+                "OUTPUT": os.path.join(output_dir, f"{name}_elev.gpkg"),
+            },
+        )["OUTPUT"]
+    if extent is not None:
+        path = _clip_lines(path, extent, os.path.join(output_dir, f"{name}_clip.gpkg"))
+    return path
+
+
+def _clip_lines(path, extent, output_path):
+    xmin, ymin, xmax, ymax = (float(v) for v in extent)
+    crs = QgsVectorLayer(path, "tmp", "ogr").crs().authid()
+    return processing.run(
+        "native:extractbyextent",
+        {
+            "INPUT": path,
+            "EXTENT": f"{xmin},{xmax},{ymin},{ymax} [{crs}]",
+            "CLIP": True,
+            "OUTPUT": output_path,
+        },
+    )["OUTPUT"]
+
+
+def create_intersection_points(dem_path, contours_path, output_dir, interval, name):
+    """Points where stratum contours cross terrain contours of the same elevation."""
+    terrain_path = processing.run(
+        "gdal:contour",
+        {
+            "INPUT": dem_path,
+            "BAND": 1,
+            "INTERVAL": float(interval),
+            "FIELD_NAME": "ELEV",
+            "OUTPUT": os.path.join(output_dir, f"{name}_terrain_contours.gpkg"),
+        },
+    )["OUTPUT"]
+
+    terrain = {}
+    for feat in QgsVectorLayer(terrain_path, "terrain", "ogr").getFeatures():
+        terrain.setdefault(round(float(feat["ELEV"]), 3), []).append(feat.geometry())
+
+    strata = QgsVectorLayer(contours_path, "strata", "ogr")
+    layer = QgsVectorLayer(
+        f"Point?crs={strata.crs().authid()}&field=ELV:double",
+        f"Contour_Intersections_{name}",
+        "memory",
+    )
+    points = []
+    for feat in strata.getFeatures():
+        level = round(float(feat["STRAT_ELEV"]), 3)
+        for other in terrain.get(level, []):
+            hit = feat.geometry().intersection(other)
+            if hit.isEmpty():
+                continue
+            for vertex_geom in hit.asGeometryCollection():
+                if vertex_geom.type() != strata_point_type():
+                    continue
+                point = QgsFeature(layer.fields())
+                point.setGeometry(
+                    QgsGeometry.fromPointXY(QgsPointXY(vertex_geom.asPoint()))
+                )
+                point["ELV"] = level
+                points.append(point)
+    layer.dataProvider().addFeatures(points)
+    layer.updateExtents()
+    return layer
+
+
+def strata_point_type():
+    """Geometry type value of points (works on QGIS 3 and 4)."""
+    return QgsGeometry.fromPointXY(QgsPointXY(0, 0)).type()
 
 
 def compute_delta_z_raster(dem_path, stratum_path, output_delta_path):
@@ -283,6 +460,9 @@ def extract_stratum_contours_and_boundary(
     output_dir=None,
     contour_interval=10.0,
     model_name="hypothesis",
+    extent=None,
+    elev_min=None,
+    elev_max=None,
 ):
     """Extract stratum structure contours and geological boundary (DeltaZ = 0).
 
@@ -315,7 +495,7 @@ def extract_stratum_contours_and_boundary(
                 "INTERVAL": float(contour_interval),
                 "FIELD_NAME": "STRAT_ELEV",
                 "CREATE_3D": False,
-                "IGNORE_NODATA": True,
+                "IGNORE_NODATA": False,
                 "NODATA": None,
                 "OFFSET": 0.0,
                 "EXTRA": "",
@@ -333,7 +513,7 @@ def extract_stratum_contours_and_boundary(
                 "INTERVAL": 1000000.0,
                 "FIELD_NAME": "DELTA_Z",
                 "CREATE_3D": False,
-                "IGNORE_NODATA": True,
+                "IGNORE_NODATA": False,
                 "NODATA": None,
                 "OFFSET": 0.0,
                 "EXTRA": "-fl 0",
@@ -345,8 +525,17 @@ def extract_stratum_contours_and_boundary(
         log_error("Failed to extract stratum contours or boundary", exc)
         raise
 
-    sc_layer = QgsVectorLayer(sc_res["OUTPUT"], f"Stratum_Contours_{model_name}", "ogr")
-    bd_layer = QgsVectorLayer(bd_res["OUTPUT"], f"Geologic_Boundary_{model_name}", "ogr")
+    contours_out = filter_contours(
+        sc_res["OUTPUT"], work_dir, f"{model_name}_stratum", extent, elev_min, elev_max
+    )
+    boundary_out = bd_res["OUTPUT"]
+    if extent is not None:
+        boundary_out = _clip_lines(
+            boundary_out, extent, os.path.join(work_dir, f"{model_name}_boundary_clip.gpkg")
+        )
+
+    sc_layer = QgsVectorLayer(contours_out, f"Stratum_Contours_{model_name}", "ogr")
+    bd_layer = QgsVectorLayer(boundary_out, f"Geologic_Boundary_{model_name}", "ogr")
 
     if sc_layer.isValid():
         sc_sym = QgsLineSymbol.createSimple(
@@ -364,8 +553,8 @@ def extract_stratum_contours_and_boundary(
 
     return {
         "delta_z_path": delta_z_path,
-        "stratum_contours_path": sc_res["OUTPUT"],
-        "boundary_path": bd_res["OUTPUT"],
+        "stratum_contours_path": contours_out,
+        "boundary_path": boundary_out,
         "stratum_contours_layer": sc_layer,
         "boundary_layer": bd_layer,
     }
@@ -376,8 +565,10 @@ def register_hypothesis_group(
     stratum_contours_layer,
     boundary_layer,
     project=None,
+    extra_layers=(),
+    model_name=None,
 ):
-    """Create an independent QgsLayerTreeGroup for a structural hypothesis."""
+    """Create a layer group for a hypothesis, inside its model group if named."""
     proj = project or QgsProject.instance()
     root = proj.layerTreeRoot()
 
@@ -385,13 +576,17 @@ def register_hypothesis_group(
     if existing is not None:
         root.removeChildNode(existing)
 
-    grp = root.addGroup(group_name)
+    parent = trial_groups.model_group(root, model_name) if model_name else root
+    grp = parent.addGroup(group_name)
     if boundary_layer is not None and boundary_layer.isValid():
         proj.addMapLayer(boundary_layer, False)
         grp.addLayer(boundary_layer)
     if stratum_contours_layer is not None and stratum_contours_layer.isValid():
         proj.addMapLayer(stratum_contours_layer, False)
         grp.addLayer(stratum_contours_layer)
+    for layer in extra_layers:
+        proj.addMapLayer(layer, False)
+        grp.addLayer(layer)
 
     return grp
 
@@ -515,6 +710,16 @@ def default_trials_dir():
     """Return the default directory for persisting trial JSON files (geol_trials/)."""
     plugin_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     return os.path.join(os.path.dirname(plugin_root), "geol_trials")
+
+
+def next_trial_index(trials_dir, group_names=()):
+    """Return a trial number unused by saved JSON files and by layer groups."""
+    names = list(group_names)
+    if os.path.isdir(trials_dir):
+        names += os.listdir(trials_dir)
+    pattern = re.compile(r"^(?:trial_(\d+)\.json$|(?:Trial|試行)_(\d+)_)", re.IGNORECASE)
+    numbers = [int(m.group(1) or m.group(2)) for m in map(pattern.match, names) if m]
+    return max(numbers, default=0) + 1
 
 
 def save_trial_json(trial_data, trials_dir=None, trial_index=None):
