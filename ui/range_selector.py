@@ -8,11 +8,11 @@ from qgis.core import (
     QgsProject,
     QgsRectangle,
 )
+from qgis.gui import QgsCollapsibleGroupBox
 from qgis.PyQt.QtCore import pyqtSignal
 from qgis.PyQt.QtWidgets import (
     QComboBox,
     QGridLayout,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -28,7 +28,7 @@ METRES = "metres"
 WGS84 = "EPSG:4326"
 
 
-class RangeSelector(QGroupBox):
+class RangeSelector(QgsCollapsibleGroupBox):
     """``extent`` is ``(QgsRectangle, crs authid)``, or None for the whole DEM."""
 
     pickRequested = pyqtSignal(object)
@@ -36,6 +36,8 @@ class RangeSelector(QGroupBox):
     def __init__(self, title, iface, crs_provider, parent=None):
         """``crs_provider()`` returns the projected CRS of the DEM, or None."""
         super().__init__(title, parent)
+        self.base_title = title
+        self.setSaveCollapsedState(False)
         self.iface = iface
         self.crs_provider = crs_provider
         self.extent = None
@@ -43,9 +45,9 @@ class RangeSelector(QGroupBox):
         layout = QVBoxLayout(self)
         row = QHBoxLayout()
         for text, slot in (
-            ("地図でドラッグ", lambda: self.pickRequested.emit(self)),
-            ("現在の表示範囲", self.use_canvas_extent),
-            ("全域に戻す", lambda: self.set_extent(None)),
+            ("ドラッグ", lambda: self.pickRequested.emit(self)),
+            ("表示範囲", self.use_canvas_extent),
+            ("全域", lambda: self.set_extent(None)),
         ):
             button = QPushButton(text, self)
             button.clicked.connect(slot)
@@ -77,6 +79,8 @@ class RangeSelector(QGroupBox):
         apply = QPushButton("数値の範囲を適用", self)
         apply.clicked.connect(self.apply_numbers)
         layout.addWidget(apply)
+        self._show_title()
+        self.setCollapsed(True)
 
     def _split(self, first, second):
         pair = split_pair(self.fields[first].text())
@@ -144,8 +148,13 @@ class RangeSelector(QGroupBox):
         for edit, text in zip(self.fields, texts):
             edit.setText(text)
 
+    def _show_title(self):
+        state = "全域" if self.extent is None else "指定あり"
+        self.setTitle(f"{self.base_title}: {state}")
+
     def set_extent(self, extent):
         self.extent = extent
+        self._show_title()
         self._fill_fields()
         if extent is None:
             self.label.setText("DEM 全域")

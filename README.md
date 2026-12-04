@@ -24,7 +24,7 @@
 
 ## Usage: from adding a DEM to generating the basemap
 
-The same steps are shown in the panel via the **"使い方 / DEM の追加方法"** button on tab `1. ベースマップ生成`.
+The same steps are shown in the panel via the **"使い方 / DEM の追加方法"** button on tab `1. ベースマップ`.
 
 1. **Get a DEM**: GSI "Fundamental Geospatial Data – DEM" (Japan, 5 m / 10 m; JPGIS (GML) must be converted to GeoTIFF), or JAXA ALOS AW3D30 / Copernicus DEM (GeoTIFF). Combine several tiles with *Build Virtual Raster*.
 2. **Add it to QGIS**: **Layer → Add Layer → Add Raster Layer** (`Ctrl+Shift+R`), then check the CRS and value range in the layer properties.
@@ -72,7 +72,7 @@ This runs unit tests (`tests/test_structure_modeler.py`), deploys the plugin to 
 - `ui/profile_dialog.py`, `core/profile_plot.py` — Cross-section profile dialog and CSV export
 - `ui/guide.py` — DEM setup guide dialog
 - `icons/icon.svg` — Plugin icon
-- `ui/main_dock.py` — 3-tab DockWidget UI (`1. ベースマップ生成`, `2. 地層等高線・境界線試行`, `3. アプリ出力`)
+- `ui/main_dock.py` — 3-tab DockWidget UI (`1. ベースマップ`, `2. 地層モデル`, `3. 出力`)
 - `tests/` — Unit tests (`test_stream_mask.py`: flat-terrain stream masking, `test_contour_labels.py`: elevation labels, `test_roads.py`: road fetching and fallback, `test_exporter_fields.py`: field creation)
 - `tests/test_structure_modeler.py` — Unit tests (Rule of Vs, dip-constrained profile, UTM reprojection, vector/MBTiles export, JSON round-trip)
 - `reinstall.bat`, `reinstall.ps1` — Test, deploy, and ZIP packaging scripts

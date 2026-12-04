@@ -23,6 +23,7 @@ from qgis.PyQt.QtWidgets import (
     QPushButton,
     QRadioButton,
     QScrollArea,
+    QSizePolicy,
     QSlider,
     QSpinBox,
     QStackedWidget,
@@ -46,7 +47,7 @@ from qgis.core import (
     QgsVectorLayer,
     QgsWkbTypes,
 )
-from qgis.gui import QgsMapLayerComboBox, QgsMapToolEmitPoint
+from qgis.gui import QgsCollapsibleGroupBox, QgsMapLayerComboBox, QgsMapToolEmitPoint
 
 from ..core.basemap_generator import (
     LABEL_ALL,
@@ -102,12 +103,14 @@ from .map_tools import RectangleTool
 from .profile_dialog import ProfileDialog
 from .range_selector import RangeSelector
 
+# Ink on paper from the active palette, so light and dark themes both work.
 PRIMARY_BUTTON_STYLE = (
-    "QPushButton { background-color: #2E5E4E; color: #FFFFFF; border: none;"
-    " border-radius: 4px; padding: 7px 14px; font-weight: 600; }"
-    "QPushButton:hover { background-color: #3A7562; }"
-    "QPushButton:pressed { background-color: #244B3E; }"
-    "QPushButton:disabled { background-color: #9AA8A2; color: #E6ECE9; }"
+    "QPushButton { background-color: palette(window-text); color: palette(window);"
+    " border: 1px solid palette(window-text); border-radius: 4px;"
+    " padding: 8px 16px; font-weight: 600; }"
+    "QPushButton:hover, QPushButton:focus { border: 1px solid palette(highlight); }"
+    "QPushButton:pressed { background-color: palette(shadow); }"
+    "QPushButton:disabled { background-color: palette(mid); color: palette(window); }"
 )
 
 
@@ -123,12 +126,33 @@ WGS84 = "EPSG:4326"
 FROM_DEM = "（DEM から取得）"
 
 
+def _shrinkable(combo):
+    """Let a combo box be narrower than its longest item."""
+    combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+    combo.setMinimumContentsLength(12)
+
+
 def _is_float(text):
     try:
         float(text)
     except ValueError:
         return False
     return True
+
+
+class _CurrentPageStack(QStackedWidget):
+    """A stack that takes the size of the visible page, not of the largest one."""
+
+    def sizeHint(self):
+        page = self.currentWidget()
+        return page.sizeHint() if page is not None else super().sizeHint()
+
+    def minimumSizeHint(self):
+        page = self.currentWidget()
+        return page.minimumSizeHint() if page is not None else super().minimumSizeHint()
+
+    def hasHeightForWidth(self):
+        return False
 
 
 class GeolRouteMapperDockWidget(QDockWidget):
@@ -186,18 +210,28 @@ class GeolRouteMapperDockWidget(QDockWidget):
         basemap_scroll = QScrollArea()
         basemap_scroll.setWidgetResizable(True)
         basemap_scroll.setWidget(self._build_basemap_tab())
-        self.tabs.addTab(basemap_scroll, "1. ベースマップ生成")
+        self.tabs.addTab(basemap_scroll, "1. ベースマップ")
         structure_scroll = QScrollArea()
         structure_scroll.setWidgetResizable(True)
         structure_scroll.setWidget(self._build_structure_tab())
-        self.tabs.addTab(structure_scroll, "2. 地層等高線・境界線試行")
+        structure_page = QWidget()
+        structure_column = QVBoxLayout(structure_page)
+        structure_column.setContentsMargins(0, 0, 0, 8)
+        structure_column.setSpacing(8)
+        structure_column.addWidget(structure_scroll)
+        structure_column.addLayout(self._build_run_row(structure_page))
+        self.tabs.addTab(structure_page, "2. 地層モデル")
         export_scroll = QScrollArea()
         export_scroll.setWidgetResizable(True)
         export_scroll.setWidget(self._build_export_tab())
-        self.tabs.addTab(export_scroll, "3. アプリ出力")
+        self.tabs.addTab(export_scroll, "3. 出力")
 
         layout.addWidget(self.tabs)
         layout.addLayout(self._build_review_row(container))
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(8)
+        for form in container.findChildren(QFormLayout):
+            form.setRowWrapPolicy(QFormLayout.WrapLongRows)
         self.setWidget(container)
 
     @staticmethod
@@ -286,7 +320,8 @@ class GeolRouteMapperDockWidget(QDockWidget):
 
     def _review_images(self):
         page = self.tabs.currentWidget()
-        panel = page.widget() if isinstance(page, QScrollArea) else page
+        scroll = page if isinstance(page, QScrollArea) else page.findChild(QScrollArea)
+        panel = scroll.widget() if scroll is not None else page
         window = self.iface.mainWindow() if self.iface is not None else None
         return {
             "window": window.grab() if isinstance(window, QWidget) else None,
@@ -527,14 +562,16 @@ class GeolRouteMapperDockWidget(QDockWidget):
         self.st_coord_mode = QComboBox(tab)
         self.st_coord_mode.addItem("緯度経度 (WGS84 / JGD2011)", COORD_LATLON)
         self.st_coord_mode.addItem("DEM の座標系 (X, Y: m)", COORD_PROJECTED)
+        _shrinkable(self.st_coord_mode)
         top_form.addRow("座標の入力:", self.st_coord_mode)
         self.st_coord_label = QLabel(tab)
         self.st_coord_label.setWordWrap(True)
         top_form.addRow(self.st_coord_label)
 
-        mode_row = QHBoxLayout()
-        self.st_radio_planar = QRadioButton("平面モデル（単斜構造）", tab)
-        self.st_radio_curved = QRadioButton("曲面モデル（褶曲・複数露頭）", tab)
+        mode_row = QVBoxLayout()
+        mode_row.setSpacing(4)
+        self.st_radio_planar = QRadioButton("平面（単斜）", tab)
+        self.st_radio_curved = QRadioButton("曲面（褶曲・複数露頭）", tab)
         self.st_radio_planar.setChecked(True)
         mode_row.addWidget(self.st_radio_planar)
         mode_row.addWidget(self.st_radio_curved)
@@ -542,12 +579,15 @@ class GeolRouteMapperDockWidget(QDockWidget):
         vbox.addLayout(top_form)
 
         # Stacked parameters for Planar vs Curved
-        self.st_stack = QStackedWidget(tab)
+        self.st_stack = _CurrentPageStack(tab)
+        # Never taller than the visible page; spare space goes below the tab.
+        self.st_stack.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         self.st_stack.addWidget(self._build_planar_page())
         self.st_stack.addWidget(self._build_curved_page())
         self.st_radio_planar.toggled.connect(
-            lambda checked: self.st_stack.setCurrentIndex(0 if checked else 1)
+            lambda checked: self._show_model_page(0 if checked else 1)
         )
+        self._show_model_page(0)
         vbox.addWidget(self.st_stack)
         vbox.addWidget(self._build_range_box(tab))
         self._coord_mode = COORD_LATLON
@@ -555,28 +595,27 @@ class GeolRouteMapperDockWidget(QDockWidget):
         self.st_dem_combo.layerChanged.connect(lambda *_: self._update_coord_widgets())
         self._update_coord_widgets()
 
-        action_row = QHBoxLayout()
-        self.st_run_btn = QPushButton("地層等高線・境界線 (ΔZ=0) を作図", tab)
-        _style_primary(self.st_run_btn)
-        self.st_run_btn.clicked.connect(self._on_run_structure_model)
-        self.st_load_json_btn = QPushButton("試行JSONから再読込・再描画", tab)
-        self.st_load_json_btn.clicked.connect(self._on_load_trial_json)
-        action_row.addWidget(self.st_run_btn)
-        action_row.addWidget(self.st_load_json_btn)
-        vbox.addLayout(action_row)
 
         vbox.addWidget(self._build_hypothesis_box(tab))
         vbox.addWidget(self._build_profile_box(tab))
+        vbox.addStretch(1)
 
         return tab
 
+    @staticmethod
+    def _collapsible(title, parent):
+        box = QgsCollapsibleGroupBox(title, parent)
+        box.setSaveCollapsedState(False)
+        return box
+
     def _build_hypothesis_box(self, parent):
-        box = QGroupBox("仮説の一覧（選んだ試行だけを表示）", parent)
+        box = QGroupBox("仮説", parent)
         layout = QVBoxLayout(box)
         self.st_hyp_tree = QTreeWidget(box)
         self.st_hyp_tree.setHeaderLabels(["モデル / 試行", "内容", "残す"])
         self.st_hyp_tree.header().setSectionResizeMode(QHeaderView.ResizeToContents)
         self.st_hyp_tree.setMinimumHeight(160)
+        self.st_hyp_tree.setToolTip("選んだ試行だけを地図に表示します。")
         self.st_hyp_tree.currentItemChanged.connect(self._on_hypothesis_selected)
         self.st_hyp_tree.itemChanged.connect(self._on_hypothesis_pinned)
         layout.addWidget(self.st_hyp_tree)
@@ -606,13 +645,30 @@ class GeolRouteMapperDockWidget(QDockWidget):
         layout.addLayout(row)
         return box
 
+    def _show_model_page(self, index):
+        self.st_stack.setCurrentIndex(index)
+        self.st_stack.updateGeometry()
+
+    def _build_run_row(self, parent):
+        row = QHBoxLayout()
+        row.setContentsMargins(8, 0, 8, 0)
+        row.setSpacing(8)
+        self.st_run_btn = QPushButton("地層等高線・境界線を作図", parent)
+        _style_primary(self.st_run_btn)
+        self.st_run_btn.clicked.connect(self._on_run_structure_model)
+        self.st_load_json_btn = QPushButton("JSON から再描画", parent)
+        self.st_load_json_btn.clicked.connect(self._on_load_trial_json)
+        row.addWidget(self.st_run_btn, 1)
+        row.addWidget(self.st_load_json_btn)
+        return row
+
     def _build_range_box(self, parent):
         outer = QWidget(parent)
         column = QVBoxLayout(outer)
         column.setContentsMargins(0, 0, 0, 0)
-        self.rg_range = self._make_range("計算する範囲（任意）", self.st_dem_combo, outer)
+        self.rg_range = self._make_range("計算する範囲", self.st_dem_combo, outer)
         column.addWidget(self.rg_range)
-        box = QGroupBox("出力の指定（任意）", outer)
+        box = self._collapsible("出力の指定", outer)
         column.addWidget(box)
         form = QFormLayout(box)
 
@@ -628,8 +684,9 @@ class GeolRouteMapperDockWidget(QDockWidget):
 
         self.rg_min_check, self.rg_min = elevation_row("地層等高線の下限")
         self.rg_max_check, self.rg_max = elevation_row("地層等高線の上限")
-        self.rg_points = QCheckBox("地形等高線との交点も出力（同じ等高線間隔）", box)
+        self.rg_points = QCheckBox("地形等高線との交点も出力", box)
         form.addRow(self.rg_points)
+        box.setCollapsed(True)
         return outer
 
     def _make_range(self, title, dem_combo, parent):
@@ -698,13 +755,14 @@ class GeolRouteMapperDockWidget(QDockWidget):
                 canvas.unsetMapTool(tool)
 
     def _build_profile_box(self, parent):
-        box = QGroupBox("断面プロファイル（選択中の仮説）", parent)
+        box = self._collapsible("断面（選択中の仮説）", parent)
         form = QFormLayout(box)
 
         def coord_spin():
             spin = QDoubleSpinBox(box)
             spin.setRange(-1.0e9, 1.0e9)
             spin.setDecimals(1)
+            spin.setMinimumWidth(80)
             return spin
 
         self.pf_x1, self.pf_y1 = coord_spin(), coord_spin()
@@ -735,6 +793,7 @@ class GeolRouteMapperDockWidget(QDockWidget):
         row.addWidget(self.pf_pick_btn)
         row.addWidget(self.pf_show_btn)
         form.addRow(row)
+        box.setCollapsed(True)
         return box
 
     def _active_trial_group(self):
@@ -885,7 +944,9 @@ class GeolRouteMapperDockWidget(QDockWidget):
         self.pl_z0.setSuffix(" m")
         form.addRow("基準露頭標高 Z0:", self.pl_z0)
 
-        pick = QPushButton("地図で指定（標高は DEM から）", page)
+        pick = QPushButton("地図で指定", page)
+        pick.setToolTip("クリックした位置と、DEM の標高を入力します。")
+        pick.setProperty("kind", "pick")
         pick.clicked.connect(lambda: self._start_point_pick("planar"))
         form.addRow(pick)
 
@@ -893,17 +954,17 @@ class GeolRouteMapperDockWidget(QDockWidget):
         self.pl_strike.setRange(0.0, 360.0)
         self.pl_strike.setDecimals(1)
         self.pl_strike.setSuffix(" °")
-        form.addRow(
-            "走向 (RHR: 傾斜方向を右手に見て北0°時計回り 0–360°):",
-            self.pl_strike,
+        self.pl_strike.setToolTip(
+            "右手の法則 (RHR): 傾斜方向を右手に見て、北から時計回りに 0–360°。"
         )
+        form.addRow("走向 (RHR):", self.pl_strike)
 
         self.pl_dip = QDoubleSpinBox(page)
         self.pl_dip.setRange(0.0, 89.9)
         self.pl_dip.setDecimals(1)
         self.pl_dip.setValue(30.0)
         self.pl_dip.setSuffix(" °")
-        form.addRow("傾斜角 (0–90°):", self.pl_dip)
+        form.addRow("傾斜 (0–90°):", self.pl_dip)
 
         line_row = QHBoxLayout()
         use_line = QPushButton("選択中の線を使う", page)
@@ -939,7 +1000,11 @@ class GeolRouteMapperDockWidget(QDockWidget):
                 "hermite_rbf (勾配条件付きガウスRBF)",
             ]
         )
-        method_row.addWidget(self.cv_method_combo)
+        self.cv_method_combo.setSizeAdjustPolicy(
+            QComboBox.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.cv_method_combo.setMinimumContentsLength(16)
+        method_row.addWidget(self.cv_method_combo, 1)
         vbox.addLayout(method_row)
 
         smooth_form = QFormLayout()
@@ -1014,7 +1079,7 @@ class GeolRouteMapperDockWidget(QDockWidget):
         pick_row.addWidget(fill_z)
         vbox.addLayout(pick_row)
 
-        hint = QLabel("走向欄に N30E 50W とまとめて入力することもできます。", page)
+        hint = QLabel("走向は RHR の数値か、N30E 50W のようなまとめ書きで入力します。", page)
         hint.setWordWrap(True)
         vbox.addWidget(hint)
 
@@ -1026,6 +1091,7 @@ class GeolRouteMapperDockWidget(QDockWidget):
         self.cv_convention.addItem("RHR (走向 0–360, 傾斜 0–90)", CONVENTION_RHR)
         self.cv_convention.addItem("傾斜が符号付き (右側が正)", CONVENTION_SIGNED)
         self.cv_convention.addItem("日本式 (N30E / 50W)", CONVENTION_JAPANESE)
+        _shrinkable(self.cv_convention)
         import_form.addRow("属性の表記:", self.cv_convention)
         import_btn = QPushButton("選択地物から読込", page)
         import_btn.clicked.connect(self._on_import_outcrops)
@@ -1092,7 +1158,7 @@ class GeolRouteMapperDockWidget(QDockWidget):
             widget.setVisible(not latlon)
         names = ["緯度", "経度"] if latlon else ["X (m)", "Y (m)"]
         self.cv_table.setHorizontalHeaderLabels(
-            names + ["Z (m)", "走向 (RHR/日本式)", "傾斜 (°)"]
+            names + ["Z (m)", "走向", "傾斜 (°)"]
         )
         crs = self._model_crs()
         if crs is None:
@@ -1986,7 +2052,8 @@ class GeolRouteMapperDockWidget(QDockWidget):
         vbox = QVBoxLayout(tab)
 
         # Vector batch export
-        gj_box = QGroupBox("ベクタ一括出力 (EPSG:4326 / UTF-8 / スタイル属性付与)", tab)
+        gj_box = QGroupBox("ベクタ出力", tab)
+        gj_box.setToolTip("EPSG:4326、UTF-8、スタイル属性付きで出力します。")
         gj_layout = QVBoxLayout(gj_box)
 
         fmt_row = QHBoxLayout()
@@ -2012,7 +2079,7 @@ class GeolRouteMapperDockWidget(QDockWidget):
         vbox.addWidget(gj_box)
 
         # MBTiles offline package export
-        mb_box = QGroupBox("オフライン MBTiles 出力", tab)
+        mb_box = QGroupBox("MBTiles 出力", tab)
         mb_form = QFormLayout(mb_box)
 
         self.ex_range = self._make_range("出力する範囲", self.ex_mb_dem_combo, mb_box)

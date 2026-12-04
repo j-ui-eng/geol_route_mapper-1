@@ -24,7 +24,7 @@
 
 ## 使い方：DEM の追加からベースマップ生成まで
 
-プラグインのパネル（タブ `1. ベースマップ生成`）の **「使い方 / DEM の追加方法」** ボタンからも、同じ手順を表示できます。
+プラグインのパネル（タブ `1. ベースマップ`）の **「使い方 / DEM の追加方法」** ボタンからも、同じ手順を表示できます。
 
 1. **DEM を入手する**: 国土地理院「基盤地図情報 数値標高モデル」（日本国内、5 m / 10 m。JPGIS（GML）形式のため GeoTIFF へ変換が必要）、または JAXA ALOS AW3D30、Copernicus DEM（GeoTIFF）など。複数タイルは「仮想ラスタの構築」で 1 枚にまとめます。
 2. **QGIS に追加する**: メニュー **レイヤ → レイヤを追加 → ラスタレイヤを追加**（`Ctrl+Shift+R`）で DEM を追加し、レイヤのプロパティで座標系と値の範囲を確認します。
@@ -73,7 +73,7 @@
 - `ui/profile_dialog.py`, `core/profile_plot.py` — 断面プロファイルの表示・CSV 出力
 - `ui/guide.py` — DEM の追加方法ガイドダイアログ
 - `icons/icon.svg` — プラグインアイコン
-- `ui/main_dock.py` — 3 タブ構成ドック UI（`1. ベースマップ生成` / `2. 地層等高線・境界線試行` / `3. アプリ出力`）
+- `ui/main_dock.py` — 3 タブ構成ドック UI（`1. ベースマップ` / `2. 地層モデル` / `3. 出力`）
 - `tests/` — 単体テスト（`test_stream_mask.py`: 平地の沢除外、`test_contour_labels.py`: 標高ラベル、`test_roads.py`: 道路取得とフォールバック、`test_exporter_fields.py`: フィールド生成）
 - `tests/test_structure_modeler.py` — 単体テスト（V 字谷の法則、傾斜制約付き断面、UTM 連続再投影、ベクタ/MBTiles 出力、JSON ラウンドトリップ）
 - `reinstall.bat`, `reinstall.ps1` — テスト・デプロイ・ZIP パッケージ化スクリプト
