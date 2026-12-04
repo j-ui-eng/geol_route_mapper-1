@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """DockWidget UI for GeolRouteMapper with 3 tabs, trial JSON persistence, and exclusive toggle."""
 
+import json
 import os
 import tempfile
 
@@ -82,6 +83,7 @@ from ..core.outcrop_import import guess_fields, read_outcrops, sample_dem
 from ..core.review import build_label, dem_info, save_review
 from ..core.alpha_overlay import OVERLAY_ALPHAS, alpha_boundaries
 from ..core.cleanup import find_unused, set_aside
+from ..core.extrapolation import mark_extrapolation
 from ..core.timing import StepClock
 from .area_library import AreaLibraryMixin
 from ..core.road_credit import credits_of, write_mbtiles_attribution
@@ -146,6 +148,7 @@ COORD_LATLON = "latlon"
 COORD_PROJECTED = "projected"
 WGS84 = "EPSG:4326"
 FROM_DEM = "（DEM から取得）"
+OUTCROPS_KEY = "geol_route_mapper/profile_outcrops"
 
 
 # (key stored in trial JSON, label, one-line guidance)
@@ -822,6 +825,16 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
         self.rg_max_check, self.rg_max = elevation_row("地層等高線の上限")
         self.rg_points = QCheckBox("地形等高線との交点も出力", box)
         form.addRow(self.rg_points)
+        self.rg_trust = QDoubleSpinBox(box)
+        self.rg_trust.setRange(0.0, 100000.0)
+        self.rg_trust.setDecimals(0)
+        self.rg_trust.setSingleStep(100.0)
+        self.rg_trust.setSuffix(" m")
+        self.rg_trust.setSpecialValueText("区別しない")
+        self.rg_trust.setToolTip(
+            "どの露頭からもこの距離より遠い境界線を破線にします。距離は調査の状況から判断してください。"
+        )
+        form.addRow("外挿とみなす距離:", self.rg_trust)
         box.setCollapsed(True)
         return outer
 
@@ -1076,8 +1089,14 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
             return
         finally:
             QApplication.restoreOverrideCursor()
+        node = self._trial_group(group)
+        stored = "" if node is None else str(node.customProperty(OUTCROPS_KEY, ""))
         ProfileDialog(
-            profile, title=f"断面プロファイル: {group}", iface=self.iface, parent=self
+            profile,
+            title=f"断面プロファイル: {group}",
+            iface=self.iface,
+            parent=self,
+            outcrops=json.loads(stored) if stored else [],
         ).exec_()
 
     def _build_planar_page(self):
@@ -2038,6 +2057,11 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
             )
         worst_misfit = None
         outcrops = trial_outcrops(trial_data)
+        boundary = res["boundary_layer"]
+        if outcrops and trial_data.get("trust_distance"):
+            boundary = mark_extrapolation(
+                boundary, [o[:2] for o in outcrops], trial_data["trust_distance"]
+            )
         if outcrops:
             outcrop_layer, worst_misfit = create_outcrop_layer(
                 outcrops, stratum_path, proj_dem.crs().authid(), f"Outcrops_{group_name}"
@@ -2046,7 +2070,7 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
         saved = {
             layer.name(): layer
             for layer in persist_layers(
-                [res["stratum_contours_layer"], res["boundary_layer"], *extra_layers],
+                [res["stratum_contours_layer"], boundary, *extra_layers],
                 outputs_dir(default_trials_dir()),
                 group_name,
             )
@@ -2065,6 +2089,10 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
             summary += f" 偏角W{trial_data['declination_west_deg']:.1f}"
         group.setCustomProperty(trial_groups.SUMMARY_KEY, summary)
         self._keep_profile_source(group, group_name)
+        # Grid strikes, so that sections can project them.
+        group.setCustomProperty(
+            OUTCROPS_KEY, json.dumps(trial_outcrops({**trial_data, "params": p}))
+        )
         self.sync_hypothesis_groups(active_group_name=group_name)
 
         if save_json:
@@ -2194,6 +2222,7 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
         trial_data["elev_min"] = elev_min
         trial_data["elev_max"] = elev_max
         trial_data["intersections"] = self.rg_points.isChecked()
+        trial_data["trust_distance"] = self.rg_trust.value()
 
         use_line = trial_data["mode"] == "planar" and self._line_xy is not None
         if self._extent is None and not use_line:
@@ -2274,6 +2303,7 @@ class GeolRouteMapperDockWidget(AreaLibraryMixin, FieldInputMixin, QDockWidget):
             if value is not None:
                 spin.setValue(float(value))
         self.rg_points.setChecked(bool(trial_data.get("intersections")))
+        self.rg_trust.setValue(float(trial_data.get("trust_distance") or 0.0))
         line_xy = p.get("line_xy")
         self._set_line(line_xy, crs if line_xy else None)
 

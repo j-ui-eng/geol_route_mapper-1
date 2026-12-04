@@ -61,11 +61,14 @@ def write_profile_csv(profile, csv_path):
     return rows
 
 
-def draw_profile(ax, profile, title=""):
+def draw_profile(ax, profile, title="", outcrops=(), exaggeration=None):
     """Draw terrain and stratum elevation along a section line on ``ax``.
 
     The terrain-above-stratum interval is shaded, and each DeltaZ = 0 crossing
     (stratum outcrop) is marked and labelled with its distance.
+
+    ``outcrops`` come from ``section_projection.project_outcrops``.
+    ``exaggeration`` fixes the vertical to horizontal scale; None fills the figure.
     """
     from matplotlib.text import Text
 
@@ -100,6 +103,24 @@ def draw_profile(ax, profile, title=""):
                 fontsize=8,
                 color=STRATUM_COLOR,
             )
+
+    half = 0.03 * (d[-1] - d[0])
+    for index, item in enumerate(outcrops):
+        x, z = item["distance"], item["z"]
+        ax.plot([x], [z], "ko", markersize=5, label="投影した露頭" if index == 0 else None)
+        if item["apparent"] is not None:
+            drop = half * np.tan(np.radians(item["apparent"]))
+            ax.plot([x - half, x + half], [z + drop, z - drop], color="#000000", linewidth=2.0)
+        ax.annotate(
+            f"{item['number']} ({item['offset']:.0f} m)",
+            (x, z),
+            textcoords="offset points",
+            xytext=(0, -13),
+            ha="center",
+            fontsize=8,
+        )
+    if exaggeration:
+        ax.set_aspect(exaggeration, adjustable="datalim")
 
     ax.set_xlabel("測線に沿った距離 (m)")
     ax.set_ylabel("標高 (m)")

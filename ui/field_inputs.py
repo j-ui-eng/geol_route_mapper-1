@@ -133,6 +133,14 @@ class FieldInputMixin:
             "line_transparency": self.bm_line_opacity.value(),
             "area": self.area_combo.currentText(),
             "road_source": self.bm_road_source.currentData(),
+            "trust_distance": self.rg_trust.value(),
+            "export": [
+                self.ex_geojson_dir.text(),
+                self.ex_mbtiles_path.text(),
+                self.ex_vector_format.currentText(),
+                self.ex_z_min.value(),
+                self.ex_z_max.value(),
+            ],
             "table": [
                 [self._cell(r, c) for c in range(5)]
                 for r in range(self.cv_table.rowCount())
@@ -161,6 +169,9 @@ class FieldInputMixin:
             self._reload_areas()
             self._apply_area(0)
             self.cv_overlay.setChecked(False)
+            self.rg_trust.setValue(0.0)
+            self.ex_geojson_dir.clear()
+            self.ex_mbtiles_path.clear()
             self.st_declination.setValue(0.0)
             self.cv_table.clearContents()
             self.cv_table.setRowCount(MIN_ROWS)
@@ -203,6 +214,14 @@ class FieldInputMixin:
             self.cv_sigma.setValue(state["sigma"])
             self.st_declination.setValue(state["declination_west"])
             self._select_area(state.get("area", ""))
+            self.rg_trust.setValue(state.get("trust_distance", 0.0))
+            if "export" in state:
+                folder, mbtiles, driver, z_min, z_max = state["export"]
+                self.ex_geojson_dir.setText(folder)
+                self.ex_mbtiles_path.setText(mbtiles)
+                self.ex_vector_format.setCurrentText(driver)
+                self.ex_z_min.setValue(z_min)
+                self.ex_z_max.setValue(z_max)
             self.bm_road_source.setCurrentIndex(
                 max(0, self.bm_road_source.findData(state.get("road_source")))
             )
