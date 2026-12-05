@@ -40,7 +40,9 @@ from .interpolation import (
     check_no_duplicates,
     check_not_collinear,
     detrended,
+    filter_dip_only_constraints,
     fit_hermite_rbf,
+    gradient,
     line_surface,
     outcrops_xy,
     two_point_surface,
@@ -124,6 +126,25 @@ def _write_float_geotiff(output_path, array, gt, proj, nodata=-9999.0):
     return output_path
 
 
+def weighted_average_normal(attitudes_with_weights):
+    """Compute a unit upward normal from weighted ``(strike_deg, dip_deg, weight)`` entries."""
+    sum_x = 0.0
+    sum_y = 0.0
+    sum_z = 0.0
+    for strike_deg, dip_deg, weight in attitudes_with_weights:
+        w = float(weight)
+        if w < 0.0:
+            raise ValueError("重みは 0 以上にしてください。")
+        nx, ny, nz = strike_dip_to_normal(float(strike_deg), float(dip_deg))
+        sum_x += w * nx
+        sum_y += w * ny
+        sum_z += w * nz
+    norm = math.sqrt(sum_x * sum_x + sum_y * sum_y + sum_z * sum_z)
+    if norm <= 1.0e-12 or sum_z / norm <= 1.0e-9:
+        raise ValueError("平均法線ベクトルが垂直または不定です。")
+    return (sum_x / norm, sum_y / norm, sum_z / norm)
+
+
 def create_planar_stratum_raster(
     dem_path,
     output_path,
@@ -132,25 +153,29 @@ def create_planar_stratum_raster(
     z0,
     strike_deg,
     dip_deg,
+    dip_only_attitudes=None,
+    dip_only_weight=0.5,
+    dip_only_max_distance=None,
+    use_average_normal=False,
 ):
     """Generate a planar stratum elevation raster Z_stratum matching the input DEM grid.
 
     Uses the plane equation:
         z(x, y) = z0 - (nx * (x - x0) + ny * (y - y0)) / nz
 
-    Args:
-        dem_path (str): Path to reference projected DEM GeoTIFF.
-        output_path (str): Output GeoTIFF path for Z_stratum.
-        x0 (float): Reference outcrop X coordinate (map units).
-        y0 (float): Reference outcrop Y coordinate (map units).
-        z0 (float): Reference outcrop elevation Z (meters).
-        strike_deg (float): RHR strike azimuth [0, 360] degrees.
-        dip_deg (float): Dip angle [0, 90) degrees.
-
-    Returns:
-        str: Path to the generated stratum elevation GeoTIFF.
+    When ``use_average_normal`` is True and ``dip_only_attitudes`` are given,
+    combines the primary normal (weight 1.0) with filtered ``dip_only`` normals
+    (weight ``dip_only_weight``).
     """
-    nx, ny, nz = strike_dip_to_normal(strike_deg, dip_deg)
+    if use_average_normal and dip_only_attitudes:
+        weighted = [(strike_deg, dip_deg, 1.0)]
+        for _, _, _, _, w, s_deg, d_deg in filter_dip_only_constraints(
+            [(x0, y0)], dip_only_attitudes, dip_only_weight, dip_only_max_distance
+        ):
+            weighted.append((s_deg, d_deg, w))
+        nx, ny, nz = weighted_average_normal(weighted)
+    else:
+        nx, ny, nz = strike_dip_to_normal(strike_deg, dip_deg)
     terrain, nodata, gt, proj, x_grid, y_grid = _read_dem_grid(dem_path)
 
     z_stratum = z0 - (nx * (x_grid - x0) + ny * (y_grid - y0)) / nz
@@ -166,49 +191,80 @@ def create_dip_constrained_stratum_raster(
     output_path,
     outcrop_attitudes,
     power=2.0,
+    dip_only_attitudes=None,
+    dip_only_weight=0.5,
+    dip_only_max_distance=None,
 ):
-    """Generate a curved stratum raster constrained by outcrop positions and RHR dip/strike.
-
-    Uses inverse-distance weighted least-squares blending of local tangent planes:
-        P_i(x, y) = z_i - (nx_i * (x - x_i) + ny_i * (y - y_i)) / nz_i
-        z(x, y)   = sum(w_i * P_i(x, y)) / sum(w_i),  w_i = 1 / (d_i^2 + eps)^(power/2)
-
-    At every outcrop (x_i, y_i), z(x_i, y_i) equals z_i and the local gradient
-    matches the measured RHR strike and dip.
-
-    Args:
-        dem_path (str): Path to reference projected DEM GeoTIFF.
-        output_path (str): Output GeoTIFF path for Z_stratum.
-        outcrop_attitudes (list[tuple[float, float, float, float, float]]):
-            List of (x, y, z, strike_deg, dip_deg) tuples (>= 1).
-        power (float): Distance decay exponent (default 2.0).
-
-    Returns:
-        str: Path to the generated stratum elevation GeoTIFF.
-    """
+    """Generate a curved stratum raster constrained by boundary outcrops and optional dip-only outcrops."""
     if not outcrop_attitudes:
         raise ValueError("At least 1 outcrop attitude (x, y, z, strike, dip) is required.")
 
-    check_no_duplicates(outcrops_xy(outcrop_attitudes))
+    xy_p = outcrops_xy(outcrop_attitudes)
+    check_no_duplicates(xy_p)
+    filtered_dip_only = filter_dip_only_constraints(
+        xy_p, dip_only_attitudes, dip_only_weight, dip_only_max_distance
+    )
+    all_have_attitude = all(
+        len(o) >= 5 and o[3] is not None and o[4] is not None for o in outcrop_attitudes
+    )
+
     terrain, nodata, gt, proj, x_grid, y_grid = _read_dem_grid(dem_path)
-    num_acc = np.zeros_like(x_grid, dtype=np.float64)
-    den_acc = np.zeros_like(x_grid, dtype=np.float64)
     eps = 1e-6
     exp = float(power) / 2.0
 
-    for x_i, y_i, z_i, strike_deg, dip_deg in outcrop_attitudes:
-        nx, ny, nz = strike_dip_to_normal(float(strike_deg), float(dip_deg))
-        dx = x_grid - float(x_i)
-        dy = y_grid - float(y_i)
-        plane_z = float(z_i) - (nx * dx + ny * dy) / nz
-        w = 1.0 / np.power(dx * dx + dy * dy + eps, exp)
-        num_acc += w * plane_z
-        den_acc += w
+    if not filtered_dip_only and all_have_attitude:
+        num_acc = np.zeros_like(x_grid, dtype=np.float64)
+        den_acc = np.zeros_like(x_grid, dtype=np.float64)
+        for x_i, y_i, z_i, strike_deg, dip_deg in outcrop_attitudes:
+            nx, ny, nz = strike_dip_to_normal(float(strike_deg), float(dip_deg))
+            dx = x_grid - float(x_i)
+            dy = y_grid - float(y_i)
+            plane_z = float(z_i) - (nx * dx + ny * dy) / nz
+            w = 1.0 / np.power(dx * dx + dy * dy + eps, exp)
+            num_acc += w * plane_z
+            den_acc += w
+        z_stratum = num_acc / den_acc
+    else:
+        # Two-stage separation: IDW gradient field over G, then IDW elevation over P.
+        grad_constraints = []
+        for o in outcrop_attitudes:
+            if len(o) >= 5 and o[3] is not None and o[4] is not None:
+                gx, gy = gradient(float(o[3]), float(o[4]))
+                grad_constraints.append((float(o[0]), float(o[1]), gx, gy, 1.0))
+        for x_j, y_j, gx_j, gy_j, w_j, _, _ in filtered_dip_only:
+            grad_constraints.append((x_j, y_j, gx_j, gy_j, w_j))
+        if not grad_constraints:
+            raise ValueError("勾配制約（走向・傾斜）が 1 点以上必要です。")
 
-    z_stratum = num_acc / den_acc
+        gx_num = np.zeros_like(x_grid, dtype=np.float64)
+        gy_num = np.zeros_like(x_grid, dtype=np.float64)
+        g_den = np.zeros_like(x_grid, dtype=np.float64)
+        for x_j, y_j, gx_j, gy_j, w_j in grad_constraints:
+            dx = x_grid - x_j
+            dy = y_grid - y_j
+            phi = w_j / np.power(dx * dx + dy * dy + eps, exp)
+            gx_num += phi * gx_j
+            gy_num += phi * gy_j
+            g_den += phi
+        gx_hat = gx_num / g_den
+        gy_hat = gy_num / g_den
+
+        z_num = np.zeros_like(x_grid, dtype=np.float64)
+        p_den = np.zeros_like(x_grid, dtype=np.float64)
+        for o in outcrop_attitudes:
+            x_i, y_i, z_i = float(o[0]), float(o[1]), float(o[2])
+            dx = x_grid - x_i
+            dy = y_grid - y_i
+            phi_p = 1.0 / np.power(dx * dx + dy * dy + eps, exp)
+            z_i_pred = z_i + gx_hat * dx + gy_hat * dy
+            z_num += phi_p * z_i_pred
+            p_den += phi_p
+        z_stratum = z_num / p_den
+
     _mask_and_write_stratum(output_path, terrain, nodata, gt, proj, z_stratum)
     log_info(
-        f"Created dip-constrained stratum raster ({len(outcrop_attitudes)} outcrops) at {output_path}"
+        f"Created dip-constrained stratum raster ({len(outcrop_attitudes)} boundary, "
+        f"{len(filtered_dip_only)} dip-only) at {output_path}"
     )
     return output_path
 
@@ -307,9 +363,19 @@ def create_hermite_rbf_stratum_raster(
     outcrop_attitudes,
     rbf_sigma=SIGMA_DEFAULT,
     regularization=1.0e-8,
+    dip_only_attitudes=None,
+    dip_only_weight=0.5,
+    dip_only_max_distance=None,
 ):
     """Stratum raster from the gradient-constrained Gaussian RBF."""
-    surface = fit_hermite_rbf(outcrop_attitudes, rbf_sigma, regularization)
+    surface = fit_hermite_rbf(
+        outcrop_attitudes,
+        rbf_sigma,
+        regularization,
+        dip_only_attitudes=dip_only_attitudes,
+        dip_only_weight=dip_only_weight,
+        dip_only_max_distance=dip_only_max_distance,
+    )
     return _write_surface(dem_path, output_path, surface)
 
 
@@ -743,6 +809,47 @@ def next_trial_index(trials_dir, group_names=()):
     return max(numbers, default=0) + 1
 
 
+TRIAL_SCHEMA_VERSION = 2
+DEFAULT_DIP_ONLY_WEIGHT = 0.5
+
+
+def _normalize_outcrop_entry(entry):
+    if not isinstance(entry, dict):
+        return entry
+    normalized = dict(entry)
+    normalized.setdefault("role", "boundary")
+    normalized.setdefault("unit_label", "")
+    normalized.setdefault("raw_lithology", "")
+    return normalized
+
+
+def normalize_trial_data(trial_data, target_version=None):
+    """Return a copy of *trial_data* with v2 optional keys defaulted."""
+    payload = dict(trial_data)
+    if target_version is not None:
+        payload["schema_version"] = int(target_version)
+    else:
+        payload.setdefault("schema_version", 1)
+
+    if "magnetic_declination_deg" not in payload:
+        payload["magnetic_declination_deg"] = float(
+            payload.get("declination_west_deg", 0.0) or 0.0
+        )
+    if "declination_west_deg" not in payload:
+        payload["declination_west_deg"] = float(
+            payload["magnetic_declination_deg"] or 0.0
+        )
+    payload.setdefault("dip_only_weight", DEFAULT_DIP_ONLY_WEIGHT)
+    payload.setdefault("trial_id", payload.get("group_name", ""))
+
+    outcrops = payload.get("outcrops")
+    if isinstance(outcrops, list):
+        payload["outcrops"] = [_normalize_outcrop_entry(item) for item in outcrops]
+    else:
+        payload["outcrops"] = []
+    return payload
+
+
 def save_trial_json(trial_data, trials_dir=None, trial_index=None):
     """Save structural modeling trial parameters to ``trial_NN.json`` (UTF-8 / LF).
 
@@ -765,8 +872,10 @@ def save_trial_json(trial_data, trials_dir=None, trial_index=None):
                 existing_nums.append(int(m.group(1)))
         trial_index = (max(existing_nums) + 1) if existing_nums else 1
 
-    payload = dict(trial_data)
+    payload = normalize_trial_data(trial_data, target_version=TRIAL_SCHEMA_VERSION)
     payload.setdefault("trial_index", int(trial_index))
+    if not payload.get("trial_id"):
+        payload["trial_id"] = f"trial_{int(trial_index):02d}"
     payload.setdefault(
         "created_at", datetime.datetime.now().isoformat(timespec="seconds")
     )
@@ -784,7 +893,7 @@ def load_trial_json(json_path):
         data = json.load(f)
     if not isinstance(data, dict) or "mode" not in data:
         raise ValueError(f"Invalid trial JSON format: {json_path}")
-    return data
+    return normalize_trial_data(data)
 
 
 def extract_path_profile(dem_path, stratum_path, vertices, num_samples=200):

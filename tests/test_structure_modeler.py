@@ -36,9 +36,11 @@ from geol_route_mapper.core.exporter import (  # noqa: E402
     export_layers_to_vector,
     export_to_mbtiles,
 )
+from geol_route_mapper.core.interpolation import fit_hermite_rbf  # noqa: E402
 from geol_route_mapper.core.structure_modeler import (  # noqa: E402
     create_curved_stratum_raster,
     create_dip_constrained_stratum_raster,
+    create_hermite_rbf_stratum_raster,
     create_planar_stratum_raster,
     extract_cross_section_profile,
     extract_stratum_contours_and_boundary,
@@ -425,6 +427,156 @@ class TestStructureModeler(unittest.TestCase):
                 os.path.join(self.tmp_dir, "all_nan_out.tif"),
                 [(50.0, 50.0, 100.0, 90.0, 20.0)],
             )
+
+    def test_trial_json_v2_roundtrip_and_v1_backward_compatibility(self):
+        """v2 JSON saves/reloads extended fields, and v1 JSON gets defaults."""
+        import json
+
+        trials_dir = os.path.join(self.tmp_dir, "geol_trials_v2")
+        v2_data = {
+            "model_name": "FmA_Base",
+            "mode": "dip_constrained",
+            "magnetic_declination_deg": 7.5,
+            "dip_only_weight": 0.7,
+            "outcrops": [
+                {
+                    "id": "OC_01",
+                    "role": "boundary",
+                    "x": 382450.2,
+                    "y": 4012300.5,
+                    "z": 1240.0,
+                    "strike_rhr": 30.0,
+                    "dip": 45.0,
+                    "unit_label": "Fm_A",
+                    "raw_lithology": "中粒砂岩",
+                },
+                {
+                    "id": "OC_02",
+                    "role": "dip_only",
+                    "x": 382610.0,
+                    "y": 4012410.0,
+                    "z": 1295.0,
+                    "strike_rhr": 38.0,
+                    "dip": 52.0,
+                    "unit_label": "Fm_A",
+                    "raw_lithology": "細粒砂岩",
+                },
+            ],
+            "params": {"points": [[382450.2, 4012300.5, 1240.0, 30.0, 45.0]]},
+        }
+        v2_path = save_trial_json(v2_data, trials_dir=trials_dir, trial_index=3)
+        loaded_v2 = load_trial_json(v2_path)
+        self.assertEqual(loaded_v2["schema_version"], 2)
+        self.assertEqual(loaded_v2["trial_id"], "trial_03")
+        self.assertEqual(loaded_v2["magnetic_declination_deg"], 7.5)
+        self.assertEqual(loaded_v2["declination_west_deg"], 7.5)
+        self.assertEqual(loaded_v2["dip_only_weight"], 0.7)
+        self.assertEqual(len(loaded_v2["outcrops"]), 2)
+        self.assertEqual(loaded_v2["outcrops"][1]["role"], "dip_only")
+        self.assertEqual(loaded_v2["outcrops"][0]["raw_lithology"], "中粒砂岩")
+
+        # v1 JSON without schema_version or v2 keys, plus partial outcrop entry
+        v1_path = os.path.join(trials_dir, "trial_01.json")
+        v1_payload = {
+            "model_name": "LegacyModel",
+            "mode": "planar",
+            "declination_west_deg": 6.2,
+            "outcrops": [{"id": "OC_OLD", "x": 100.0, "y": 200.0, "z": 50.0}],
+            "params": {"x0": 100.0, "y0": 200.0, "z0": 50.0, "strike_deg": 90.0, "dip_deg": 30.0},
+        }
+        with open(v1_path, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(v1_payload, f)
+
+        loaded_v1 = load_trial_json(v1_path)
+        self.assertEqual(loaded_v1["schema_version"], 1)
+        self.assertEqual(loaded_v1["magnetic_declination_deg"], 6.2)
+        self.assertEqual(loaded_v1["dip_only_weight"], 0.5)
+        self.assertEqual(loaded_v1["outcrops"][0]["role"], "boundary")
+        self.assertEqual(loaded_v1["outcrops"][0]["unit_label"], "")
+        self.assertEqual(loaded_v1["outcrops"][0]["raw_lithology"], "")
+
+    def test_boundary_and_dip_only_separation_and_vertical_guard(self):
+        """dip_only constraints affect planar, dip_constrained, and hermite_rbf; vertical dip raises."""
+        # 1) Planar weighted average normal
+        p_single = os.path.join(self.tmp_dir, "planar_single.tif")
+        p_avg = os.path.join(self.tmp_dir, "planar_avg.tif")
+        create_planar_stratum_raster(self.dem_path, p_single, 500.0, 500.0, 200.0, 90.0, 20.0)
+        create_planar_stratum_raster(
+            self.dem_path,
+            p_avg,
+            500.0,
+            500.0,
+            200.0,
+            90.0,
+            20.0,
+            dip_only_attitudes=[(550.0, 500.0, 90.0, 50.0)],
+            dip_only_weight=0.5,
+            use_average_normal=True,
+        )
+        ds1, ds2 = gdal.Open(p_single), gdal.Open(p_avg)
+        a1, a2 = ds1.GetRasterBand(1).ReadAsArray(), ds2.GetRasterBand(1).ReadAsArray()
+        ds1 = ds2 = None
+        self.assertGreater(float(np.abs(a1 - a2).max()), 1.0)
+
+        # 2) Dip-constrained with position-only boundary + dip_only constraint & max_distance
+        dc_out = os.path.join(self.tmp_dir, "dc_sep.tif")
+        create_dip_constrained_stratum_raster(
+            self.dem_path,
+            dc_out,
+            outcrop_attitudes=[(300.0, 500.0, 200.0, None, None), (700.0, 500.0, 200.0, None, None)],
+            dip_only_attitudes=[(500.0, 600.0, 90.0, 35.0), (500.0, 950.0, 90.0, 75.0)],
+            dip_only_weight=0.5,
+            dip_only_max_distance=300.0,
+        )
+        ds_dc = gdal.Open(dc_out)
+        arr_dc = ds_dc.GetRasterBand(1).ReadAsArray()
+        ds_dc = None
+        self.assertTrue(np.isfinite(arr_dc).all())
+        # Boundary points remain at ~200 m while south/north reflect dip=35 deg
+        self.assertLess(float(arr_dc[80, 50]), float(arr_dc[20, 50]))
+
+        # 3) Hermite RBF with dip_only constraint
+        boundaries = [(200.0, 500.0, 200.0, 90.0, 20.0), (800.0, 500.0, 200.0, 90.0, 20.0)]
+        f_no_dip = fit_hermite_rbf(boundaries, dip_only_attitudes=None)
+        f_with_dip = fit_hermite_rbf(
+            boundaries,
+            dip_only_attitudes=[(500.0, 650.0, 90.0, 50.0)],
+            dip_only_weight=0.8,
+        )
+        self.assertAlmostEqual(float(f_with_dip(200.0, 500.0)), 200.0, places=3)
+        self.assertNotAlmostEqual(float(f_no_dip(500.0, 300.0)), float(f_with_dip(500.0, 300.0)), places=1)
+        rbf_out = os.path.join(self.tmp_dir, "rbf_sep.tif")
+        create_hermite_rbf_stratum_raster(
+            self.dem_path,
+            rbf_out,
+            boundaries,
+            dip_only_attitudes=[(500.0, 650.0, 90.0, 50.0)],
+            dip_only_weight=0.5,
+        )
+        self.assertTrue(os.path.isfile(rbf_out))
+
+        # 4) Vertical dip guard (>= 90 deg) applies to dip_only outcrops in all three models
+        with self.assertRaises(ValueError):
+            create_planar_stratum_raster(
+                self.dem_path,
+                p_avg,
+                500.0,
+                500.0,
+                200.0,
+                90.0,
+                20.0,
+                dip_only_attitudes=[(550.0, 500.0, 90.0, 90.0)],
+                use_average_normal=True,
+            )
+        with self.assertRaises(ValueError):
+            create_dip_constrained_stratum_raster(
+                self.dem_path,
+                dc_out,
+                outcrop_attitudes=[(300.0, 500.0, 200.0, 90.0, 20.0)],
+                dip_only_attitudes=[(500.0, 600.0, 90.0, 90.0)],
+            )
+        with self.assertRaises(ValueError):
+            fit_hermite_rbf(boundaries, dip_only_attitudes=[(500.0, 650.0, 90.0, 90.0)])
 
 
 if __name__ == "__main__":
