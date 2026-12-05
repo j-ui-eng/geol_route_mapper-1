@@ -94,16 +94,76 @@ def two_point_surface(x, y, outcrops, alpha=ALPHA_DEFAULT):
     return np.where(t < 0.0, plane_a, np.where(t > 1.0, plane_b, inside))
 
 
+def _extract_xy_attitude(entry):
+    """Extract ``(x, y, strike_deg, dip_deg)`` from a 4-tuple, 5-tuple, or dict."""
+    if isinstance(entry, dict):
+        return (
+            float(entry["x"]),
+            float(entry["y"]),
+            entry.get("strike_rhr", entry.get("strike_deg")),
+            entry.get("dip", entry.get("dip_deg")),
+        )
+    if len(entry) >= 5:
+        return float(entry[0]), float(entry[1]), entry[3], entry[4]
+    if len(entry) == 4:
+        return float(entry[0]), float(entry[1]), entry[2], entry[3]
+    raise ValueError(f"姿勢データの形式が不正です: {entry}")
+
+
+def filter_dip_only_constraints(
+    boundary_xy,
+    dip_only_attitudes,
+    dip_only_weight=0.5,
+    dip_only_max_distance=None,
+):
+    """Validate and filter ``dip_only`` gradient constraints.
+
+    Returns a list of ``(x, y, gx, gy, weight, strike_deg, dip_deg)`` tuples.
+    """
+    weight = float(dip_only_weight)
+    if weight < 0.0:
+        raise ValueError("dip_only_weight は 0 以上にしてください。")
+    if dip_only_max_distance is not None and float(dip_only_max_distance) <= 0.0:
+        raise ValueError("dip_only_max_distance は 0 より大きくしてください。")
+    if not dip_only_attitudes:
+        return []
+
+    pts = np.asarray(boundary_xy, dtype=np.float64)[:, :2] if len(boundary_xy) else np.empty((0, 2))
+    max_dist = float(dip_only_max_distance) if dip_only_max_distance is not None else None
+    result = []
+    for entry in dip_only_attitudes:
+        x, y, strike, dip = _extract_xy_attitude(entry)
+        if strike is None or dip is None:
+            continue
+        gx, gy = gradient(float(strike), float(dip))
+        if weight == 0.0:
+            continue
+        if max_dist is not None and len(pts) > 0:
+            dists = np.hypot(pts[:, 0] - x, pts[:, 1] - y)
+            if float(dists.min()) > max_dist:
+                continue
+        result.append((x, y, gx, gy, weight, float(strike), float(dip)))
+    return result
+
+
 def outcrops_xy(outcrops):
     """Return the (N, 2) horizontal positions of outcrop tuples."""
     return np.array([[o[0], o[1]] for o in outcrops], dtype=np.float64)
 
 
-def fit_hermite_rbf(outcrops, sigma=SIGMA_DEFAULT, regularization=1.0e-8):
+def fit_hermite_rbf(
+    outcrops,
+    sigma=SIGMA_DEFAULT,
+    regularization=1.0e-8,
+    dip_only_attitudes=None,
+    dip_only_weight=0.5,
+    dip_only_max_distance=None,
+):
     """Fit a Gaussian RBF matching elevation and gradient, plus a linear trend.
 
-    The linear term keeps the surface following the regional plane away from data
-    instead of falling back to 0 m. ``sigma`` is relative to the median spacing.
+    Boundary ``outcrops`` provide position ``(x, y, z)`` and optional attitude
+    ``(strike_deg, dip_deg)``; ``dip_only_attitudes`` add gradient-only constraints
+    with weight ``dip_only_weight`` (default 0.5) and optional ``dip_only_max_distance``.
 
     Returns:
         callable: ``evaluate(x, y) -> z``.
@@ -112,48 +172,95 @@ def fit_hermite_rbf(outcrops, sigma=SIGMA_DEFAULT, regularization=1.0e-8):
         raise ValueError("露頭が 1 点以上必要です。")
     if sigma <= 0:
         raise ValueError("rbf_sigma は 0 より大きくしてください。")
-    xy = outcrops_xy(outcrops)
-    check_no_duplicates(xy)
+    xy_p = outcrops_xy(outcrops)
+    check_no_duplicates(xy_p)
 
-    n = len(outcrops)
-    center = xy.mean(axis=0)
-    dist = np.sqrt(((xy[:, None, :] - xy[None, :, :]) ** 2).sum(axis=2))
-    scale = float(np.median(dist[dist > 0])) if n > 1 else 1000.0
-    p = (xy - center) / scale
+    grad_items = []
+    for o in outcrops:
+        if len(o) >= 5 and o[3] is not None and o[4] is not None:
+            gx, gy = gradient(float(o[3]), float(o[4]))
+            grad_items.append((float(o[0]), float(o[1]), gx, gy, 1.0))
+    for x, y, gx, gy, w, _, _ in filter_dip_only_constraints(
+        xy_p, dip_only_attitudes, dip_only_weight, dip_only_max_distance
+    ):
+        grad_items.append((x, y, gx, gy, w))
+
+    n_p = len(outcrops)
+    n_g = len(grad_items)
+    xy_g = np.array([[g[0], g[1]] for g in grad_items], dtype=np.float64) if n_g else np.empty((0, 2))
+    all_xy = np.vstack([xy_p, xy_g]) if n_g else xy_p
+    center = xy_p.mean(axis=0)
+    dist = np.sqrt(((all_xy[:, None, :] - all_xy[None, :, :]) ** 2).sum(axis=2))
+    pos_dists = dist[dist > 0]
+    scale = float(np.median(pos_dists)) if len(pos_dists) > 0 else 1000.0
+
+    p = (xy_p - center) / scale
+    q = (xy_g - center) / scale if n_g else np.empty((0, 2), dtype=np.float64)
     z = np.array([o[2] for o in outcrops], dtype=np.float64)
     z_mean = z.mean()
-    grad = np.array([gradient(o[3], o[4]) for o in outcrops]) * scale
-    rhs = np.concatenate([z - z_mean, grad[:, 0], grad[:, 1]])
 
     s2 = float(sigma) ** 2
-    dx = p[:, None, 0] - p[None, :, 0]
-    dy = p[:, None, 1] - p[None, :, 1]
-    phi = np.exp(-(dx**2 + dy**2) / (2 * s2))
-    gx, gy = dx / s2 * phi, dy / s2 * phi
-    gxy = -dx * dy / s2**2 * phi
-    kernel = np.block(
-        [
-            [phi, gx, gy],
-            [-gx, (1 / s2 - dx**2 / s2**2) * phi, gxy],
-            [-gy, gxy, (1 / s2 - dy**2 / s2**2) * phi],
-        ]
-    )
-    ones, zeros = np.ones(n), np.zeros(n)
-    poly = np.vstack(
-        [
-            np.column_stack([ones, p[:, 0], p[:, 1]]),
-            np.column_stack([zeros, ones, zeros]),
-            np.column_stack([zeros, zeros, ones]),
-        ]
-    )
-    system = np.block(
-        [[kernel + np.eye(3 * n) * regularization, poly], [poly.T, np.zeros((3, 3))]]
-    )
+    dx_pp = p[:, None, 0] - p[None, :, 0]
+    dy_pp = p[:, None, 1] - p[None, :, 1]
+    k_zz = np.exp(-(dx_pp**2 + dy_pp**2) / (2 * s2))
+
+    if n_g > 0:
+        grad_vec = np.array([[g[2], g[3]] for g in grad_items], dtype=np.float64) * scale
+        rhs = np.concatenate([z - z_mean, grad_vec[:, 0], grad_vec[:, 1]])
+
+        dx_pg = p[:, None, 0] - q[None, :, 0]
+        dy_pg = p[:, None, 1] - q[None, :, 1]
+        phi_pg = np.exp(-(dx_pg**2 + dy_pg**2) / (2 * s2))
+        k_zx = dx_pg / s2 * phi_pg
+        k_zy = dy_pg / s2 * phi_pg
+
+        dx_gg = q[:, None, 0] - q[None, :, 0]
+        dy_gg = q[:, None, 1] - q[None, :, 1]
+        phi_gg = np.exp(-(dx_gg**2 + dy_gg**2) / (2 * s2))
+        k_xx = (1 / s2 - dx_gg**2 / s2**2) * phi_gg
+        k_yy = (1 / s2 - dy_gg**2 / s2**2) * phi_gg
+        k_xy = -dx_gg * dy_gg / s2**2 * phi_gg
+
+        kernel = np.block(
+            [
+                [k_zz, k_zx, k_zy],
+                [-k_zx.T, k_xx, k_xy],
+                [-k_zy.T, k_xy, k_yy],
+            ]
+        )
+        ones_p, ones_g = np.ones(n_p), np.ones(n_g)
+        zeros_p, zeros_g = np.zeros(n_p), np.zeros(n_g)
+        poly = np.vstack(
+            [
+                np.column_stack([ones_p, p[:, 0], p[:, 1]]),
+                np.column_stack([zeros_g, ones_g, zeros_g]),
+                np.column_stack([zeros_g, zeros_g, ones_g]),
+            ]
+        )
+        g_regs = np.array(
+            [
+                regularization
+                if g[4] >= 1.0
+                else max(regularization, 1.0e-3 * (1.0 - g[4]) / max(g[4], 1.0e-6))
+                for g in grad_items
+            ],
+            dtype=np.float64,
+        )
+        reg_diag = np.concatenate([np.full(n_p, regularization), g_regs, g_regs])
+    else:
+        rhs = z - z_mean
+        kernel = k_zz
+        poly = np.column_stack([np.ones(n_p), p[:, 0], p[:, 1]])
+        reg_diag = np.full(n_p, regularization)
+
+    reg_kernel = kernel + np.diag(reg_diag)
+    system = np.block([[reg_kernel, poly], [poly.T, np.zeros((3, 3))]])
     full_rhs = np.concatenate([rhs, np.zeros(3)])
     solution = np.linalg.lstsq(system, full_rhs, rcond=None)[0]
-    weights, trend = solution[: 3 * n], solution[3 * n :]
+    m_size = n_p + 2 * n_g
+    weights, trend = solution[:m_size], solution[m_size:]
 
-    residual = np.abs(kernel @ weights + poly @ trend - rhs).max()
+    residual = np.abs(reg_kernel @ weights + poly @ trend - rhs).max()
     if residual > 1.0e-3 * max(1.0, np.abs(rhs).max()):
         raise ValueError(
             "補間の解が不安定です。滑らかさ (sigma) を小さくするか、近接した露頭を整理してください。"
@@ -163,11 +270,14 @@ def fit_hermite_rbf(outcrops, sigma=SIGMA_DEFAULT, regularization=1.0e-8):
         px = (np.asarray(x, dtype=np.float64) - center[0]) / scale
         py = (np.asarray(y, dtype=np.float64) - center[1]) / scale
         out = z_mean + trend[0] + trend[1] * px + trend[2] * py
-        # One outcrop at a time: memory stays at a few grids regardless of N.
-        for j in range(n):
-            ex, ey = px - p[j, 0], py - p[j, 1]
+        # One point at a time: memory stays at a few grids regardless of N.
+        for i in range(n_p):
+            ex, ey = px - p[i, 0], py - p[i, 1]
+            out = out + weights[i] * np.exp(-(ex**2 + ey**2) / (2 * s2))
+        for j in range(n_g):
+            ex, ey = px - q[j, 0], py - q[j, 1]
             bell = np.exp(-(ex**2 + ey**2) / (2 * s2))
-            out = out + bell * (weights[j] + (weights[n + j] * ex + weights[2 * n + j] * ey) / s2)
+            out = out + bell * (weights[n_p + j] * ex + weights[n_p + n_g + j] * ey) / s2
         return out
 
     return evaluate
