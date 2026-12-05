@@ -92,7 +92,12 @@ from ..core.lithology_draft import (
     load_lithology_stack,
     save_lithology_stack,
 )
-from ..core.geotrail_import import check_schema, is_geotrail, read_geotrail_outcrops
+from ..core.geotrail_import import (
+    check_schema,
+    import_geotrail_package,
+    is_geotrail,
+    read_geotrail_outcrops,
+)
 from ..core.outcrop_import import (
     guess_fields,
     normalize_role,
@@ -358,14 +363,11 @@ class GeolRouteMapperDockWidget(
         run_row.addWidget(self.bm_run_btn)
         basemap_column.addLayout(run_row)
         self.tabs.addTab(basemap_page, "1. ベースマップ")
-        structure_scroll = QScrollArea()
-        structure_scroll.setWidgetResizable(True)
-        structure_scroll.setWidget(self._build_structure_tab())
         structure_page = QWidget()
         structure_column = QVBoxLayout(structure_page)
         structure_column.setContentsMargins(0, 0, 0, 8)
         structure_column.setSpacing(8)
-        structure_column.addWidget(structure_scroll)
+        structure_column.addWidget(self._build_structure_tab())
         self.st_status = QLabel(structure_page)
         self.st_status.setWordWrap(True)
         self.st_status.setContentsMargins(8, 0, 8, 0)
@@ -379,7 +381,7 @@ class GeolRouteMapperDockWidget(
 
         layout.addWidget(self.tabs)
         self.unsaved_warning_bar = QLabel(
-            "未保存プロジェクト: 出力先は一時フォルダになります。先に保存をおすすめします。",
+            "プロジェクト未保存（一時フォルダに出力）",
             container,
         )
         self.unsaved_warning_bar.setWordWrap(True)
@@ -434,11 +436,13 @@ class GeolRouteMapperDockWidget(
     # Review record for on-device testing
     # ------------------------------------------------------------------
     def _build_review_row(self, parent):
-        column = QVBoxLayout()
+        box = self._collapsible("レビュー記録・版", parent)
+        column = QVBoxLayout(box)
+        column.setSpacing(4)
         row = QHBoxLayout()
-        self.review_comment = QLineEdit(parent)
+        self.review_comment = QLineEdit(box)
         self.review_comment.setPlaceholderText("気づいたことを一言（空欄でも可）")
-        button = QPushButton("レビュー記録", parent)
+        button = QPushButton("レビュー記録", box)
         button.setToolTip(
             "画面の画像、入力値、レイヤ一覧、直近のメッセージを手元のフォルダに保存します。"
             "画像には地図やファイル名も写ります。"
@@ -450,10 +454,13 @@ class GeolRouteMapperDockWidget(
         self.build_text = build_label(
             os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         )
-        version = QLabel(f"版: {self.build_text}", parent)
+        version = QLabel(f"版: {self.build_text}", box)
         version.setWordWrap(True)
         column.addWidget(version)
-        return column
+        box.setCollapsed(True)
+        outer = QVBoxLayout()
+        outer.addWidget(box)
+        return outer
 
     def _review_state(self):
         """Every named input widget of the panel, plus the table and the DEM."""
@@ -533,21 +540,8 @@ class GeolRouteMapperDockWidget(
         vbox = QVBoxLayout(tab)
         vbox.setSpacing(8)
 
-        guide = QLabel(
-            "手順: Step 1 (範囲・取得元) → Step 2 (抽出・描画設定) → 下の「ベースマップを生成」",
-            tab,
-        )
-        guide.setWordWrap(True)
-        guide.setStyleSheet("color: palette(placeholder-text);")
-        vbox.addWidget(guide)
-
-        self.bm_guide_btn = QPushButton("使い方 / DEM の追加方法", tab)
-        self.bm_guide_btn.setToolTip("DEM の入手から、QGIS への追加、生成までの手順を表示します。")
-        self.bm_guide_btn.clicked.connect(self._show_dem_guide)
-        vbox.addWidget(self.bm_guide_btn)
-
         # Step 1: Primary data & extent
-        src_box = QGroupBox("Step 1: 対象範囲・データの取得", tab)
+        src_box = QGroupBox("1. 対象範囲・データ取得", tab)
         src_form = QFormLayout(src_box)
         self.bm_range = self._make_range("生成する範囲", self.bm_dem_combo, src_box)
         src_form.addRow(self.bm_range)
@@ -570,7 +564,7 @@ class GeolRouteMapperDockWidget(
         vbox.addWidget(src_box)
 
         # Step 2: Analysis & rendering parameters
-        param_box = QGroupBox("Step 2: 抽出・描画の設定", tab)
+        param_box = QGroupBox("2. 抽出・描画設定", tab)
         param_form = QFormLayout(param_box)
 
         self.bm_contour_interval = QDoubleSpinBox(param_box)
@@ -638,12 +632,16 @@ class GeolRouteMapperDockWidget(
         vbox.addWidget(param_box)
 
         # Step 3: Next step shortcut
-        next_box = QGroupBox("Step 3: 生成後の持ち出し", tab)
+        next_box = QGroupBox("3. エクスポート", tab)
         next_layout = QVBoxLayout(next_box)
-        self.bm_to_export_btn = QPushButton("このベースマップをスマホへ出力（タブ3へ）", next_box)
+        self.bm_to_export_btn = QPushButton("出力タブへ移動", next_box)
         self.bm_to_export_btn.setToolTip("調査前の最短出力として、タブ 3 の出力セクションへ移動します。")
         self.bm_to_export_btn.clicked.connect(self._go_to_export_tab)
         next_layout.addWidget(self.bm_to_export_btn)
+        self.bm_guide_btn = QPushButton("DEM の追加手順", tab)
+        self.bm_guide_btn.setToolTip("DEM の入手から、QGIS への追加、生成までの手順を表示します。")
+        self.bm_guide_btn.clicked.connect(self._show_dem_guide)
+        next_layout.addWidget(self.bm_guide_btn)
         vbox.addWidget(next_box)
         vbox.addStretch(1)
 
@@ -825,20 +823,17 @@ class GeolRouteMapperDockWidget(
     # Tab 2: Structure Modeling & Exclusive Hypothesis Comparison
     # ------------------------------------------------------------------
     def _build_structure_tab(self):
+        self.st_subtabs = QTabWidget()
+
+        # Sub-tab 1: Input -> Method -> Output settings
+        create_scroll = QScrollArea(self.st_subtabs)
+        create_scroll.setWidgetResizable(True)
         tab = QWidget()
         vbox = QVBoxLayout(tab)
         vbox.setSpacing(8)
 
-        guide = QLabel(
-            "手順: Step 1 (一次データ入力) → Step 2 (解析方法) → Step 3 (出力設定) → 下の「作図」",
-            tab,
-        )
-        guide.setWordWrap(True)
-        guide.setStyleSheet("color: palette(placeholder-text);")
-        vbox.addWidget(guide)
-
         # Step 1: Primary data input (coordinates, declination, outcrop data)
-        data_box = QGroupBox("Step 1: 一次データの入力（座標・露頭）", tab)
+        data_box = QGroupBox("1. 露頭データ", tab)
         data_layout = QVBoxLayout(data_box)
         data_form = QFormLayout()
 
@@ -882,10 +877,10 @@ class GeolRouteMapperDockWidget(
         vbox.addWidget(data_box)
 
         # Step 2: Analysis method settings
-        method_box = QGroupBox("Step 2: 解析方法の設定", tab)
+        method_box = QGroupBox("2. 解析手法", tab)
         method_layout = QVBoxLayout(method_box)
         self.pl_method_note = QLabel(
-            "単斜の平面（または選択中の走向線）として解析します。", method_box
+            "単斜平面（または選択走向線）で解析", method_box
         )
         self.pl_method_note.setWordWrap(True)
         method_layout.addWidget(self.pl_method_note)
@@ -900,16 +895,28 @@ class GeolRouteMapperDockWidget(
 
         # Step 3: Output settings
         vbox.addWidget(self._build_range_box(tab))
+        vbox.addStretch(1)
+        create_scroll.setWidget(tab)
+        self.st_subtabs.addTab(create_scroll, "入力・作図")
+
         self._coord_mode = COORD_LATLON
         self.st_coord_mode.currentIndexChanged.connect(self._on_coord_mode_changed)
         self.st_dem_combo.layerChanged.connect(lambda *_: self._update_coord_widgets())
         self._update_coord_widgets()
 
-        vbox.addWidget(self._build_hypothesis_box(tab))
-        vbox.addWidget(self._build_profile_box(tab))
-        vbox.addStretch(1)
+        # Sub-tab 2: Post-run hypothesis comparison & cross-section
+        review_scroll = QScrollArea(self.st_subtabs)
+        review_scroll.setWidgetResizable(True)
+        review_tab = QWidget()
+        review_vbox = QVBoxLayout(review_tab)
+        review_vbox.setSpacing(8)
+        review_vbox.addWidget(self._build_hypothesis_box(review_tab))
+        review_vbox.addWidget(self._build_profile_box(review_tab))
+        review_vbox.addStretch(1)
+        review_scroll.setWidget(review_tab)
+        self.st_subtabs.addTab(review_scroll, "仮説比較・断面")
 
-        return tab
+        return self.st_subtabs
 
     @staticmethod
     def _collapsible(title, parent):
@@ -918,7 +925,7 @@ class GeolRouteMapperDockWidget(
         return box
 
     def _build_hypothesis_box(self, parent):
-        box = QGroupBox("Step 4: 作図済み仮説の比較・管理（作図後に更新）", parent)
+        box = QGroupBox("仮説管理・比較", parent)
         layout = QVBoxLayout(box)
         self.st_hyp_tree = QTreeWidget(box)
         self.st_hyp_tree.setHeaderLabels(["モデル / 試行", "内容", "残す"])
@@ -997,7 +1004,7 @@ class GeolRouteMapperDockWidget(
         return row
 
     def _build_range_box(self, parent):
-        outer = QGroupBox("Step 3: 出力設定・計算範囲", parent)
+        outer = QGroupBox("3. 出力設定・範囲", parent)
         column = QVBoxLayout(outer)
         column.setContentsMargins(6, 6, 6, 6)
 
@@ -1130,7 +1137,7 @@ class GeolRouteMapperDockWidget(
                 canvas.unsetMapTool(tool)
 
     def _build_profile_box(self, parent):
-        box = self._collapsible("Step 5: 断面プロファイル（作図後に表示）", parent)
+        box = self._collapsible("断面プロファイル", parent)
         form = QFormLayout(box)
 
         def coord_spin():
@@ -1557,6 +1564,9 @@ class GeolRouteMapperDockWidget(
         import_btn = QPushButton("読み込む（選択がなければ全点）", page)
         import_btn.clicked.connect(self._on_import_outcrops)
         import_form.addRow(import_btn)
+        self.cv_geotrail_zip_btn = QPushButton("GeoTrail (ZIP) をグループで読込", page)
+        self.cv_geotrail_zip_btn.clicked.connect(self._on_import_geotrail_package)
+        import_form.addRow(self.cv_geotrail_zip_btn)
         vbox.addWidget(import_box)
 
         self.cv_table = QTableWidget(3, 9, page)
@@ -2146,6 +2156,34 @@ class GeolRouteMapperDockWidget(
             return None
         return outcrops, skipped, target
 
+    def _on_import_geotrail_package(self):
+        zip_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "GeoTrail エクスポート ZIP を選択",
+            self._trials_dir(),
+            "GeoTrail ZIP (*.zip);;All Files (*)",
+        )
+        if not zip_path:
+            return
+        try:
+            proj_dir = os.path.dirname(QgsProject.instance().fileName()) if QgsProject.instance().fileName() else ""
+            extract_dir = None
+            if proj_dir:
+                stem = os.path.splitext(os.path.basename(zip_path))[0] or "geotrail"
+                extract_dir = os.path.join(proj_dir, "geotrail_imports", stem)
+            result = import_geotrail_package(zip_path, extract_dir=extract_dir)
+            if result["structures_layer"] is not None:
+                self.cv_import_layer.setLayer(result["structures_layer"])
+            notify_user(
+                self.iface,
+                "GeolRouteMapper",
+                f"グループ「{result['group_name']}」に {len(result['layers'])} レイヤを読み込みました。",
+                level=Qgis.Success,
+            )
+        except Exception as exc:
+            log_error("GeoTrail package import failed", exc)
+            notify_user(self.iface, "GeolRouteMapper", f"GeoTrail ZIP 読込エラー: {exc}", level=Qgis.Critical)
+
     def _read_geotrail_features(self, layer, features, dem, names):
         """GeoTrail layers are read by the exchange rules, ignoring the notation choice."""
         self._import_fields = {"strike": "rhr_strike", "dip": "dip"}
@@ -2188,6 +2226,34 @@ class GeolRouteMapperDockWidget(
                 level=Qgis.Warning if overturned else Qgis.Info,
             )
         return outcrops, skipped, target
+
+    def _on_import_geotrail_package(self):
+        zip_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "GeoTrail エクスポート ZIP を選択",
+            self._trials_dir(),
+            "GeoTrail ZIP (*.zip);;All Files (*)",
+        )
+        if not zip_path:
+            return
+        try:
+            proj_dir = os.path.dirname(QgsProject.instance().fileName()) if QgsProject.instance().fileName() else ""
+            extract_dir = None
+            if proj_dir:
+                stem = os.path.splitext(os.path.basename(zip_path))[0] or "geotrail"
+                extract_dir = os.path.join(proj_dir, "geotrail_imports", stem)
+            result = import_geotrail_package(zip_path, extract_dir=extract_dir)
+            if result["structures_layer"] is not None:
+                self.cv_import_layer.setLayer(result["structures_layer"])
+            notify_user(
+                self.iface,
+                "GeolRouteMapper",
+                f"グループ「{result['group_name']}」に {len(result['layers'])} レイヤを読み込みました。",
+                level=Qgis.Success,
+            )
+        except Exception as exc:
+            log_error("GeoTrail package import failed", exc)
+            notify_user(self.iface, "GeolRouteMapper", f"GeoTrail ZIP 読込エラー: {exc}", level=Qgis.Critical)
 
     def _add_table_row(self):
         row = self.cv_table.rowCount()
@@ -2977,16 +3043,8 @@ class GeolRouteMapperDockWidget(
         vbox = QVBoxLayout(tab)
         vbox.setSpacing(8)
 
-        guide = QLabel(
-            "手順: 調査前は Step 2〜3 で出力 ／ 調査後は Step 1 で岩相図下書きを作成してから出力",
-            tab,
-        )
-        guide.setWordWrap(True)
-        guide.setStyleSheet("color: palette(placeholder-text);")
-        vbox.addWidget(guide)
-
         # Step 1 (Tab 3-A): Lithology draft (cut-and-cross-cut)
-        lith_box = self._collapsible("Step 1: 岩相分布図の下書き作成（切った・切られた・任意）", tab)
+        lith_box = self._collapsible("1. 岩相図下書き（切断関係）", tab)
         lith_layout = QVBoxLayout(lith_box)
 
         self.lt_stack_table = QTableWidget(0, 4, lith_box)
@@ -3044,7 +3102,7 @@ class GeolRouteMapperDockWidget(
         vbox.addWidget(lith_box)
 
         # Step 2: Vector batch export
-        gj_box = QGroupBox("Step 2: 対象選択・ベクタ出力（GeoJSON / FlatGeobuf / CSV）", tab)
+        gj_box = QGroupBox("2. ベクタ出力", tab)
         gj_box.setToolTip("EPSG:4326、UTF-8、スタイル属性付きで出力します。")
         gj_layout = QVBoxLayout(gj_box)
 
@@ -3079,7 +3137,7 @@ class GeolRouteMapperDockWidget(
         vbox.addWidget(gj_box)
 
         # Step 3: MBTiles offline package export
-        mb_box = QGroupBox("Step 3: オフライン地図タイル出力（MBTiles）", tab)
+        mb_box = QGroupBox("3. MBTiles 出力", tab)
         mb_form = QFormLayout(mb_box)
 
         self.ex_range = self._make_range("出力する範囲", self.ex_mb_dem_combo, mb_box)
@@ -3114,8 +3172,7 @@ class GeolRouteMapperDockWidget(
 
         vbox.addWidget(mb_box)
         self.ex_credit_reminder = QLabel(
-            "※ 出典・偏角リマインド: 道路データ（OpenStreetMap / 国土地理院ベクトルタイル）、"
-            "DEM の出典、磁気偏角の補正値を地図・報告書に明記してください。",
+            "出典（OSM・国土地理院・DEM）と磁気偏角を明記してください。",
             tab,
         )
         self.ex_credit_reminder.setWordWrap(True)
