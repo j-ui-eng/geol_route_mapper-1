@@ -234,8 +234,11 @@ class FieldInputMixin:
                 self.ex_z_max.value(),
             ],
             "table": [
-                [self._cell(r, c) for c in range(5)]
+                [self._cell(r, c) for c in range(self.cv_table.columnCount())]
                 for r in range(self.cv_table.rowCount())
+            ],
+            "table_checked": [
+                self._row_enabled(r) for r in range(self.cv_table.rowCount())
             ],
         }
 
@@ -339,10 +342,15 @@ class FieldInputMixin:
                 self.bm_line_opacity.setValue(state["line_transparency"])
             self.cv_table.clearContents()
             self.cv_table.setRowCount(max(MIN_ROWS, len(state["table"])))
+            checked_list = state.get("table_checked") or []
             for r, row in enumerate(state["table"]):
                 for c, text in enumerate(row):
-                    if text:
+                    if c == 5:
+                        continue
+                    if text and c < self.cv_table.columnCount():
                         self.cv_table.setItem(r, c, QTableWidgetItem(text))
+                enabled = checked_list[r] if r < len(checked_list) else True
+                self._set_row_enabled(r, enabled)
         finally:
             self._restoring = False
         self._refresh_markers()
@@ -489,26 +497,39 @@ class FieldInputMixin:
     # -- show the outcrops being entered ----------------------------------
     def _entered_points(self):
         """``(x, y)`` in the model CRS for every outcrop that can be read."""
+        return [(x, y) for x, y, _ in self._entered_point_roles()]
+
+    def _entered_point_roles(self):
+        """``(x, y, role)`` in the model CRS for every enabled outcrop."""
         crs = self._model_crs()
         if crs is None:
             return []
         if self.st_radio_planar.isChecked():
             pairs = [
-                (self.pl_lat.text(), self.pl_lon.text())
+                (
+                    self.pl_lat.text(),
+                    self.pl_lon.text(),
+                    "boundary",
+                )
                 if self._coord_mode == "latlon"
-                else (self.pl_x0.value() or "", self.pl_y0.value() or "")
+                else (self.pl_x0.value() or "", self.pl_y0.value() or "", "boundary")
             ]
         else:
-            pairs = [(self._cell(r, 0), self._cell(r, 1)) for r in range(self.cv_table.rowCount())]
+            pairs = [
+                (self._cell(r, 0), self._cell(r, 1), self._row_role(r))
+                for r in range(self.cv_table.rowCount())
+                if self._row_enabled(r)
+            ]
         points = []
-        for first, second in pairs:
+        for first, second, role in pairs:
             if not (str(first).strip() and str(second).strip()):
                 continue
             try:
                 if self._coord_mode == "latlon":
-                    points.append(self._latlon_to_xy(*parse_latlon(first, second), crs))
+                    x, y = self._latlon_to_xy(*parse_latlon(first, second), crs)
+                    points.append((x, y, role))
                 else:
-                    points.append((float(first), float(second)))
+                    points.append((float(first), float(second), role))
             except ValueError:
                 continue  # half-typed values are not an error here
         return points
@@ -529,19 +550,23 @@ class FieldInputMixin:
         from qgis.core import QgsCoordinateTransform, QgsPointXY
 
         crs = self._model_crs()
-        points = self._entered_points()
+        points = self._entered_point_roles()
         if not points:
             return
         transform = QgsCoordinateTransform(
             crs, canvas.mapSettings().destinationCrs(), QgsProject.instance()
         )
-        for x, y in points:
+        for x, y, role in points:
             marker = QgsVertexMarker(canvas)
             marker.setCenter(transform.transform(QgsPointXY(x, y)))
-            marker.setIconType(QgsVertexMarker.ICON_CIRCLE)
+            if role == "dip_only":
+                marker.setIconType(QgsVertexMarker.ICON_TRIANGLE)
+                marker.setColor(QColor("#1565C0"))
+            else:
+                marker.setIconType(QgsVertexMarker.ICON_CIRCLE)
+                marker.setColor(QColor(Qt.black))
             marker.setIconSize(10)
             marker.setPenWidth(2)
-            marker.setColor(QColor(Qt.black))
             self._markers.append(marker)
 
     # -- what the run button will do --------------------------------------

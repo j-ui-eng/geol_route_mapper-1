@@ -12,7 +12,18 @@ FIELD_CANDIDATES = {
     "strike": ("strike", "走向"),
     "dip": ("dip", "傾斜"),
     "attitude": ("attitude", "姿勢", "走向傾斜"),
+    "raw_lithology": ("raw_lith", "lithology", "rock", "観察岩相", "岩相"),
+    "unit_label": ("unit", "formation", "stratum", "地層名", "ユニット"),
+    "role": ("role", "point_type", "種別"),
 }
+
+
+def normalize_role(value):
+    """Normalize point role text to ``'boundary'`` or ``'dip_only'``."""
+    text = str(value or "").strip().lower()
+    if text in ("dip_only", "dip-only", "dip", "層内", "層内(傾きのみ)"):
+        return "dip_only"
+    return "boundary"
 
 
 def guess_fields(field_names):
@@ -40,7 +51,9 @@ def sample_dem(dem_layer, x, y, crs):
     return float(value) if ok and math.isfinite(value) else None
 
 
-def read_outcrops(layer, features, target_crs, fields, convention, elevation_of=None):
+def read_outcrops(
+    layer, features, target_crs, fields, convention, elevation_of=None, include_metadata=False
+):
     """Convert point features to RHR outcrops in ``target_crs``.
 
     Args:
@@ -89,7 +102,21 @@ def read_outcrops(layer, features, target_crs, fields, convention, elevation_of=
                 strike, dip = parse_attitude(
                     _text(feat[fields["attitude"]]), "", CONVENTION_JAPANESE
                 )
-            outcrops.append((point.x(), point.y(), z, strike, dip))
+            if include_metadata:
+                meta = {
+                    "role": normalize_role(_text(feat[fields["role"]]))
+                    if fields.get("role")
+                    else "boundary",
+                    "raw_lithology": _text(feat[fields["raw_lithology"]]).strip()
+                    if fields.get("raw_lithology")
+                    else "",
+                    "unit_label": _text(feat[fields["unit_label"]]).strip()
+                    if fields.get("unit_label")
+                    else "",
+                }
+                outcrops.append((point.x(), point.y(), z, strike, dip, meta))
+            else:
+                outcrops.append((point.x(), point.y(), z, strike, dip))
         except Exception as exc:
             skipped.append(f"地物 {feat.id()}: {exc}")
     return outcrops, skipped

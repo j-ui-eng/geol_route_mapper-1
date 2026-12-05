@@ -220,6 +220,43 @@ class DockToolsTest(unittest.TestCase):
         self.dock.bm_to_export_btn.click()
         self.assertEqual(self.dock.tabs.currentIndex(), 2)
 
+    def test_unified_outcrop_table_roles_check_and_import_metadata(self):
+        from qgis.PyQt.QtWidgets import QTableWidgetItem
+        from geol_route_mapper.core.outcrop_import import guess_fields
+
+        guessed = guess_fields(["raw_lith", "unit", "role", "elevation", "strike", "dip"])
+        self.assertEqual(guessed["raw_lithology"], "raw_lith")
+        self.assertEqual(guessed["unit_label"], "unit")
+        self.assertEqual(guessed["role"], "role")
+
+        self.dock.st_coord_mode.setCurrentIndex(1)  # projected
+        self.dock.cv_table.setItem(0, 0, QTableWidgetItem("100"))
+        self.dock.cv_table.setItem(0, 1, QTableWidgetItem("200"))
+        self.dock.cv_table.setItem(0, 2, QTableWidgetItem("500"))
+        self.dock.cv_table.setItem(0, 3, QTableWidgetItem("30"))
+        self.dock.cv_table.setItem(0, 4, QTableWidgetItem("40"))
+        self.dock._set_row_role(0, "dip_only")
+        self.dock.cv_table.setItem(0, 7, QTableWidgetItem("中粒砂岩"))
+        self.dock.cv_table.setItem(0, 8, QTableWidgetItem("Fm_A"))
+
+        self.dock.cv_table.setItem(1, 0, QTableWidgetItem("300"))
+        self.dock.cv_table.setItem(1, 1, QTableWidgetItem("400"))
+        self.dock.cv_table.setItem(1, 2, QTableWidgetItem("600"))
+        self.dock.cv_table.setItem(1, 3, QTableWidgetItem("45"))
+        self.dock.cv_table.setItem(1, 4, QTableWidgetItem("25"))
+        self.dock._set_row_role(1, "boundary")
+
+        pts, atts, recs = self.dock._read_table_records(require_attitudes=True)
+        self.assertEqual(len(pts), 2)
+        self.assertEqual(recs[0]["role"], "dip_only")
+        self.assertEqual(recs[0]["raw_lithology"], "中粒砂岩")
+        self.assertEqual(recs[0]["unit_label"], "Fm_A")
+        self.assertEqual(self.dock._planar_from_table(), (300.0, 400.0, 600.0, 45.0, 25.0))
+
+        self.dock._set_row_enabled(0, False)
+        pts2, _ = self.dock._read_curved_rows(require_attitudes=True)
+        self.assertEqual(len(pts2), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
