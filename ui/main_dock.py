@@ -84,6 +84,14 @@ from ..core.azimuth import azimuth_correction, corrected_params
 from ..core.coordinates import parse_latlon, split_pair
 from ..core.exporter import export_layers_to_vector, export_to_mbtiles
 from ..core.interpolation import ALPHA_DEFAULT, SIGMA_DEFAULT
+from ..core.lithology_draft import (
+    SIDE_ABOVE,
+    SIDE_BELOW,
+    generate_lithology_draft,
+    lithology_stack_path,
+    load_lithology_stack,
+    save_lithology_stack,
+)
 from ..core.geotrail_import import check_schema, is_geotrail, read_geotrail_outcrops
 from ..core.outcrop_import import (
     guess_fields,
@@ -2873,6 +2881,64 @@ class GeolRouteMapperDockWidget(
         tab = QWidget()
         vbox = QVBoxLayout(tab)
 
+        # Tab 3-A: Lithology draft (cut-and-cross-cut)
+        lith_box = self._collapsible("岩相分布図の下書き作成（切った・切られた）", tab)
+        lith_layout = QVBoxLayout(lith_box)
+
+        self.lt_stack_table = QTableWidget(0, 4, lith_box)
+        self.lt_stack_table.setMinimumHeight(120)
+        self.lt_stack_table.setHorizontalHeaderLabels(["試行", "適用領域", "地層名", "塗色"])
+        self.lt_stack_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        lith_layout.addWidget(self.lt_stack_table)
+
+        stack_btns = QHBoxLayout()
+        add_trial_btn = QPushButton("試行を追加", lith_box)
+        add_trial_btn.clicked.connect(self._on_add_trial_to_stack)
+        up_btn = QPushButton("上へ", lith_box)
+        up_btn.clicked.connect(lambda: self._move_stack_row(-1))
+        down_btn = QPushButton("下へ", lith_box)
+        down_btn.clicked.connect(lambda: self._move_stack_row(1))
+        del_stack_btn = QPushButton("削除", lith_box)
+        del_stack_btn.clicked.connect(self._remove_stack_row)
+        for btn in (add_trial_btn, up_btn, down_btn, del_stack_btn):
+            stack_btns.addWidget(btn)
+        lith_layout.addLayout(stack_btns)
+
+        base_row = QHBoxLayout()
+        base_row.addWidget(QLabel("ベース地層:", lith_box))
+        self.lt_base_unit = QLineEdit("Basement", lith_box)
+        self.lt_base_color = QLineEdit("#D3D3D3", lith_box)
+        self.lt_base_color.setMaximumWidth(90)
+        base_row.addWidget(self.lt_base_unit, 1)
+        base_row.addWidget(self.lt_base_color)
+        lith_layout.addLayout(base_row)
+
+        opt_row = QHBoxLayout()
+        opt_row.addWidget(QLabel("最小面積 (m²):", lith_box))
+        self.lt_min_area = QDoubleSpinBox(lith_box)
+        self.lt_min_area.setRange(0.0, 1e6)
+        self.lt_min_area.setValue(100.0)
+        self.lt_min_area.setDecimals(1)
+        opt_row.addWidget(self.lt_min_area)
+        self.lt_smooth = QCheckBox("境界平滑化", lith_box)
+        opt_row.addWidget(self.lt_smooth)
+        lith_layout.addLayout(opt_row)
+
+        out_chk_row = QHBoxLayout()
+        self.lt_gen_lines = QCheckBox("切断済み境界線", lith_box)
+        self.lt_gen_lines.setChecked(True)
+        self.lt_gen_polys = QCheckBox("仮岩相ポリゴン", lith_box)
+        self.lt_gen_polys.setChecked(True)
+        out_chk_row.addWidget(self.lt_gen_lines)
+        out_chk_row.addWidget(self.lt_gen_polys)
+        lith_layout.addLayout(out_chk_row)
+
+        self.lt_generate_btn = QPushButton("岩相分布図の下書きを生成", lith_box)
+        _style_primary(self.lt_generate_btn)
+        self.lt_generate_btn.clicked.connect(self._on_generate_lithology_draft)
+        lith_layout.addWidget(self.lt_generate_btn)
+        vbox.addWidget(lith_box)
+
         # Vector batch export
         gj_box = QGroupBox("ベクタ出力", tab)
         gj_box.setToolTip("EPSG:4326、UTF-8、スタイル属性付きで出力します。")
@@ -3054,6 +3120,173 @@ class GeolRouteMapperDockWidget(
                 self.iface,
                 "GeolRouteMapper",
                 f"MBTiles出力エラー: {exc}",
+                level=Qgis.Critical,
+            )
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    # ------------------------------------------------------------------
+    # Tab 3-A: Priority stack and lithology draft generation
+    # ------------------------------------------------------------------
+    def _append_stack_row(self, trial_name, side=SIDE_ABOVE, unit_name="", fill_color="#AECBFA"):
+        row = self.lt_stack_table.rowCount()
+        self.lt_stack_table.insertRow(row)
+        self.lt_stack_table.setItem(row, 0, QTableWidgetItem(trial_name))
+        side_combo = QComboBox(self.lt_stack_table)
+        side_combo.addItem("面より上位 (ΔZ ≥ 0)", SIDE_ABOVE)
+        side_combo.addItem("面より下位 (ΔZ < 0)", SIDE_BELOW)
+        side_combo.setCurrentIndex(1 if side == SIDE_BELOW else 0)
+        self.lt_stack_table.setCellWidget(row, 1, side_combo)
+        self.lt_stack_table.setItem(row, 2, QTableWidgetItem(unit_name or trial_name))
+        self.lt_stack_table.setItem(row, 3, QTableWidgetItem(fill_color))
+
+    def _on_add_trial_to_stack(self):
+        candidates = self._selected_trials() or list(self._trial_rasters.keys())
+        if not candidates:
+            notify_user(
+                self.iface,
+                "GeolRouteMapper",
+                "追加できる試行がありません。先にタブ 2 で仮説を作図してください。",
+                level=Qgis.Warning,
+            )
+            return
+        palette = ("#AECBFA", "#FDD663", "#F28B82", "#81C995", "#D7AEFB")
+        for trial_name in candidates:
+            color = palette[self.lt_stack_table.rowCount() % len(palette)]
+            self._append_stack_row(trial_name, SIDE_ABOVE, trial_name, color)
+        self._save_lithology_stack()
+
+    def _move_stack_row(self, delta):
+        row = self.lt_stack_table.currentRow()
+        target = row + delta
+        if row < 0 or not (0 <= target < self.lt_stack_table.rowCount()):
+            return
+        data = self._lithology_stack_data()
+        stack = data["stack"]
+        stack[row], stack[target] = stack[target], stack[row]
+        self._apply_lithology_stack({**data, "stack": stack})
+        self.lt_stack_table.selectRow(target)
+        self._save_lithology_stack()
+
+    def _remove_stack_row(self):
+        row = self.lt_stack_table.currentRow()
+        if row >= 0:
+            self.lt_stack_table.removeRow(row)
+            self._save_lithology_stack()
+
+    def _lithology_stack_data(self):
+        stack = []
+        for r in range(self.lt_stack_table.rowCount()):
+            trial_item = self.lt_stack_table.item(r, 0)
+            side_widget = self.lt_stack_table.cellWidget(r, 1)
+            unit_item = self.lt_stack_table.item(r, 2)
+            color_item = self.lt_stack_table.item(r, 3)
+            trial_name = trial_item.text().strip() if trial_item else ""
+            if not trial_name:
+                continue
+            stack.append(
+                {
+                    "priority": len(stack) + 1,
+                    "trial_name": trial_name,
+                    "side": side_widget.currentData() if side_widget else SIDE_ABOVE,
+                    "unit_name": unit_item.text().strip() if unit_item else trial_name,
+                    "fill_color": color_item.text().strip() if color_item else "#AECBFA",
+                }
+            )
+        return {
+            "schema_version": 1,
+            "base_unit": {
+                "unit_name": self.lt_base_unit.text().strip() or "Basement",
+                "fill_color": self.lt_base_color.text().strip() or "#D3D3D3",
+            },
+            "stack": stack,
+            "min_polygon_area_m2": self.lt_min_area.value(),
+            "smooth": self.lt_smooth.isChecked(),
+        }
+
+    def _apply_lithology_stack(self, data):
+        self.lt_stack_table.setRowCount(0)
+        for entry in data.get("stack") or ():
+            self._append_stack_row(
+                entry.get("trial_name", ""),
+                entry.get("side", SIDE_ABOVE),
+                entry.get("unit_name", ""),
+                entry.get("fill_color", "#AECBFA"),
+            )
+        base = data.get("base_unit") or {}
+        self.lt_base_unit.setText(base.get("unit_name", "Basement"))
+        self.lt_base_color.setText(base.get("fill_color", "#D3D3D3"))
+        self.lt_min_area.setValue(float(data.get("min_polygon_area_m2", 100.0)))
+        self.lt_smooth.setChecked(bool(data.get("smooth", False)))
+
+    def _save_lithology_stack(self):
+        path = lithology_stack_path(default_trials_dir())
+        save_lithology_stack(path, self._lithology_stack_data())
+
+    def _load_lithology_stack(self):
+        path = lithology_stack_path(default_trials_dir())
+        if os.path.exists(path):
+            self._apply_lithology_stack(load_lithology_stack(path))
+
+    def _on_generate_lithology_draft(self):
+        data = self._lithology_stack_data()
+        if not data["stack"]:
+            notify_user(
+                self.iface,
+                "GeolRouteMapper",
+                "優先度スタックに 1 つ以上の試行を追加してください。",
+                level=Qgis.Warning,
+            )
+            return
+        self._save_lithology_stack()
+        entries = []
+        for item in data["stack"]:
+            rec = self._trial_rasters.get(item["trial_name"])
+            if rec is None:
+                notify_user(
+                    self.iface,
+                    "GeolRouteMapper",
+                    f"試行「{item['trial_name']}」のラスタが見つかりません。",
+                    level=Qgis.Warning,
+                )
+                return
+            entries.append({**item, "dem_path": rec["dem"], "stratum_path": rec["stratum"]})
+
+        out_dir = os.path.join(outputs_dir(default_trials_dir()), "lithology")
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            res = generate_lithology_draft(
+                entries,
+                base_unit=data["base_unit"],
+                output_dir=out_dir,
+                min_polygon_area_m2=data["min_polygon_area_m2"],
+                smooth=data["smooth"],
+                generate_polygons=self.lt_gen_polys.isChecked(),
+                generate_boundaries=self.lt_gen_lines.isChecked(),
+            )
+            project = QgsProject.instance()
+            root = project.layerTreeRoot()
+            import time as _time
+
+            grp = root.insertGroup(0, f"Lithology_Draft_{_time.strftime('%H%M%S')}")
+            for key in ("boundaries_layer", "polygons_layer"):
+                lyr = res.get(key)
+                if lyr is not None and lyr.isValid():
+                    project.addMapLayer(lyr, False)
+                    grp.addLayer(lyr)
+            notify_user(
+                self.iface,
+                "GeolRouteMapper",
+                f"岩相分布図の下書きを生成しました: {res.get('gpkg_path')}",
+                level=Qgis.Success,
+                duration=5,
+            )
+        except Exception as exc:
+            log_error("Lithology draft generation failed", exc)
+            notify_user(
+                self.iface,
+                "GeolRouteMapper",
+                f"岩相分布図の下書き生成エラー: {exc}",
                 level=Qgis.Critical,
             )
         finally:
