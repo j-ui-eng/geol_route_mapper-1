@@ -743,6 +743,47 @@ def next_trial_index(trials_dir, group_names=()):
     return max(numbers, default=0) + 1
 
 
+TRIAL_SCHEMA_VERSION = 2
+DEFAULT_DIP_ONLY_WEIGHT = 0.5
+
+
+def _normalize_outcrop_entry(entry):
+    if not isinstance(entry, dict):
+        return entry
+    normalized = dict(entry)
+    normalized.setdefault("role", "boundary")
+    normalized.setdefault("unit_label", "")
+    normalized.setdefault("raw_lithology", "")
+    return normalized
+
+
+def normalize_trial_data(trial_data, target_version=None):
+    """Return a copy of *trial_data* with v2 optional keys defaulted."""
+    payload = dict(trial_data)
+    if target_version is not None:
+        payload["schema_version"] = int(target_version)
+    else:
+        payload.setdefault("schema_version", 1)
+
+    if "magnetic_declination_deg" not in payload:
+        payload["magnetic_declination_deg"] = float(
+            payload.get("declination_west_deg", 0.0) or 0.0
+        )
+    if "declination_west_deg" not in payload:
+        payload["declination_west_deg"] = float(
+            payload["magnetic_declination_deg"] or 0.0
+        )
+    payload.setdefault("dip_only_weight", DEFAULT_DIP_ONLY_WEIGHT)
+    payload.setdefault("trial_id", payload.get("group_name", ""))
+
+    outcrops = payload.get("outcrops")
+    if isinstance(outcrops, list):
+        payload["outcrops"] = [_normalize_outcrop_entry(item) for item in outcrops]
+    else:
+        payload["outcrops"] = []
+    return payload
+
+
 def save_trial_json(trial_data, trials_dir=None, trial_index=None):
     """Save structural modeling trial parameters to ``trial_NN.json`` (UTF-8 / LF).
 
@@ -765,8 +806,10 @@ def save_trial_json(trial_data, trials_dir=None, trial_index=None):
                 existing_nums.append(int(m.group(1)))
         trial_index = (max(existing_nums) + 1) if existing_nums else 1
 
-    payload = dict(trial_data)
+    payload = normalize_trial_data(trial_data, target_version=TRIAL_SCHEMA_VERSION)
     payload.setdefault("trial_index", int(trial_index))
+    if not payload.get("trial_id"):
+        payload["trial_id"] = f"trial_{int(trial_index):02d}"
     payload.setdefault(
         "created_at", datetime.datetime.now().isoformat(timespec="seconds")
     )
@@ -784,7 +827,7 @@ def load_trial_json(json_path):
         data = json.load(f)
     if not isinstance(data, dict) or "mode" not in data:
         raise ValueError(f"Invalid trial JSON format: {json_path}")
-    return data
+    return normalize_trial_data(data)
 
 
 def extract_path_profile(dem_path, stratum_path, vertices, num_samples=200):
