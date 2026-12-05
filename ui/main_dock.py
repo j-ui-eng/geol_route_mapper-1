@@ -85,7 +85,12 @@ from ..core.coordinates import parse_latlon, split_pair
 from ..core.exporter import export_layers_to_vector, export_to_mbtiles
 from ..core.interpolation import ALPHA_DEFAULT, SIGMA_DEFAULT
 from ..core.geotrail_import import check_schema, is_geotrail, read_geotrail_outcrops
-from ..core.outcrop_import import guess_fields, read_outcrops, sample_dem
+from ..core.outcrop_import import (
+    guess_fields,
+    normalize_role,
+    read_outcrops,
+    sample_dem,
+)
 from ..core.review import build_label, dem_info, save_review
 from ..core.alpha_overlay import OVERLAY_ALPHAS, alpha_boundaries
 from ..core.cleanup import find_unused, set_aside
@@ -1442,15 +1447,20 @@ class GeolRouteMapperDockWidget(
         import_form.addRow(import_btn)
         vbox.addWidget(import_box)
 
-        self.cv_table = QTableWidget(3, 5, page)
+        self.cv_table = QTableWidget(3, 9, page)
         self.cv_table.setMinimumHeight(224)  # header and about six rows
+        header = self.cv_table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.Stretch)
+        for col in (5, 6):
+            header.setSectionResizeMode(col, QHeaderView.ResizeToContents)
+        for r in range(self.cv_table.rowCount()):
+            self._set_row_enabled(r, True)
         self.cv_table.itemChanged.connect(self._split_table_pair)
-        self.cv_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         vbox.addWidget(self.cv_table)
 
         btn_row = QHBoxLayout()
         add_btn = QPushButton("露頭点追加", page)
-        add_btn.clicked.connect(lambda: self.cv_table.insertRow(self.cv_table.rowCount()))
+        add_btn.clicked.connect(self._add_table_row)
         del_btn = QPushButton("選択行削除", page)
         del_btn.clicked.connect(self._remove_selected_table_row)
         btn_row.addWidget(add_btn)
@@ -1535,7 +1545,7 @@ class GeolRouteMapperDockWidget(
             widget.setVisible(not latlon)
         names = ["緯度", "経度"] if latlon else ["X (m)", "Y (m)"]
         self.cv_table.setHorizontalHeaderLabels(
-            names + ["Z (m)", "走向", "傾斜 (°)"]
+            names + ["Z (m)", "走向", "傾斜 (°)", "使用", "役割", "観察岩相", "地層名"]
         )
         crs = self._model_crs()
         if crs is None:
@@ -2016,6 +2026,7 @@ class GeolRouteMapperDockWidget(
                 fields,
                 convention,
                 elevation_of=lambda x, y: sample_dem(dem, x, y, target),
+                include_metadata=True,
             )
         except Exception as exc:
             log_error("Outcrop import failed", exc)
@@ -2062,19 +2073,56 @@ class GeolRouteMapperDockWidget(
             )
         return outcrops, skipped, target
 
+    def _add_table_row(self):
+        row = self.cv_table.rowCount()
+        self.cv_table.insertRow(row)
+        self._set_row_enabled(row, True)
+
+    def _row_enabled(self, row):
+        item = self.cv_table.item(row, 5)
+        if item is None:
+            return True
+        return item.checkState() != Qt.Unchecked
+
+    def _set_row_enabled(self, row, enabled=True):
+        item = self.cv_table.item(row, 5)
+        if item is None:
+            item = QTableWidgetItem("")
+            item.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            self.cv_table.setItem(row, 5, item)
+        item.setCheckState(Qt.Checked if enabled else Qt.Unchecked)
+
+    def _row_role(self, row):
+        return normalize_role(self._cell(row, 6))
+
+    def _set_row_role(self, row, role):
+        label = "層内" if normalize_role(role) == "dip_only" else "境界点"
+        self.cv_table.setItem(row, 6, QTableWidgetItem(label))
+
     def _fill_table(self, rows, source_crs=None):
-        """Fill the table from (x, y, z, ...) rows given in ``source_crs``."""
+        """Fill the table from (x, y, z, strike, dip[, meta]) rows given in ``source_crs``."""
         if rows:
             if source_crs is None or not source_crs.isValid():
                 source_crs = self._require_model_crs()
-            rows = [
-                [*self._coord_texts(row[0], row[1], source_crs), *row[2:]] for row in rows
-            ]
-        self.cv_table.setRowCount(max(3, len(rows)))
+            converted = []
+            for row in rows:
+                meta = row[5] if len(row) > 5 and isinstance(row[5], dict) else {}
+                converted.append(([*self._coord_texts(row[0], row[1], source_crs), *row[2:5]], meta))
+        else:
+            converted = []
+        self.cv_table.setRowCount(max(3, len(converted)))
         self.cv_table.clearContents()
-        for r_idx, row_vals in enumerate(rows):
+        for r_idx in range(self.cv_table.rowCount()):
+            self._set_row_enabled(r_idx, True)
+        for r_idx, (row_vals, meta) in enumerate(converted):
             for c_idx, val in enumerate(row_vals[:5]):
                 self.cv_table.setItem(r_idx, c_idx, QTableWidgetItem(str(val)))
+            if meta:
+                self._set_row_role(r_idx, meta.get("role", "boundary"))
+                if meta.get("raw_lithology"):
+                    self.cv_table.setItem(r_idx, 7, QTableWidgetItem(meta["raw_lithology"]))
+                if meta.get("unit_label"):
+                    self.cv_table.setItem(r_idx, 8, QTableWidgetItem(meta["unit_label"]))
 
     def _remove_selected_table_row(self):
         row = self.cv_table.currentRow()
@@ -2083,13 +2131,18 @@ class GeolRouteMapperDockWidget(
             self._on_input_edited()
 
     def _read_curved_rows(self, require_attitudes=False):
-        """Read outcrop rows from cv_table, skipping completely blank rows.
+        """Read enabled outcrop rows from cv_table, skipping blank/unchecked rows."""
+        pts, attitudes, _ = self._read_table_records(require_attitudes=require_attitudes)
+        return pts, attitudes
 
-        Raises ValueError with the 1-based row number on partial/invalid rows.
-        """
+    def _read_table_records(self, require_attitudes=False):
+        """Read enabled outcrop rows with role and lithology metadata."""
         pts = []
         attitudes = []
+        records = []
         for r in range(self.cv_table.rowCount()):
+            if not self._row_enabled(r):
+                continue
             texts = []
             for c in range(5):
                 item = self.cv_table.item(r, c)
@@ -2118,6 +2171,7 @@ class GeolRouteMapperDockWidget(
 
             has_strike = texts[3] != ""
             has_dip = texts[4] != ""
+            strike = dip = None
             if require_attitudes or has_strike or has_dip:
                 combined = has_strike and not has_dip and not _is_float(texts[3])
                 if not (combined or (has_strike and has_dip)):
@@ -2130,7 +2184,39 @@ class GeolRouteMapperDockWidget(
                     raise ValueError(f"露頭テーブル {r + 1} 行目: {exc}") from exc
                 attitudes.append((x, y, z, strike, dip))
 
-        return pts, attitudes
+            records.append(
+                {
+                    "x": x,
+                    "y": y,
+                    "z": z,
+                    "strike": strike,
+                    "dip": dip,
+                    "role": self._row_role(r),
+                    "raw_lithology": self._cell(r, 7),
+                    "unit_label": self._cell(r, 8),
+                }
+            )
+
+        return pts, attitudes, records
+
+    def _planar_fields_unset(self):
+        if self._line_xy is not None:
+            return False
+        if self._coord_mode == COORD_LATLON:
+            return not (self.pl_lat.text().strip() or self.pl_lon.text().strip())
+        return (
+            self.pl_x0.value() == 0.0
+            and self.pl_y0.value() == 0.0
+            and self.pl_z0.value() == 0.0
+        )
+
+    def _planar_from_table(self):
+        """Return (x0, y0, z0, strike, dip) from the first enabled boundary row, or None."""
+        _, _, records = self._read_table_records(require_attitudes=False)
+        for rec in records:
+            if rec["role"] == "boundary" and rec["strike"] is not None and rec["dip"] is not None:
+                return rec["x"], rec["y"], rec["z"], rec["strike"], rec["dip"]
+        return None
 
     def _execute_structure_trial(self, dem, trial_data, save_json=True):
         """Execute planar/curved modeling, register group, and optionally save JSON."""
@@ -2354,7 +2440,14 @@ class GeolRouteMapperDockWidget(
             model_name = self.st_model_name.currentText().strip() or "hypothesis"
             c_interval = self.st_contour_interval.value()
             if self.st_radio_planar.isChecked():
-                x0, y0 = self._planar_origin()
+                from_table = self._planar_from_table() if self._planar_fields_unset() else None
+                if from_table is not None:
+                    x0, y0, z0, strike_deg, dip_deg = from_table
+                else:
+                    x0, y0 = self._planar_origin()
+                    z0 = self.pl_z0.value()
+                    strike_deg = self.pl_strike.value()
+                    dip_deg = self.pl_dip.value()
                 trial_data = {
                     "model_name": model_name,
                     "mode": "planar",
@@ -2362,9 +2455,9 @@ class GeolRouteMapperDockWidget(
                     "params": {
                         "x0": x0,
                         "y0": y0,
-                        "z0": self.pl_z0.value(),
-                        "strike_deg": self.pl_strike.value(),
-                        "dip_deg": self.pl_dip.value(),
+                        "z0": z0,
+                        "strike_deg": strike_deg,
+                        "dip_deg": dip_deg,
                     },
                     "style": {"boundary_color": "#D32F2F", "contour_color": "#7B1FA2"},
                 }
