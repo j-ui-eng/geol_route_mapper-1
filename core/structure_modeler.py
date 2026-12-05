@@ -463,6 +463,7 @@ def extract_stratum_contours_and_boundary(
     extent=None,
     elev_min=None,
     elev_max=None,
+    load_layers=True,
 ):
     """Extract stratum structure contours and geological boundary (DeltaZ = 0).
 
@@ -534,8 +535,24 @@ def extract_stratum_contours_and_boundary(
             boundary_out, extent, os.path.join(work_dir, f"{model_name}_boundary_clip.gpkg")
         )
 
-    sc_layer = QgsVectorLayer(contours_out, f"Stratum_Contours_{model_name}", "ogr")
-    bd_layer = QgsVectorLayer(boundary_out, f"Geologic_Boundary_{model_name}", "ogr")
+    result = {
+        "delta_z_path": delta_z_path,
+        "stratum_contours_path": contours_out,
+        "boundary_path": boundary_out,
+    }
+    if load_layers:
+        return load_stratum_contour_layers(result, model_name)
+    return result
+
+
+def load_stratum_contour_layers(result, model_name="hypothesis"):
+    """Load and style stratum contour and boundary vector layers on the main thread."""
+    sc_layer = QgsVectorLayer(
+        result["stratum_contours_path"], f"Stratum_Contours_{model_name}", "ogr"
+    )
+    bd_layer = QgsVectorLayer(
+        result["boundary_path"], f"Geologic_Boundary_{model_name}", "ogr"
+    )
 
     if sc_layer.isValid():
         sc_sym = QgsLineSymbol.createSimple(
@@ -552,9 +569,7 @@ def extract_stratum_contours_and_boundary(
         bd_layer.triggerRepaint()
 
     return {
-        "delta_z_path": delta_z_path,
-        "stratum_contours_path": contours_out,
-        "boundary_path": boundary_out,
+        **result,
         "stratum_contours_layer": sc_layer,
         "boundary_layer": bd_layer,
     }

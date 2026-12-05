@@ -4,6 +4,7 @@
 import json
 import math
 import os
+import shutil
 import tempfile
 
 from qgis.PyQt.QtCore import QSettings, Qt
@@ -116,6 +117,7 @@ from ..core.structure_modeler import (
     default_trials_dir,
     extract_path_profile,
     extract_stratum_contours_and_boundary,
+    load_stratum_contour_layers,
     load_trial_json,
     next_trial_index,
     register_hypothesis_group,
@@ -135,6 +137,7 @@ from .profile_dialog import ProfileDialog
 from .extra_tools import (
     LABEL_KEY,
     TRIAL_KEY,
+    CancelledError,
     ExtraToolsMixin,
     run_with_progress,
 )
@@ -2215,25 +2218,38 @@ class GeolRouteMapperDockWidget(
                         rbf_function=method,
                     )
 
-        run_with_progress(compute, "地層面を計算しています…", self)
+        interval = trial_data.get("contour_interval", 10.0)
+
+        def compute_and_extract(report):
+            report(5, "地層面を計算しています…")
+            compute()
+            report(55, "地層等高線・境界線を抽出しています…")
+            raw = extract_stratum_contours_and_boundary(
+                dem_path,
+                stratum_path,
+                output_dir=work_dir,
+                contour_interval=interval,
+                model_name=group_name,
+                extent=extent,
+                elev_min=trial_data.get("elev_min"),
+                elev_max=trial_data.get("elev_max"),
+                load_layers=False,
+            )
+            report(95, "レイヤを読み込んでいます…")
+            return raw
+
+        try:
+            raw_res = run_with_progress(compute_and_extract, "地層面を計算しています…", self)
+        except CancelledError:
+            shutil.rmtree(work_dir, ignore_errors=True)
+            raise
 
         self._trial_rasters[group_name] = {
             "dem": dem_path,
             "stratum": stratum_path,
             "crs": crs_text(proj_dem.crs()),
         }
-
-        interval = trial_data.get("contour_interval", 10.0)
-        res = extract_stratum_contours_and_boundary(
-            dem_path,
-            stratum_path,
-            output_dir=work_dir,
-            contour_interval=interval,
-            model_name=group_name,
-            extent=extent,
-            elev_min=trial_data.get("elev_min"),
-            elev_max=trial_data.get("elev_max"),
-        )
+        res = load_stratum_contour_layers(raw_res, group_name)
         self._no_boundary_note = ""
         if not res["boundary_layer"].featureCount():
             low, high = _value_range(stratum_path)
@@ -2327,8 +2343,10 @@ class GeolRouteMapperDockWidget(
         return group_name
 
     def _on_run_structure_model(self):
+        self._clear_error_highlight()
         dem = self.st_dem_combo.currentLayer()
         if dem is None:
+            self._highlight_error("入力DEMを選択してください。")
             self._notify_missing_dem()
             return
         QApplication.setOverrideCursor(Qt.WaitCursor)
@@ -2387,6 +2405,10 @@ class GeolRouteMapperDockWidget(
                 level=Qgis.Warning if self._no_boundary_note else Qgis.Success,
                 duration=10 if self._no_boundary_note else 5,
             )
+        except CancelledError as exc:
+            notify_user(self.iface, "GeolRouteMapper", str(exc), level=Qgis.Warning)
+        except CancelledError as exc:
+            notify_user(self.iface, "GeolRouteMapper", str(exc), level=Qgis.Warning)
         except Exception as exc:
             log_error("Structure modeling failed", exc)
             self._highlight_error(exc)
@@ -2491,6 +2513,10 @@ class GeolRouteMapperDockWidget(
                 level=Qgis.Warning if self._no_boundary_note else Qgis.Success,
                 duration=5,
             )
+        except CancelledError as exc:
+            notify_user(self.iface, "GeolRouteMapper", str(exc), level=Qgis.Warning)
+        except CancelledError as exc:
+            notify_user(self.iface, "GeolRouteMapper", str(exc), level=Qgis.Warning)
         except Exception as exc:
             log_error("Failed to reload trial JSON", exc)
             notify_user(

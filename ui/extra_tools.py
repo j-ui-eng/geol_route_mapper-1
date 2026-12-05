@@ -3,6 +3,7 @@
 import preview, section line, progress and error highlighting.
 """
 
+import inspect
 import json
 import math
 import re
@@ -48,6 +49,18 @@ LABEL_KEY = "geol_route_mapper/label"
 COMPARE_COLORS = ("#D32F2F", "#1565C0", "#2E7D32", "#EF6C00", "#6A1B9A", "#00838F")
 BOUNDARY_PREFIX = "Geologic_Boundary_"
 _ERROR_ROW = re.compile(r"露頭テーブル (\d+) 行目")
+_ERROR_FIELD_STYLE = "border: 1.5px solid #D32F2F; background-color: #FFEBEE;"
+_ERROR_WIDGET_RULES = (
+    (re.compile(r"入力DEMを選択"), ("dem_combo",)),
+    (re.compile(r"基準露頭の緯度・経度"), ("pl_lat", "pl_lon")),
+    (re.compile(r"下限が上限を超えています"), ("rg_min", "rg_max")),
+    (
+        re.compile(
+            r"露頭を入力|露頭が 1 点以上|3 点以上の位置|走向・傾斜のある露頭をちょうど 2 点|2 露頭の位置が同じ"
+        ),
+        ("cv_table",),
+    ),
+)
 
 
 class CancelledError(RuntimeError):
@@ -55,16 +68,30 @@ class CancelledError(RuntimeError):
 
 
 def run_with_progress(function, message, parent=None, delay_ms=600):
-    """Run ``function()`` in a worker thread while the window stays responsive.
+    """Run ``function()`` (or ``function(report)``) in a worker thread.
 
     ``function`` must only touch files and arrays, never Qt or QGIS objects.
-    Cancelling discards the result; the thread finishes on its own.
+    When ``function`` accepts one argument, it receives ``report(percent, text=None)``
+    which updates the progress bar (0..100) and raises ``CancelledError`` if
+    the user cancels. Cancelling discards the result; the thread finishes or
+    stops at the next ``report`` call.
     """
     outcome = {}
+    cancel_event = threading.Event()
+    progress_state = {"percent": None, "message": message}
+    accepts_report = len(inspect.signature(function).parameters) >= 1
+
+    def report(percent=None, text=None):
+        if cancel_event.is_set():
+            raise CancelledError("計算を中止しました。")
+        if percent is not None:
+            progress_state["percent"] = max(0, min(100, int(percent)))
+        if text is not None:
+            progress_state["message"] = str(text)
 
     def work():
         try:
-            outcome["value"] = function()
+            outcome["value"] = function(report) if accepts_report else function()
         except BaseException as exc:  # passed to the caller
             outcome["error"] = exc
 
@@ -79,13 +106,29 @@ def run_with_progress(function, message, parent=None, delay_ms=600):
         dialog.show()
         loop = QEventLoop()
         timer = QTimer()
-        timer.timeout.connect(
-            lambda: loop.quit() if not thread.is_alive() or dialog.wasCanceled() else None
-        )
+        last_shown = {"percent": None, "message": message}
+
+        def tick():
+            pct = progress_state["percent"]
+            if pct is not None and pct != last_shown["percent"]:
+                if dialog.maximum() == 0:
+                    dialog.setRange(0, 100)
+                dialog.setValue(pct)
+                last_shown["percent"] = pct
+            text = progress_state["message"]
+            if text != last_shown["message"]:
+                dialog.setLabelText(text)
+                last_shown["message"] = text
+            if not thread.is_alive() or dialog.wasCanceled():
+                loop.quit()
+
+        timer.timeout.connect(tick)
         timer.start(100)
         loop.exec_()
         timer.stop()
         cancelled = dialog.wasCanceled() and thread.is_alive()
+        if cancelled:
+            cancel_event.set()
         dialog.close()
         if cancelled:
             raise CancelledError("計算を中止しました。")
@@ -364,16 +407,44 @@ class ExtraToolsMixin:
             notify_user(self.iface, "GeolRouteMapper", f"呼び出しエラー: {exc}", level=Qgis.Critical)
 
     # -- error highlighting ------------------------------------------------
+    def _clear_error_highlight(self):
+        """Remove any previously applied error styling."""
+        for widget in getattr(self, "_highlighted_widgets", ()):
+            widget.setStyleSheet("")
+        self._highlighted_widgets = []
+
+    def _mark_error_widgets(self, *widgets):
+        """Highlight the given widgets and focus the first one."""
+        self._clear_error_highlight()
+        valid = [w for w in widgets if w is not None]
+        for widget in valid:
+            widget.setStyleSheet(_ERROR_FIELD_STYLE)
+        self._highlighted_widgets = valid
+        if valid:
+            valid[0].setFocus()
+
     def _highlight_error(self, message):
-        """Select the outcrop row named in an error message."""
-        match = _ERROR_ROW.search(str(message))
+        """Highlight the outcrop row or input field named in an error message."""
+        text = str(message)
+        match = _ERROR_ROW.search(text)
         if match:
+            self._clear_error_highlight()
             row = int(match.group(1)) - 1
             self.cv_table.selectRow(row)
             item = self.cv_table.item(row, 0)
             if item is not None:
                 self.cv_table.scrollToItem(item)
             self.cv_table.setFocus()
+            return
+        for pattern, attrs in _ERROR_WIDGET_RULES:
+            if pattern.search(text):
+                self._mark_error_widgets(*(getattr(self, a, None) for a in attrs))
+                return
+        if re.search(r"解釈できません|走向|傾斜", text):
+            radio = getattr(self, "st_radio_planar", None)
+            attitude = getattr(self, "pl_attitude", None)
+            if radio is not None and radio.isChecked() and attitude is not None and attitude.text().strip():
+                self._mark_error_widgets(attitude)
 
     # -- lines and rectangles kept on the map ------------------------------
     def _band(self, attribute, geometry_type, color):

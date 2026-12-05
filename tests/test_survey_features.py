@@ -5,6 +5,8 @@ import csv
 import math
 import os
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -20,7 +22,7 @@ from geol_route_mapper.core.gempy_export import write_gempy_csv
 from geol_route_mapper.core.plane_fit import fit_plane, great_circle, pole
 from geol_route_mapper.core.section_projection import project_outcrops_on_path
 from geol_route_mapper.core.structure_modeler import extract_path_profile
-from geol_route_mapper.ui.extra_tools import run_with_progress
+from geol_route_mapper.ui.extra_tools import CancelledError, run_with_progress
 from geol_route_mapper.ui.main_dock import GeolRouteMapperDockWidget
 
 
@@ -138,6 +140,41 @@ class ProgressTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             run_with_progress(fail, "x")
 
+    def test_progress_reports_percentage_and_cancels(self):
+        seen = []
+
+        def step(report):
+            report(25, "step 1")
+            seen.append(25)
+            report(100, "done")
+            return 42
+
+        self.assertEqual(run_with_progress(step, "x", delay_ms=0), 42)
+        self.assertEqual(seen, [25])
+
+        started = threading.Event()
+        cancelled_in_worker = threading.Event()
+
+        def slow(report):
+            started.set()
+            for _ in range(50):
+                try:
+                    report(50, "working")
+                except CancelledError:
+                    cancelled_in_worker.set()
+                    raise
+                time.sleep(0.02)
+            return 1
+
+        with patch("geol_route_mapper.ui.extra_tools.QProgressDialog") as dlg_cls:
+            dlg = dlg_cls.return_value
+            dlg.maximum.return_value = 0
+            dlg.wasCanceled.side_effect = lambda: started.is_set()
+            with self.assertRaises(CancelledError):
+                run_with_progress(slow, "x", delay_ms=0)
+            dlg.setRange.assert_called_with(0, 100)
+        self.assertTrue(cancelled_in_worker.wait(timeout=1.0))
+
 
 class DockToolsTest(unittest.TestCase):
     def setUp(self):
@@ -147,6 +184,26 @@ class DockToolsTest(unittest.TestCase):
     def test_error_row_is_selected(self):
         self.dock._highlight_error("露頭テーブル 2 行目の座標: x")
         self.assertEqual(self.dock.cv_table.currentRow(), 1)
+
+    def test_error_field_highlighting_and_clear(self):
+        self.dock._highlight_error("地層等高線の下限が上限を超えています。")
+        self.assertIn("#D32F2F", self.dock.rg_min.styleSheet())
+        self.assertIn("#D32F2F", self.dock.rg_max.styleSheet())
+        self.dock._clear_error_highlight()
+        self.assertEqual(self.dock.rg_min.styleSheet(), "")
+        self.assertEqual(self.dock.rg_max.styleSheet(), "")
+
+        self.dock._highlight_error("基準露頭の緯度・経度を入力してください。")
+        self.assertIn("#D32F2F", self.dock.pl_lat.styleSheet())
+        self.assertIn("#D32F2F", self.dock.pl_lon.styleSheet())
+
+        self.dock._highlight_error("入力DEMを選択してください。")
+        self.assertIn("#D32F2F", self.dock.dem_combo.styleSheet())
+        self.assertEqual(self.dock.pl_lat.styleSheet(), "")
+
+        self.dock.rg_range.fields[0].clear()
+        self.assertFalse(self.dock.rg_range.apply_numbers())
+        self.assertIn("#D32F2F", self.dock.rg_range.fields[0].styleSheet())
 
     def test_unticked_layers_are_not_exported(self):
         first, second = MagicMock(), MagicMock()
