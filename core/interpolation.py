@@ -224,8 +224,8 @@ def fit_hermite_rbf(
         kernel = np.block(
             [
                 [k_zz, k_zx, k_zy],
-                [-k_zx.T, k_xx, k_xy],
-                [-k_zy.T, k_xy, k_yy],
+                [k_zx.T, k_xx, k_xy],
+                [k_zy.T, k_xy, k_yy],
             ]
         )
         ones_p, ones_g = np.ones(n_p), np.ones(n_g)

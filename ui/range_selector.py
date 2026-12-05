@@ -20,6 +20,7 @@ from qgis.PyQt.QtWidgets import (
     QVBoxLayout,
 )
 
+from .extra_tools import ERROR_FIELD_STYLE
 from ..core.coordinates import parse_latlon, split_pair
 from ..core.utils import crs_text, notify_user
 
@@ -129,7 +130,7 @@ class RangeSelector(QgsCollapsibleGroupBox):
         except ValueError as exc:
             bad = [f for f in self.fields if not f.text().strip()] or list(self.fields)
             for field in bad:
-                field.setStyleSheet("border: 1.5px solid #D32F2F; background-color: #FFEBEE;")
+                field.setStyleSheet(ERROR_FIELD_STYLE)
             bad[0].setFocus()
             notify_user(self.iface, "GeolRouteMapper", f"範囲の指定: {exc}", level=Qgis.Warning)
             return False

@@ -379,13 +379,13 @@ class GeolRouteMapperDockWidget(
 
         layout.addWidget(self.tabs)
         self.unsaved_warning_bar = QLabel(
-            "⚠ プロジェクト未保存のため、出力先は一時フォルダになります。先に保存をおすすめします。",
+            "未保存プロジェクト: 出力先は一時フォルダになります。先に保存をおすすめします。",
             container,
         )
         self.unsaved_warning_bar.setWordWrap(True)
         self.unsaved_warning_bar.setStyleSheet(
-            "background-color: #FFF8E1; color: #795548; padding: 4px 8px; "
-            "border: 1px solid #FFE082; border-radius: 3px;"
+            "background-color: palette(base); color: palette(window-text); padding: 4px 8px; "
+            "border: 1px solid palette(mid); border-radius: 4px;"
         )
         layout.addWidget(self.unsaved_warning_bar)
         layout.addLayout(self._build_review_row(container))
