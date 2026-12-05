@@ -5,3 +5,4 @@ __pycache__/
 *.zip
 dist/
 REVIEW_BUNDLE.md
+symbology-style.db

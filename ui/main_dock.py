@@ -530,40 +530,69 @@ class GeolRouteMapperDockWidget(
     # ------------------------------------------------------------------
     def _build_basemap_tab(self):
         tab = QWidget()
-        form = QFormLayout(tab)
+        vbox = QVBoxLayout(tab)
+        vbox.setSpacing(8)
+
+        guide = QLabel(
+            "手順: Step 1 (範囲・取得元) → Step 2 (抽出・描画設定) → 下の「ベースマップを生成」",
+            tab,
+        )
+        guide.setWordWrap(True)
+        guide.setStyleSheet("color: palette(placeholder-text);")
+        vbox.addWidget(guide)
 
         self.bm_guide_btn = QPushButton("使い方 / DEM の追加方法", tab)
         self.bm_guide_btn.setToolTip("DEM の入手から、QGIS への追加、生成までの手順を表示します。")
         self.bm_guide_btn.clicked.connect(self._show_dem_guide)
-        form.addRow(self.bm_guide_btn)
+        vbox.addWidget(self.bm_guide_btn)
 
-        self.bm_range = self._make_range("生成する範囲", self.bm_dem_combo, tab)
-        form.addRow(self.bm_range)
+        # Step 1: Primary data & extent
+        src_box = QGroupBox("Step 1: 対象範囲・データの取得", tab)
+        src_form = QFormLayout(src_box)
+        self.bm_range = self._make_range("生成する範囲", self.bm_dem_combo, src_box)
+        src_form.addRow(self.bm_range)
 
-        self.bm_contour_interval = QDoubleSpinBox(tab)
+        self.bm_extract_streams = QCheckBox("沢を抽出する", src_box)
+        self.bm_extract_streams.setChecked(True)
+        self.bm_extract_streams.setToolTip("時間のかかる工程です。不要なときは外すと速くなります。")
+        src_form.addRow(self.bm_extract_streams)
+
+        self.bm_fetch_roads = QCheckBox("道路を取得する", src_box)
+        self.bm_fetch_roads.setChecked(True)
+        src_form.addRow(self.bm_fetch_roads)
+
+        self.bm_road_source = QComboBox(src_box)
+        self.bm_road_source.addItem("地理院（失敗時と国外は OSM）", "gsi")
+        self.bm_road_source.addItem("OSM（失敗時は地理院）", "osm")
+        _shrinkable(self.bm_road_source)
+        self.bm_fetch_roads.toggled.connect(self.bm_road_source.setEnabled)
+        src_form.addRow("道路の取得元:", self.bm_road_source)
+        vbox.addWidget(src_box)
+
+        # Step 2: Analysis & rendering parameters
+        param_box = QGroupBox("Step 2: 抽出・描画の設定", tab)
+        param_form = QFormLayout(param_box)
+
+        self.bm_contour_interval = QDoubleSpinBox(param_box)
         self.bm_contour_interval.setRange(1.0, 500.0)
         self.bm_contour_interval.setValue(10.0)
         self.bm_contour_interval.setSuffix(" m")
-        form.addRow("主曲線間隔:", self.bm_contour_interval)
+        param_form.addRow("主曲線間隔:", self.bm_contour_interval)
 
-        self.bm_index_interval = QDoubleSpinBox(tab)
+        self.bm_index_interval = QDoubleSpinBox(param_box)
         self.bm_index_interval.setRange(5.0, 1000.0)
         self.bm_index_interval.setValue(50.0)
         self.bm_index_interval.setSuffix(" m")
-        form.addRow("計曲線間隔:", self.bm_index_interval)
+        param_form.addRow("計曲線間隔:", self.bm_index_interval)
 
-        self.bm_label_mode = QComboBox(tab)
+        self.bm_label_mode = QComboBox(param_box)
         self.bm_label_mode.addItem("計曲線のみ", LABEL_INDEX)
         self.bm_label_mode.addItem("全等高線", LABEL_ALL)
         self.bm_label_mode.addItem("表示しない", LABEL_NONE)
         self.bm_label_mode.setToolTip("等高線に標高の数字を一定間隔で表示します。")
-        form.addRow("標高ラベル:", self.bm_label_mode)
+        param_form.addRow("標高ラベル:", self.bm_label_mode)
 
-        self.bm_extract_streams = QCheckBox("沢を抽出する", tab)
-        self.bm_extract_streams.setChecked(True)
-        self.bm_extract_streams.setToolTip("時間のかかる工程です。不要なときは外すと速くなります。")
-        form.addRow(self.bm_extract_streams)
-        self.bm_stream_threshold = QDoubleSpinBox(tab)
+        self.bm_stream_threshold = QDoubleSpinBox(param_box)
         self.bm_stream_threshold.setRange(0.1, 10000.0)
         self.bm_stream_threshold.setDecimals(1)
         self.bm_stream_threshold.setSingleStep(5.0)
@@ -572,9 +601,9 @@ class GeolRouteMapperDockWidget(
         self.bm_stream_threshold.setToolTip(
             "この集水面積（1 ha = 10,000 m²）以上の谷を沢として抽出します。DEM の解像度からセル数へ自動換算します。"
         )
-        form.addRow("集水面積閾値 (沢):", self.bm_stream_threshold)
+        param_form.addRow("集水面積閾値 (沢):", self.bm_stream_threshold)
 
-        self.bm_stream_min_slope = QDoubleSpinBox(tab)
+        self.bm_stream_min_slope = QDoubleSpinBox(param_box)
         self.bm_stream_min_slope.setRange(0.0, 30.0)
         self.bm_stream_min_slope.setDecimals(1)
         self.bm_stream_min_slope.setSingleStep(0.5)
@@ -583,42 +612,40 @@ class GeolRouteMapperDockWidget(
         self.bm_stream_min_slope.setToolTip(
             "この傾斜より緩い場所（平野部）の沢筋を除外します。0 で無効。"
         )
-        form.addRow("平地除外の傾斜閾値 (沢):", self.bm_stream_min_slope)
+        param_form.addRow("平地除外の傾斜閾値 (沢):", self.bm_stream_min_slope)
         for widget in (self.bm_stream_threshold, self.bm_stream_min_slope):
             self.bm_extract_streams.toggled.connect(widget.setEnabled)
 
-        self.bm_line_preset = QComboBox(tab)
+        self.bm_add_hillshade = QCheckBox(
+            "陰影起伏ラスタを追加（不透明度40%）", param_box
+        )
+        self.bm_add_hillshade.setChecked(False)
+        param_form.addRow(self.bm_add_hillshade)
+
+        self.bm_line_preset = QComboBox(param_box)
         self.bm_line_preset.addItems(list(LINE_PRESETS))
-        form.addRow("沢・道路の配色:", self.bm_line_preset)
-        self.bm_line_opacity = QSpinBox(tab)
+        param_form.addRow("沢・道路の配色:", self.bm_line_preset)
+
+        self.bm_line_opacity = QSpinBox(param_box)
         self.bm_line_opacity.setRange(0, 90)
         self.bm_line_opacity.setSingleStep(10)
         self.bm_line_opacity.setSuffix(" %")
         self.bm_line_opacity.setValue(round((1.0 - DEFAULT_LINE_OPACITY) * 100))
         self.bm_line_opacity.setToolTip("大きいほど薄く（下の地図が透けて）表示します。")
-        form.addRow("沢・道路の透明度:", self.bm_line_opacity)
+        param_form.addRow("沢・道路の透明度:", self.bm_line_opacity)
         self.bm_line_preset.currentIndexChanged.connect(self._apply_line_style)
         self.bm_line_opacity.valueChanged.connect(self._apply_line_style)
+        vbox.addWidget(param_box)
 
-        self.bm_add_hillshade = QCheckBox(
-            "陰影起伏ラスタを追加（不透明度40%）", tab
-        )
-        self.bm_add_hillshade.setChecked(False)
-        form.addRow(self.bm_add_hillshade)
-
-        self.bm_fetch_roads = QCheckBox("道路を取得する", tab)
-        self.bm_fetch_roads.setChecked(True)
-        form.addRow(self.bm_fetch_roads)
-        self.bm_road_source = QComboBox(tab)
-        self.bm_road_source.addItem("地理院（失敗時と国外は OSM）", "gsi")
-        self.bm_road_source.addItem("OSM（失敗時は地理院）", "osm")
-        _shrinkable(self.bm_road_source)
-        form.addRow("道路の取得元:", self.bm_road_source)
-
-        self.bm_to_export_btn = QPushButton("このベースマップをスマホへ出力（タブ3へ）", tab)
+        # Step 3: Next step shortcut
+        next_box = QGroupBox("Step 3: 生成後の持ち出し", tab)
+        next_layout = QVBoxLayout(next_box)
+        self.bm_to_export_btn = QPushButton("このベースマップをスマホへ出力（タブ3へ）", next_box)
         self.bm_to_export_btn.setToolTip("調査前の最短出力として、タブ 3 の出力セクションへ移動します。")
         self.bm_to_export_btn.clicked.connect(self._go_to_export_tab)
-        form.addRow(self.bm_to_export_btn)
+        next_layout.addWidget(self.bm_to_export_btn)
+        vbox.addWidget(next_box)
+        vbox.addStretch(1)
 
         return tab
 
@@ -800,30 +827,28 @@ class GeolRouteMapperDockWidget(
     def _build_structure_tab(self):
         tab = QWidget()
         vbox = QVBoxLayout(tab)
+        vbox.setSpacing(8)
 
-        top_form = QFormLayout()
-        self.st_model_name = QComboBox(tab)
-        self.st_model_name.setEditable(True)
-        self.st_model_name.setInsertPolicy(QComboBox.NoInsert)
-        self.st_model_name.addItems(trial_groups.MODEL_PRESETS)
-        self.st_model_name.setToolTip(
-            "仮説をまとめるグループ名（例: Monoclinic, Fold, FmA_Base）です。\n"
-            "レイヤパネルの Model_<名前> フォルダ分けや仮説の整理に使います。"
+        guide = QLabel(
+            "手順: Step 1 (一次データ入力) → Step 2 (解析方法) → Step 3 (出力設定) → 下の「作図」",
+            tab,
         )
-        top_form.addRow("モデル名 (グループ):", self.st_model_name)
+        guide.setWordWrap(True)
+        guide.setStyleSheet("color: palette(placeholder-text);")
+        vbox.addWidget(guide)
 
-        self.st_contour_interval = QDoubleSpinBox(tab)
-        self.st_contour_interval.setRange(1.0, 500.0)
-        self.st_contour_interval.setValue(10.0)
-        self.st_contour_interval.setSuffix(" m")
-        top_form.addRow("地層等高線間隔:", self.st_contour_interval)
+        # Step 1: Primary data input (coordinates, declination, outcrop data)
+        data_box = QGroupBox("Step 1: 一次データの入力（座標・露頭）", tab)
+        data_layout = QVBoxLayout(data_box)
+        data_form = QFormLayout()
 
-        self.st_coord_mode = QComboBox(tab)
+        self.st_coord_mode = QComboBox(data_box)
         self.st_coord_mode.addItem("緯度経度 (WGS84 / JGD2011)", COORD_LATLON)
         self.st_coord_mode.addItem("DEM の座標系 (X, Y: m)", COORD_PROJECTED)
         _shrinkable(self.st_coord_mode)
-        top_form.addRow("座標の入力:", self.st_coord_mode)
-        self.st_declination = QDoubleSpinBox(tab)
+        data_form.addRow("座標の入力:", self.st_coord_mode)
+
+        self.st_declination = QDoubleSpinBox(data_box)
         self.st_declination.setRange(-30.0, 30.0)
         self.st_declination.setDecimals(1)
         self.st_declination.setSingleStep(0.5)
@@ -832,38 +857,53 @@ class GeolRouteMapperDockWidget(
             "走向が磁北基準のとき、偏角を西偏を正で入力します（国土地理院の値）。\n"
             "クリノメーターで補正済みなら 0 にします。投影座標の真北とのずれは自動で補正します。"
         )
-        top_form.addRow("磁気偏角 (西偏):", self.st_declination)
-        self.st_coord_label = QLabel(tab)
+        data_form.addRow("磁気偏角 (西偏):", self.st_declination)
+        self.st_coord_label = QLabel(data_box)
         self.st_coord_label.setWordWrap(True)
-        top_form.addRow(self.st_coord_label)
+        data_form.addRow(self.st_coord_label)
 
         mode_row = QVBoxLayout()
         mode_row.setSpacing(4)
-        self.st_radio_planar = QRadioButton("平面（単斜）", tab)
-        self.st_radio_curved = QRadioButton("曲面（褶曲・複数露頭）", tab)
+        self.st_radio_planar = QRadioButton("単一露頭・走向線（平面）", data_box)
+        self.st_radio_curved = QRadioButton("複数露頭テーブル（曲面）", data_box)
         self.st_radio_planar.setChecked(True)
         mode_row.addWidget(self.st_radio_planar)
         mode_row.addWidget(self.st_radio_curved)
-        top_form.addRow("構造モード:", mode_row)
-        vbox.addLayout(top_form)
+        data_form.addRow("入力形式:", mode_row)
+        data_layout.addLayout(data_form)
 
-        # Stacked parameters for Planar vs Curved
-        self.st_stack = _CurrentPageStack(tab)
+        # Stacked primary data inputs for Planar vs Curved
+        self.st_stack = _CurrentPageStack(data_box)
         # Never taller than the visible page; spare space goes below the tab.
         self.st_stack.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         self.st_stack.addWidget(self._build_planar_page())
         self.st_stack.addWidget(self._build_curved_page())
+        data_layout.addWidget(self.st_stack)
+        vbox.addWidget(data_box)
+
+        # Step 2: Analysis method settings
+        method_box = QGroupBox("Step 2: 解析方法の設定", tab)
+        method_layout = QVBoxLayout(method_box)
+        self.pl_method_note = QLabel(
+            "単斜の平面（または選択中の走向線）として解析します。", method_box
+        )
+        self.pl_method_note.setWordWrap(True)
+        method_layout.addWidget(self.pl_method_note)
+        self.cv_method_panel = self._build_curved_method_panel(method_box)
+        method_layout.addWidget(self.cv_method_panel)
+        vbox.addWidget(method_box)
+
         self.st_radio_planar.toggled.connect(
             lambda checked: self._show_model_page(0 if checked else 1)
         )
         self._show_model_page(0)
-        vbox.addWidget(self.st_stack)
+
+        # Step 3: Output settings
         vbox.addWidget(self._build_range_box(tab))
         self._coord_mode = COORD_LATLON
         self.st_coord_mode.currentIndexChanged.connect(self._on_coord_mode_changed)
         self.st_dem_combo.layerChanged.connect(lambda *_: self._update_coord_widgets())
         self._update_coord_widgets()
-
 
         vbox.addWidget(self._build_hypothesis_box(tab))
         vbox.addWidget(self._build_profile_box(tab))
@@ -878,7 +918,7 @@ class GeolRouteMapperDockWidget(
         return box
 
     def _build_hypothesis_box(self, parent):
-        box = QGroupBox("仮説", parent)
+        box = QGroupBox("Step 4: 作図済み仮説の比較・管理（作図後に更新）", parent)
         layout = QVBoxLayout(box)
         self.st_hyp_tree = QTreeWidget(box)
         self.st_hyp_tree.setHeaderLabels(["モデル / 試行", "内容", "残す"])
@@ -938,6 +978,10 @@ class GeolRouteMapperDockWidget(
     def _show_model_page(self, index):
         self.st_stack.setCurrentIndex(index)
         self.st_stack.updateGeometry()
+        if hasattr(self, "pl_method_note"):
+            self.pl_method_note.setVisible(index == 0)
+        if hasattr(self, "cv_method_panel"):
+            self.cv_method_panel.setVisible(index == 1)
 
     def _build_run_row(self, parent):
         row = QHBoxLayout()
@@ -953,9 +997,27 @@ class GeolRouteMapperDockWidget(
         return row
 
     def _build_range_box(self, parent):
-        outer = QWidget(parent)
+        outer = QGroupBox("Step 3: 出力設定・計算範囲", parent)
         column = QVBoxLayout(outer)
-        column.setContentsMargins(0, 0, 0, 0)
+        column.setContentsMargins(6, 6, 6, 6)
+
+        out_form = QFormLayout()
+        self.st_model_name = QComboBox(outer)
+        self.st_model_name.setEditable(True)
+        self.st_model_name.setInsertPolicy(QComboBox.NoInsert)
+        self.st_model_name.addItems(trial_groups.MODEL_PRESETS)
+        self.st_model_name.setToolTip(
+            "仮説をまとめるグループ名（例: Monoclinic, Fold, FmA_Base）です。\n"
+            "レイヤパネルの Model_<名前> フォルダ分けや仮説の整理に使います。"
+        )
+        out_form.addRow("モデル名 (グループ):", self.st_model_name)
+
+        self.st_contour_interval = QDoubleSpinBox(outer)
+        self.st_contour_interval.setRange(1.0, 500.0)
+        self.st_contour_interval.setValue(10.0)
+        self.st_contour_interval.setSuffix(" m")
+        out_form.addRow("地層等高線間隔:", self.st_contour_interval)
+        column.addLayout(out_form)
         self.rg_range = self._make_range("計算する範囲", self.st_dem_combo, outer)
         self.rg_range.add_action(
             "ベースマップと同じ", lambda: self._use_basemap_extent(self.rg_range)
@@ -1058,7 +1120,7 @@ class GeolRouteMapperDockWidget(
                 canvas.unsetMapTool(tool)
 
     def _build_profile_box(self, parent):
-        box = self._collapsible("断面（選択中の仮説）", parent)
+        box = self._collapsible("Step 5: 断面プロファイル（作図後に表示）", parent)
         form = QFormLayout(box)
 
         def coord_spin():
@@ -1366,13 +1428,14 @@ class GeolRouteMapperDockWidget(
 
         return page
 
-    def _build_curved_page(self):
-        page = QWidget()
-        vbox = QVBoxLayout(page)
+    def _build_curved_method_panel(self, parent):
+        panel = QWidget(parent)
+        vbox = QVBoxLayout(panel)
+        vbox.setContentsMargins(0, 0, 0, 0)
 
         method_row = QHBoxLayout()
-        method_row.addWidget(QLabel("補間手法:", page))
-        self.cv_method_combo = QComboBox(page)
+        method_row.addWidget(QLabel("補間手法:", panel))
+        self.cv_method_combo = QComboBox(panel)
         self._method_base_labels = {}
         self._method_hints = {}
         for key, label, hint in CURVED_METHODS:
@@ -1388,15 +1451,15 @@ class GeolRouteMapperDockWidget(
         self.cv_method_combo.setMinimumContentsLength(16)
         method_row.addWidget(self.cv_method_combo, 1)
         vbox.addLayout(method_row)
-        self.cv_method_hint = QLabel(page)
+        self.cv_method_hint = QLabel(panel)
         self.cv_method_hint.setWordWrap(True)
         vbox.addWidget(self.cv_method_hint)
 
         smooth_form = QFormLayout()
         alpha_row = QHBoxLayout()
-        self.cv_alpha_slider = QSlider(Qt.Horizontal, page)
+        self.cv_alpha_slider = QSlider(Qt.Horizontal, panel)
         self.cv_alpha_slider.setRange(100, 600)
-        self.cv_alpha = QDoubleSpinBox(page)
+        self.cv_alpha = QDoubleSpinBox(panel)
         self.cv_alpha.setRange(0.1, 0.6)
         self.cv_alpha.setDecimals(3)
         self.cv_alpha.setSingleStep(0.05)
@@ -1417,16 +1480,16 @@ class GeolRouteMapperDockWidget(
         )
         self.cv_alpha_slider.setToolTip(tip)
         self.cv_alpha.setToolTip(tip)
-        alpha_label = QLabel("曲がり方 α:", page)
+        alpha_label = QLabel("曲がり方 α:", panel)
         smooth_form.addRow(alpha_label, alpha_row)
-        self.cv_sigma = QDoubleSpinBox(page)
+        self.cv_sigma = QDoubleSpinBox(panel)
         self.cv_sigma.setRange(0.3, 1.5)
         self.cv_sigma.setSingleStep(0.1)
         self.cv_sigma.setValue(SIGMA_DEFAULT)
         self.cv_sigma.setToolTip("大きいほど各露頭の影響が広がります（点間距離の中央値が基準）。")
-        sigma_label = QLabel("影響範囲 σ:", page)
+        sigma_label = QLabel("影響範囲 σ:", panel)
         smooth_form.addRow(sigma_label, self.cv_sigma)
-        self.cv_overlay = QCheckBox("α 違いの境界線も重ねる", page)
+        self.cv_overlay = QCheckBox("α 違いの境界線も重ねる", panel)
         self.cv_overlay.setToolTip(
             "α = 0.10（青）、0.33（緑）、0.60（橙）の地層境界線を同じ試行に追加します。\n"
             "線が離れる場所ほど形がデータで決まらないので、次の調査の候補になります。"
@@ -1452,10 +1515,10 @@ class GeolRouteMapperDockWidget(
                 self.st_stack.updateGeometry()
 
         tools = QHBoxLayout()
-        fit = QPushButton("点から面を求める", page)
+        fit = QPushButton("点から面を求める", panel)
         fit.setToolTip("表の 3 点以上に合う平面の走向・傾斜と、ステレオネットを表示します。")
         fit.clicked.connect(self._on_fit_plane)
-        self.cv_preview_btn = QPushButton("曲線の形を確認", page)
+        self.cv_preview_btn = QPushButton("曲線の形を確認", panel)
         self.cv_preview_btn.setToolTip("2 露頭を結ぶ断面で、現在の α や σ の形を表示します。")
         self.cv_preview_btn.clicked.connect(self._on_preview_curve)
         tools.addWidget(fit)
@@ -1464,6 +1527,11 @@ class GeolRouteMapperDockWidget(
 
         self.cv_method_combo.currentIndexChanged.connect(update_smooth_enabled)
         update_smooth_enabled()
+        return panel
+
+    def _build_curved_page(self):
+        page = QWidget()
+        vbox = QVBoxLayout(page)
 
         import_box = self._collapsible("点レイヤから読込", page)
         import_form = QFormLayout(import_box)
@@ -2897,9 +2965,18 @@ class GeolRouteMapperDockWidget(
     def _build_export_tab(self):
         tab = QWidget()
         vbox = QVBoxLayout(tab)
+        vbox.setSpacing(8)
 
-        # Tab 3-A: Lithology draft (cut-and-cross-cut)
-        lith_box = self._collapsible("岩相分布図の下書き作成（切った・切られた）", tab)
+        guide = QLabel(
+            "手順: 調査前は Step 2〜3 で出力 ／ 調査後は Step 1 で岩相図下書きを作成してから出力",
+            tab,
+        )
+        guide.setWordWrap(True)
+        guide.setStyleSheet("color: palette(placeholder-text);")
+        vbox.addWidget(guide)
+
+        # Step 1 (Tab 3-A): Lithology draft (cut-and-cross-cut)
+        lith_box = self._collapsible("Step 1: 岩相分布図の下書き作成（切った・切られた・任意）", tab)
         lith_layout = QVBoxLayout(lith_box)
 
         self.lt_stack_table = QTableWidget(0, 4, lith_box)
@@ -2956,10 +3033,14 @@ class GeolRouteMapperDockWidget(
         lith_layout.addWidget(self.lt_generate_btn)
         vbox.addWidget(lith_box)
 
-        # Vector batch export
-        gj_box = QGroupBox("ベクタ出力", tab)
+        # Step 2: Vector batch export
+        gj_box = QGroupBox("Step 2: 対象選択・ベクタ出力（GeoJSON / FlatGeobuf / CSV）", tab)
         gj_box.setToolTip("EPSG:4326、UTF-8、スタイル属性付きで出力します。")
         gj_layout = QVBoxLayout(gj_box)
+
+        choose = QPushButton("出力するレイヤを選ぶ…", gj_box)
+        choose.clicked.connect(self._choose_export_layers)
+        gj_layout.addWidget(choose)
 
         fmt_row = QHBoxLayout()
         fmt_row.addWidget(QLabel("出力形式:", gj_box))
@@ -2977,10 +3058,6 @@ class GeolRouteMapperDockWidget(
         dir_row.addWidget(dir_btn)
         gj_layout.addLayout(dir_row)
 
-        choose = QPushButton("出力するレイヤを選ぶ…", gj_box)
-        choose.clicked.connect(self._choose_export_layers)
-        gj_layout.addWidget(choose)
-
         self.ex_geojson_btn = QPushButton("表示中のベクタレイヤを出力", gj_box)
         _style_primary(self.ex_geojson_btn)
         self.ex_geojson_btn.clicked.connect(self._on_export_vector)
@@ -2991,8 +3068,8 @@ class GeolRouteMapperDockWidget(
         gj_layout.addWidget(gempy)
         vbox.addWidget(gj_box)
 
-        # MBTiles offline package export
-        mb_box = QGroupBox("MBTiles 出力", tab)
+        # Step 3: MBTiles offline package export
+        mb_box = QGroupBox("Step 3: オフライン地図タイル出力（MBTiles）", tab)
         mb_form = QFormLayout(mb_box)
 
         self.ex_range = self._make_range("出力する範囲", self.ex_mb_dem_combo, mb_box)
