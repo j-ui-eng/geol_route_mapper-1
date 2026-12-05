@@ -378,6 +378,16 @@ class GeolRouteMapperDockWidget(
         self.tabs.addTab(export_scroll, "3. 出力")
 
         layout.addWidget(self.tabs)
+        self.unsaved_warning_bar = QLabel(
+            "⚠ プロジェクト未保存のため、出力先は一時フォルダになります。先に保存をおすすめします。",
+            container,
+        )
+        self.unsaved_warning_bar.setWordWrap(True)
+        self.unsaved_warning_bar.setStyleSheet(
+            "background-color: #FFF8E1; color: #795548; padding: 4px 8px; "
+            "border: 1px solid #FFE082; border-radius: 3px;"
+        )
+        layout.addWidget(self.unsaved_warning_bar)
         layout.addLayout(self._build_review_row(container))
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(8)
@@ -3009,6 +3019,13 @@ class GeolRouteMapperDockWidget(
         mb_form.addRow(self.ex_mbtiles_btn)
 
         vbox.addWidget(mb_box)
+        self.ex_credit_reminder = QLabel(
+            "※ 出典・偏角リマインド: 道路データ（OpenStreetMap / 国土地理院ベクトルタイル）、"
+            "DEM の出典、磁気偏角の補正値を地図・報告書に明記してください。",
+            tab,
+        )
+        self.ex_credit_reminder.setWordWrap(True)
+        vbox.addWidget(self.ex_credit_reminder)
         vbox.addStretch(1)
         return tab
 

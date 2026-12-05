@@ -127,6 +127,32 @@ class LithologyDraftTest(unittest.TestCase):
         data = dock._lithology_stack_data()
         self.assertEqual([e["unit_name"] for e in data["stack"]], ["UnitB", "UnitA"])
 
+    def test_lithology_export_attaches_three_attributes_and_footer_warns(self):
+        from qgis.core import QgsFeature, QgsGeometry, QgsProject, QgsVectorLayer
+        from geol_route_mapper.core.exporter import export_layers_to_vector
+
+        layer = QgsVectorLayer("Polygon?crs=EPSG:6676&field=unit_name:string", "Lithology_Polygons", "memory")
+        feat = QgsFeature(layer.fields())
+        feat.setGeometry(QgsGeometry.fromWkt("POLYGON((0 0, 10 0, 10 10, 0 10, 0 0))"))
+        feat.setAttributes(["Fm_A"])
+        layer.dataProvider().addFeatures([feat])
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            paths = export_layers_to_vector([layer], tmp, driver_name="GeoJSON")
+            out = QgsVectorLayer(paths[0], "exported", "ogr")
+            names = {f.name() for f in out.fields()}
+            self.assertTrue({"unit_name", "fill_color", "line_certainty"}.issubset(names))
+
+        dock = GeolRouteMapperDockWidget(MagicMock())
+        self.addCleanup(sip.delete, dock)
+        QgsProject.instance().setFileName("")
+        dock._update_unsaved_warning()
+        self.assertFalse(dock.unsaved_warning_bar.isHidden())
+        QgsProject.instance().setFileName("C:/tmp/sample.qgz")
+        dock._update_unsaved_warning()
+        self.assertTrue(dock.unsaved_warning_bar.isHidden())
+        QgsProject.instance().setFileName("")
+
 
 if __name__ == "__main__":
     unittest.main()
