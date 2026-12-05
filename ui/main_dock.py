@@ -592,8 +592,17 @@ class GeolRouteMapperDockWidget(
         _shrinkable(self.bm_road_source)
         form.addRow("道路の取得元:", self.bm_road_source)
 
+        self.bm_to_export_btn = QPushButton("このベースマップをスマホへ出力（タブ3へ）", tab)
+        self.bm_to_export_btn.setToolTip("調査前の最短出力として、タブ 3 の出力セクションへ移動します。")
+        self.bm_to_export_btn.clicked.connect(self._go_to_export_tab)
+        form.addRow(self.bm_to_export_btn)
 
         return tab
+
+    def _go_to_export_tab(self):
+        """Switch to Tab 3 and focus the export section."""
+        self.tabs.setCurrentIndex(2)
+        self.ex_geojson_btn.setFocus()
 
     def _apply_line_style(self, *_):
         apply_line_style(
