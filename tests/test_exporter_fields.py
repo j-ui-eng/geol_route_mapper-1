@@ -50,6 +50,16 @@ class ExporterFieldTest(unittest.TestCase):
         self.assertIn("stroke_color", names)
         self.assertIn("stroke_width", names)
         self.assertIn("stratum_name", names)
+        self.assertNotIn("fill_color", names)
+
+    def test_polygon_layer_includes_fill_color_for_geotrail(self):
+        layer = QgsVectorLayer("Polygon?crs=EPSG:32654&field=id:integer", "poly", "memory")
+        clone = exporter._clone_with_style_attributes(layer, stratum_name="Fm_A")
+        names = [f.name() for f in clone.fields()]
+        self.assertIn("stroke_color", names)
+        self.assertIn("fill_color", names)
+        self.assertIn("stroke_width", names)
+        self.assertIn("stratum_name", names)
 
 
 if __name__ == "__main__":

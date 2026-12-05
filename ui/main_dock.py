@@ -2084,7 +2084,11 @@ class GeolRouteMapperDockWidget(
         try:
             target = ensure_projected_dem(dem, iface=self.iface).crs()
             outcrops, skipped, overturned = read_geotrail_outcrops(
-                layer, features, target, lambda x, y: sample_dem(dem, x, y, target)
+                layer,
+                features,
+                target,
+                lambda x, y: sample_dem(dem, x, y, target),
+                include_metadata=True,
             )
         except Exception as exc:
             log_error("GeoTrail import failed", exc)

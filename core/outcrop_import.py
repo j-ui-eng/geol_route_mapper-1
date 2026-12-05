@@ -12,8 +12,8 @@ FIELD_CANDIDATES = {
     "strike": ("strike", "走向"),
     "dip": ("dip", "傾斜"),
     "attitude": ("attitude", "姿勢", "走向傾斜"),
-    "raw_lithology": ("raw_lith", "lithology", "rock", "観察岩相", "岩相"),
-    "unit_label": ("unit", "formation", "stratum", "地層名", "ユニット"),
+    "raw_lithology": ("raw_lithology", "raw_lith", "lithology", "rock_name", "rock", "観察岩相", "岩相"),
+    "unit_label": ("unit_label", "unit", "unit_id", "formation", "stratum", "地層名", "ユニット"),
     "role": ("role", "point_type", "種別"),
 }
 

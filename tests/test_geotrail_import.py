@@ -62,6 +62,18 @@ class TestGeoTrailImport(unittest.TestCase):
         self.assertIn("版がない", check_schema(self.names, [None])[1][0])
         self.assertIsNotNone(check_schema(["rhr_strike", "dip"], ["1.0"])[0])
 
+    def test_include_metadata_reads_unit_id_and_role(self):
+        outcrops, _, _ = read_geotrail_outcrops(
+            self.layer,
+            self.features,
+            QgsCoordinateReferenceSystem("EPSG:6676"),
+            lambda x, y: 100.0,
+            include_metadata=True,
+        )
+        self.assertEqual(len(outcrops[0]), 6)
+        self.assertEqual(outcrops[0][5]["unit_label"], "U1")
+        self.assertEqual(outcrops[0][5]["role"], "boundary")
+
 
 if __name__ == "__main__":
     unittest.main()

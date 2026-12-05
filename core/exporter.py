@@ -50,9 +50,11 @@ def _sanitize_filename(name):
 
 
 def _extract_layer_style_attrs(layer, stratum_name=None):
-    """Extract stroke color, stroke width, and stratum name from a vector layer."""
+    """Extract stroke color, fill color, stroke width, and stratum name from a vector layer."""
     color_hex = "#333333"
+    fill_hex = "#14b8a6"
     width_val = 0.5
+    is_polygon = layer.geometryType() == QgsWkbTypes.PolygonGeometry
     renderer = layer.renderer()
     if renderer is not None:
         sym = None
@@ -64,17 +66,29 @@ def _extract_layer_style_attrs(layer, stratum_name=None):
                 sym = children[0].symbol()
         if sym is not None:
             try:
-                color_hex = sym.color().name()
+                sym_color = sym.color().name()
+                if is_polygon:
+                    fill_hex = sym_color
+                    color_hex = sym_color
+                    if hasattr(sym, "symbolLayerCount") and sym.symbolLayerCount() > 0:
+                        sl = sym.symbolLayer(0)
+                        if hasattr(sl, "strokeColor"):
+                            color_hex = sl.strokeColor().name()
+                        if hasattr(sl, "strokeWidth"):
+                            width_val = float(sl.strokeWidth())
+                else:
+                    color_hex = sym_color
             except Exception:
                 pass
-            try:
-                if hasattr(sym, "width"):
-                    width_val = float(sym.width())
-            except Exception:
-                pass
+            if not is_polygon:
+                try:
+                    if hasattr(sym, "width"):
+                        width_val = float(sym.width())
+                except Exception:
+                    pass
 
     resolved_name = stratum_name if stratum_name is not None else layer.name()
-    return str(color_hex), float(width_val), str(resolved_name)
+    return str(color_hex), str(fill_hex), float(width_val), str(resolved_name)
 
 
 def _clone_with_style_attributes(layer, stratum_name=None):
@@ -84,11 +98,14 @@ def _clone_with_style_attributes(layer, stratum_name=None):
     mem_layer.setCrs(layer.crs())  # also a CRS without an authority id
     prov = mem_layer.dataProvider()
 
+    is_polygon = layer.geometryType() == QgsWkbTypes.PolygonGeometry
     existing_fields = list(layer.fields())
     existing_names = {f.name() for f in existing_fields}
     new_fields = list(existing_fields)
     if "stroke_color" not in existing_names:
         new_fields.append(_make_field("stroke_color", "string", 16))
+    if is_polygon and "fill_color" not in existing_names:
+        new_fields.append(_make_field("fill_color", "string", 16))
     if "stroke_width" not in existing_names:
         new_fields.append(_make_field("stroke_width", "double"))
     if "stratum_name" not in existing_names:
@@ -109,7 +126,7 @@ def _clone_with_style_attributes(layer, stratum_name=None):
     prov.addAttributes(new_fields)
     mem_layer.updateFields()
 
-    color_hex, width_val, s_name = _extract_layer_style_attrs(
+    color_hex, fill_hex, width_val, s_name = _extract_layer_style_attrs(
         layer, stratum_name=stratum_name
     )
     target_fields = mem_layer.fields()
@@ -120,6 +137,8 @@ def _clone_with_style_attributes(layer, stratum_name=None):
         for f in existing_fields:
             dst_feat.setAttribute(f.name(), src_feat[f.name()])
         dst_feat.setAttribute("stroke_color", color_hex)
+        if is_polygon:
+            dst_feat.setAttribute("fill_color", fill_hex)
         dst_feat.setAttribute("stroke_width", width_val)
         dst_feat.setAttribute("stratum_name", s_name)
         if credit:
