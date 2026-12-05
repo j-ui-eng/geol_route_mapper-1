@@ -102,7 +102,7 @@ def _geotrail_metadata(feature, names):
             raw_lith = _text(feature[col]).strip()
             break
     unit_lbl = ""
-    for col in ("unit_label", "unit_id"):
+    for col in ("unit_label", "formation_name", "unit_id"):
         if col in names and _text(feature[col]).strip():
             unit_lbl = _text(feature[col]).strip()
             break
