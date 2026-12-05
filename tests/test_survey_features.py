@@ -220,6 +220,10 @@ class DockToolsTest(unittest.TestCase):
         self.dock.bm_to_export_btn.click()
         self.assertEqual(self.dock.tabs.currentIndex(), 2)
 
+        self.dock.bm_contour_interval.setValue(25.0)
+        self.dock.st_sync_interval_btn.click()
+        self.assertEqual(self.dock.st_contour_interval.value(), 25.0)
+
     def test_unified_outcrop_table_roles_check_and_import_metadata(self):
         from qgis.PyQt.QtWidgets import QTableWidgetItem
         from geol_route_mapper.core.outcrop_import import guess_fields

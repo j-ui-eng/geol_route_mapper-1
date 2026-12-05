@@ -1012,11 +1012,21 @@ class GeolRouteMapperDockWidget(
         )
         out_form.addRow("モデル名 (グループ):", self.st_model_name)
 
+        interval_row = QHBoxLayout()
         self.st_contour_interval = QDoubleSpinBox(outer)
         self.st_contour_interval.setRange(1.0, 500.0)
         self.st_contour_interval.setValue(10.0)
         self.st_contour_interval.setSuffix(" m")
-        out_form.addRow("地層等高線間隔:", self.st_contour_interval)
+        self.st_sync_interval_btn = QPushButton("ベースマップと同じ", outer)
+        self.st_sync_interval_btn.setToolTip(
+            "Tab 1 の主曲線間隔と同じ値に揃えます（地形等高線と地層境界の交点で一致します）。"
+        )
+        self.st_sync_interval_btn.clicked.connect(
+            lambda: self.st_contour_interval.setValue(self.bm_contour_interval.value())
+        )
+        interval_row.addWidget(self.st_contour_interval, 1)
+        interval_row.addWidget(self.st_sync_interval_btn)
+        out_form.addRow("地層等高線間隔:", interval_row)
         column.addLayout(out_form)
         self.rg_range = self._make_range("計算する範囲", self.st_dem_combo, outer)
         self.rg_range.add_action(
