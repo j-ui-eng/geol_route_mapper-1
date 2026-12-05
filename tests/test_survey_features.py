@@ -257,6 +257,18 @@ class DockToolsTest(unittest.TestCase):
         pts2, _ = self.dock._read_curved_rows(require_attitudes=True)
         self.assertEqual(len(pts2), 1)
 
+        with patch.object(
+            self.dock,
+            "_read_point_features",
+            return_value=([(100.0, 200.0, 500.0, 30.0, 40.0, {"role": "boundary"})], [], None),
+        ):
+            layer = MagicMock()
+            layer.selectedFeatures.return_value = [MagicMock()]
+            self.dock.pl_import_layer = MagicMock()
+            self.dock.pl_import_layer.currentLayer.return_value = layer
+            self.dock._on_import_planar()
+            self.assertEqual(self.dock.pl_z0.value(), 500.0)
+
     def test_method_guide_updates_badges_and_tooltips(self):
         from qgis.PyQt.QtCore import Qt
         from qgis.PyQt.QtWidgets import QTableWidgetItem

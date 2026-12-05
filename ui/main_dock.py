@@ -806,8 +806,11 @@ class GeolRouteMapperDockWidget(
         self.st_model_name.setEditable(True)
         self.st_model_name.setInsertPolicy(QComboBox.NoInsert)
         self.st_model_name.addItems(trial_groups.MODEL_PRESETS)
-        self.st_model_name.setToolTip("一覧から選びます。新しい名前も入力できます。")
-        top_form.addRow("モデル:", self.st_model_name)
+        self.st_model_name.setToolTip(
+            "仮説をまとめるグループ名（例: Monoclinic, Fold, FmA_Base）です。\n"
+            "レイヤパネルの Model_<名前> フォルダ分けや仮説の整理に使います。"
+        )
+        top_form.addRow("モデル名 (グループ):", self.st_model_name)
 
         self.st_contour_interval = QDoubleSpinBox(tab)
         self.st_contour_interval.setRange(1.0, 500.0)
@@ -1902,7 +1905,7 @@ class GeolRouteMapperDockWidget(
                 level=Qgis.Warning,
             )
             return
-        x, y, z, strike, dip = outcrops[0]
+        x, y, z, strike, dip = outcrops[0][:5]
         first, second = self._coord_texts(x, y, crs)
         if self._coord_mode == COORD_LATLON:
             self.pl_lat.setText(first)
