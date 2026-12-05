@@ -215,6 +215,11 @@ class DockToolsTest(unittest.TestCase):
     def test_arc_method_is_offered(self):
         self.assertGreaterEqual(self.dock.cv_method_combo.findData("busk_arc"), 0)
 
+    def test_tab1_shortcut_jumps_to_export_tab(self):
+        self.dock.tabs.setCurrentIndex(0)
+        self.dock.bm_to_export_btn.click()
+        self.assertEqual(self.dock.tabs.currentIndex(), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
