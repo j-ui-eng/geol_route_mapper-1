@@ -106,6 +106,8 @@ class RangeSelector(QgsCollapsibleGroupBox):
 
     def apply_numbers(self):
         """Set the extent from the typed corners. Returns True on success."""
+        for field in self.fields:
+            field.setStyleSheet("")
         try:
             for first, second in ((0, 1), (2, 3)):
                 self._split(first, second)
@@ -125,6 +127,10 @@ class RangeSelector(QgsCollapsibleGroupBox):
             if not (west < east and south < north):
                 raise ValueError("南西の角は北東の角より小さい値にしてください。")
         except ValueError as exc:
+            bad = [f for f in self.fields if not f.text().strip()] or list(self.fields)
+            for field in bad:
+                field.setStyleSheet("border: 1.5px solid #D32F2F; background-color: #FFEBEE;")
+            bad[0].setFocus()
             notify_user(self.iface, "GeolRouteMapper", f"範囲の指定: {exc}", level=Qgis.Warning)
             return False
         self.set_extent((QgsRectangle(west, south, east, north), authid))
