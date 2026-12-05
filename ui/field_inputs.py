@@ -139,6 +139,7 @@ class FieldInputMixin:
         self.rg_range.changed.connect(self._update_run_status)
         self.visibilityChanged.connect(self._refresh_markers)
         self._restore_inputs()
+        self._load_lithology_stack()
         self._update_run_status()
 
     def _on_input_edited(self, *_):
@@ -251,6 +252,7 @@ class FieldInputMixin:
         # Never carry one project's outcrops into another.
         self._reset_inputs()
         self._restore_inputs()
+        self._load_lithology_stack()
         self.sync_hypothesis_groups()
 
     def _reset_inputs(self, *_):
