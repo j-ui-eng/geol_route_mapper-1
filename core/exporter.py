@@ -98,6 +98,14 @@ def _clone_with_style_attributes(layer, stratum_name=None):
     if credit and "attribution" not in existing_names:
         new_fields.append(_make_field("attribution", "string", 254))
 
+    is_lithology = layer.name().startswith("Lithology_") or bool(
+        existing_names & {"unit_name", "fill_color", "line_certainty"}
+    )
+    if is_lithology:
+        for fname, flen in (("unit_name", 128), ("fill_color", 16), ("line_certainty", 32)):
+            if fname not in existing_names:
+                new_fields.append(_make_field(fname, "string", flen))
+
     prov.addAttributes(new_fields)
     mem_layer.updateFields()
 
@@ -116,6 +124,13 @@ def _clone_with_style_attributes(layer, stratum_name=None):
         dst_feat.setAttribute("stratum_name", s_name)
         if credit:
             dst_feat.setAttribute("attribution", credit)
+        if is_lithology:
+            if "unit_name" not in existing_names:
+                dst_feat.setAttribute("unit_name", s_name)
+            if "fill_color" not in existing_names:
+                dst_feat.setAttribute("fill_color", color_hex)
+            if "line_certainty" not in existing_names:
+                dst_feat.setAttribute("line_certainty", "solid")
         feats.append(dst_feat)
 
     if feats:
