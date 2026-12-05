@@ -257,6 +257,22 @@ class DockToolsTest(unittest.TestCase):
         pts2, _ = self.dock._read_curved_rows(require_attitudes=True)
         self.assertEqual(len(pts2), 1)
 
+    def test_method_guide_updates_badges_and_tooltips(self):
+        from qgis.PyQt.QtCore import Qt
+        from qgis.PyQt.QtWidgets import QTableWidgetItem
+
+        # 2 boundary points with attitudes -> two_point_hermite is [推奨]
+        for r in range(2):
+            self.dock.cv_table.setItem(r, 0, QTableWidgetItem(str(100 + r * 50)))
+            self.dock.cv_table.setItem(r, 1, QTableWidgetItem(str(200 + r * 50)))
+            self.dock.cv_table.setItem(r, 3, QTableWidgetItem("30"))
+        self.dock._update_run_status()
+        idx_2pt = self.dock.cv_method_combo.findData("two_point_hermite")
+        idx_tp = self.dock.cv_method_combo.findData("thin_plate")
+        self.assertIn("[推奨]", self.dock.cv_method_combo.itemText(idx_2pt))
+        self.assertIn("[条件不足]", self.dock.cv_method_combo.itemText(idx_tp))
+        self.assertIn("3 点以上", self.dock.cv_method_combo.itemData(idx_tp, Qt.ToolTipRole))
+
 
 if __name__ == "__main__":
     unittest.main()

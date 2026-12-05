@@ -1352,7 +1352,11 @@ class GeolRouteMapperDockWidget(
         method_row = QHBoxLayout()
         method_row.addWidget(QLabel("補間手法:", page))
         self.cv_method_combo = QComboBox(page)
+        self._method_base_labels = {}
+        self._method_hints = {}
         for key, label, hint in CURVED_METHODS:
+            self._method_base_labels[key] = label
+            self._method_hints[key] = hint
             self.cv_method_combo.addItem(label, key)
             self.cv_method_combo.setItemData(
                 self.cv_method_combo.count() - 1, f"{hint}（{key}）", Qt.ToolTipRole
