@@ -2,7 +2,9 @@
 """GeoTrail structure points are selected by the exchange rules (T-066, T-067)."""
 
 import os
+import tempfile
 import unittest
+import zipfile
 
 # Reuses the QGIS bootstrap of the main structure tests.
 try:
@@ -10,10 +12,11 @@ try:
 except ImportError:
     from tests.test_structure_modeler import _create_v_valley_dem  # noqa: F401
 
-from qgis.core import QgsCoordinateReferenceSystem, QgsVectorLayer
+from qgis.core import QgsCoordinateReferenceSystem, QgsProject, QgsVectorLayer
 
 from geol_route_mapper.core.geotrail_import import (
     check_schema,
+    import_geotrail_package,
     is_geotrail,
     read_geotrail_outcrops,
 )
@@ -73,6 +76,41 @@ class TestGeoTrailImport(unittest.TestCase):
         self.assertEqual(len(outcrops[0]), 6)
         self.assertEqual(outcrops[0][5]["unit_label"], "U1")
         self.assertEqual(outcrops[0][5]["role"], "boundary")
+
+    def test_import_geotrail_zip_creates_single_group_with_all_layers(self):
+        empty_fc = '{"type":"FeatureCollection","features":[]}'
+        with open(SAMPLE, "r", encoding="utf-8") as f:
+            structures_fc = f.read()
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            zip_path = os.path.join(tmp, "sample_export.zip")
+            with zipfile.ZipFile(zip_path, "w") as zf:
+                zf.writestr("sample_01_routes.geojson", empty_fc)
+                zf.writestr("sample_02_outcrops.geojson", empty_fc)
+                zf.writestr("sample_03_structures.geojson", structures_fc)
+                zf.writestr("sample_04_samples.geojson", empty_fc)
+
+            proj = QgsProject()
+            try:
+                extract_dir = os.path.join(tmp, "extracted")
+                res = import_geotrail_package(zip_path, project=proj, extract_dir=extract_dir)
+                self.assertEqual(res["group_name"], "GeoTrail_Exchange sample")
+                self.assertEqual(len(res["layers"]), 4)
+                self.assertIsNotNone(res["structures_layer"])
+                group = proj.layerTreeRoot().findGroup("GeoTrail_Exchange sample")
+                self.assertIsNotNone(group)
+                names = [child.layer().name() for child in group.children()]
+                self.assertEqual(
+                    names,
+                    [
+                        "sample_03_structures",
+                        "sample_04_samples",
+                        "sample_02_outcrops",
+                        "sample_01_routes",
+                    ],
+                )
+            finally:
+                proj.removeAllMapLayers()
+                proj.clear()
 
 
 if __name__ == "__main__":
