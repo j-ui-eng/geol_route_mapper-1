@@ -453,21 +453,66 @@ class FieldInputMixin:
         if not self._restoring and self.st_model_name.currentText() in MODE_NAMES:
             self.st_model_name.setCurrentText(MODE_NAMES[0 if planar else 1])
 
+    def _table_stats(self):
+        """Return (boundary_count, dip_only_count, attitude_count) for enabled rows."""
+        boundary = dip_only = attitudes = 0
+        for r in range(self.cv_table.rowCount()):
+            if not self._row_enabled(r):
+                continue
+            if not (self._cell(r, 0).strip() and self._cell(r, 1).strip()):
+                continue
+            if self._row_role(r) == "dip_only":
+                dip_only += 1
+            else:
+                boundary += 1
+            if self._cell(r, 3).strip():
+                attitudes += 1
+        return boundary, dip_only, attitudes
+
     def _table_count(self):
-        return sum(
-            1
-            for r in range(self.cv_table.rowCount())
-            if self._cell(r, 0).strip() and self._cell(r, 1).strip()
+        boundary, dip_only, _ = self._table_stats()
+        return boundary + dip_only
+
+    def _method_badge_and_tip(self, key, hint, boundary, dip_only, attitudes):
+        """Return (badge, tooltip, problem) for a curved method."""
+        total = boundary + dip_only
+        if total == 0:
+            return "", f"{hint}（{key}）", ""
+        count_for_check = boundary if boundary else total
+        problem = method_problem(key, count_for_check)
+        if problem:
+            return "[条件不足]", f"{problem}\n{hint}（{key}）", problem
+        recommended = (
+            (key == "two_point_hermite" and boundary == 2 and attitudes >= 2)
+            or (key in ("dip_constrained", "hermite_rbf") and attitudes >= 1 and (dip_only >= 1 or boundary != 2))
+            or (key == "thin_plate" and boundary >= 3 and attitudes == 0)
         )
+        badge = "[推奨]" if recommended else "[利用可]"
+        return badge, f"{badge} {hint}（{key}）", ""
 
     def _update_method_choices(self):
-        """Disable methods the entered outcrops cannot use; return the problem."""
-        count = self._table_count()
+        """Update method badges, tooltips, and enabled state from table rows."""
+        boundary, dip_only, attitudes = self._table_stats()
+        total = boundary + dip_only
         model = self.cv_method_combo.model()
+        current_problem = ""
         for index in range(self.cv_method_combo.count()):
-            usable = not count or not method_problem(self.cv_method_combo.itemData(index), count)
-            model.item(index).setEnabled(usable)
-        return method_problem(self.cv_method_combo.currentData(), count) if count else ""
+            key = self.cv_method_combo.itemData(index)
+            base_label = getattr(self, "_method_base_labels", {}).get(
+                key, self.cv_method_combo.itemText(index).split(" [", 1)[0]
+            )
+            hint = getattr(self, "_method_hints", {}).get(key, "")
+            badge, tip, problem = self._method_badge_and_tip(
+                key, hint, boundary, dip_only, attitudes
+            )
+            model.item(index).setEnabled(not total or not problem)
+            self.cv_method_combo.setItemText(
+                index, f"{base_label} {badge}" if badge else base_label
+            )
+            self.cv_method_combo.setItemData(index, tip, Qt.ToolTipRole)
+            if index == self.cv_method_combo.currentIndex():
+                current_problem = problem
+        return current_problem
 
     # -- paste and clear -------------------------------------------------
     def eventFilter(self, watched, event):
