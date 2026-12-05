@@ -8,6 +8,7 @@ from qgis.PyQt.QtGui import QIcon
 from qgis.PyQt.QtWidgets import QAction
 from qgis.core import Qgis, QgsMessageLog
 
+from .core.api import GeolRouteMapperAPI
 from .core.utils import LOG_TAG
 from .ui.main_dock import GeolRouteMapperDockWidget
 
@@ -27,6 +28,7 @@ class GeolRouteMapperPlugin:
         self.iface = iface
         self.action = None
         self.dock_widget = None
+        self.api = GeolRouteMapperAPI(self)
 
     def initGui(self):
         """Create menu entries, toolbar icons, and dock widget."""
