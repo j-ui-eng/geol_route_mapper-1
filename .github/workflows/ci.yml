@@ -15,5 +15,7 @@ jobs:
       PYTHONPATH: /usr/share/qgis/python:/usr/share/qgis/python/plugins
     steps:
       - uses: actions/checkout@v4
+      - name: Install test dependencies
+        run: apt-get update && apt-get install -y python3-scipy python3-matplotlib
       - name: Run unit tests
         run: xvfb-run -a python3 -m unittest discover -s tests -v
