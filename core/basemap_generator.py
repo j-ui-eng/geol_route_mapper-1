@@ -59,6 +59,21 @@ LINE_PRESETS = {
 }
 DEFAULT_LINE_OPACITY = 0.4  # 60 % transparent
 
+# name -> contour colour; the first one is the default. All stay readable as
+# label text on a white buffer.
+CONTOUR_COLOURS = {
+    "黒": "#000000",
+    "濃灰": "#404040",
+    "灰": "#808080",
+    "茶": "#8B5A2B",
+    "焦茶": "#5C3A1E",
+    "黄土": "#B8732E",
+    "赤茶": "#A0392E",
+    "緑": "#2E7D32",
+    "紺": "#1F3A68",
+    "紫": "#6A3D9A",
+}
+
 LOCAL_ROAD_FILE_FILTER = (
     "Vector Files (*.geojson *.json *.gml *.gpkg *.shp *.fgb);;All Files (*)"
 )
@@ -840,3 +855,28 @@ def apply_line_style(preset, opacity, project=None):
         layer.triggerRepaint()
         changed += 1
     return changed
+
+
+def apply_contour_colour(name, project=None):
+    """Recolour the basemap's contour lines and elevation labels in place."""
+    colour = QColor(CONTOUR_COLOURS[name])
+    group = (project or QgsProject.instance()).layerTreeRoot().findGroup(BASEMAP_GROUP_NAME)
+    if group is None:
+        return
+    for node in group.findLayers():
+        layer = node.layer()
+        if layer is None or not layer.name().startswith("Contours"):
+            continue
+        renderer = layer.renderer().clone()
+        for rule in renderer.rootRule().children():
+            rule.symbol().setColor(colour)
+        layer.setRenderer(renderer)
+        if layer.labeling() is not None:
+            labeling = layer.labeling().clone()
+            for rule in labeling.rootRule().children():
+                settings = rule.settings()
+                text_format = settings.format()
+                text_format.setColor(colour)
+                settings.setFormat(text_format)
+            layer.setLabeling(labeling)
+        layer.triggerRepaint()

@@ -8,6 +8,7 @@ import shutil
 import tempfile
 
 from qgis.PyQt.QtCore import QSettings, Qt
+from qgis.PyQt.QtGui import QColor, QIcon, QPixmap
 from qgis.PyQt.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -60,7 +61,9 @@ from ..core.basemap_generator import (
     LABEL_NONE,
     LOCAL_ROAD_FILE_FILTER,
     DEFAULT_LINE_OPACITY,
+    CONTOUR_COLOURS,
     LINE_PRESETS,
+    apply_contour_colour,
     apply_line_style,
     create_basemap_groups,
     area_ha_to_cells,
@@ -586,6 +589,14 @@ class GeolRouteMapperDockWidget(
         self.bm_label_mode.setToolTip("等高線に標高の数字を一定間隔で表示します。")
         param_form.addRow("標高ラベル:", self.bm_label_mode)
 
+        self.bm_contour_colour = QComboBox(param_box)
+        for name, colour in CONTOUR_COLOURS.items():
+            swatch = QPixmap(14, 14)
+            swatch.fill(QColor(colour))
+            self.bm_contour_colour.addItem(QIcon(swatch), name)
+        self.bm_contour_colour.currentIndexChanged.connect(self._apply_contour_colour)
+        param_form.addRow("等高線の色:", self.bm_contour_colour)
+
         self.bm_stream_threshold = QDoubleSpinBox(param_box)
         self.bm_stream_threshold.setRange(0.1, 10000.0)
         self.bm_stream_threshold.setDecimals(1)
@@ -656,6 +667,11 @@ class GeolRouteMapperDockWidget(
         apply_line_style(
             self.bm_line_preset.currentText(), 1.0 - self.bm_line_opacity.value() / 100.0
         )
+
+    def _apply_contour_colour(self, *_):
+        # Loading a project must not repaint its layers: they keep their own style.
+        if not getattr(self, "_restoring", False):
+            apply_contour_colour(self.bm_contour_colour.currentText())
 
     def _remember_basemap_extent(self, proj_dem):
         rect = proj_dem.extent()
@@ -794,6 +810,7 @@ class GeolRouteMapperDockWidget(
                 hillshade_layer=hillshade,
             )
             self._apply_line_style()
+            self._apply_contour_colour()
             self._remember_basemap_extent(proj_dem)
             clock.lap("保存と表示")
             log_info(f"Basemap timing: {clock.text()}")

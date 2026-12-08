@@ -46,6 +46,7 @@ SAVED_WIDGETS = (
     "bm_contour_interval",
     "bm_index_interval",
     "bm_label_mode",
+    "bm_contour_colour",
     "bm_stream_threshold",
     "bm_stream_min_slope",
     "bm_add_hillshade",

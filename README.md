@@ -18,7 +18,7 @@ Road source: if OpenStreetMap fails, GSI vector tiles (experimental, Japan only)
 1. **Automated Survey Basemap Generation (`core/basemap_generator.py`)**
    - Automatically reprojects geographic-CRS DEMs to the local WGS 84 UTM zone (`ensure_projected_dem()`).
    - Generates styled contours (`gdal:contour` + `QgsRuleBasedRenderer` for 50 m index / 10 m intermediate contours), hillshade (`gdal:hillshade`, 40% opacity), GRASS stream networks (`r.fill.dir` → `r.watershed` → `r.to.vect` with sink-filled DEM caching), and OSM roads via Overpass API (retries a mirror on failure, then falls back to a local GeoJSON / GML / GeoPackage / Shapefile / FlatGeobuf file, clipped to the DEM extent and converted to the DEM CRS). Streams can skip flat plains (slope threshold, default 2°), and contours carry periodic elevation labels (index only / all / none).
-   - Adds one `Basemap` group (roads, streams, contours, hillshade from top); stream and road colours and opacity can be changed afterwards.
+   - Adds one `Basemap` group (roads, streams, contours, hillshade from top); the contour colour (ten presets, black by default, applied to the elevation labels too) and the stream and road colours and opacity can be changed afterwards.
 
 2. **Geological Structure Modeling & Hypothesis Comparison (`core/structure_modeler.py`)**
    - **Planar (monoclinal) model**: Computes stratum elevation $Z_{\text{stratum}}(x, y)$ from a reference outcrop $(x_0, y_0, z_0)$ and Right-Hand Rule (RHR) strike (`0–360°`) & dip (`0–90°`), guarding against horizontal/vertical singularities.
@@ -38,7 +38,7 @@ The same steps are shown in the panel via the **"使い方 / DEM の追加方法
 1. **Get a DEM**: GSI "Fundamental Geospatial Data – DEM" (Japan, 5 m / 10 m; JPGIS (GML) must be converted to GeoTIFF), or JAXA ALOS AW3D30 / Copernicus DEM (GeoTIFF). Combine several tiles with *Build Virtual Raster*.
 2. **Add it to QGIS**: **Layer → Add Layer → Add Raster Layer** (`Ctrl+Shift+R`), then check the CRS and value range in the layer properties.
 3. **CRS**: a geographic-CRS (degrees) DEM is reprojected to UTM automatically; no preparation is needed.
-4. **Generate**: pick the DEM under "入力DEM", set the intervals, stream threshold, flat-terrain slope threshold and elevation labels, then press "ベースマップを生成".
+4. **Generate**: pick the DEM under "入力DEM", set the intervals, stream threshold, flat-terrain slope threshold, elevation labels and contour colour, then press "ベースマップを生成".
 
 A detailed field workflow with Mermaid diagrams is in the [Japanese README](README.ja.md#地質調査のワークフロー).
 

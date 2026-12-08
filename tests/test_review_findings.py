@@ -19,7 +19,12 @@ from geol_route_mapper.core.attitude import (
     parts_from_rhr,
     rhr_from_parts,
 )
-from geol_route_mapper.core.basemap_generator import apply_line_style, create_basemap_groups
+from geol_route_mapper.core.basemap_generator import (
+    CONTOUR_COLOURS,
+    apply_line_style,
+    create_basemap_groups,
+    style_contour_layer,
+)
 from geol_route_mapper.ui.main_dock import GeolRouteMapperDockWidget
 
 
@@ -69,6 +74,27 @@ class TestDock(unittest.TestCase):
         self.assertAlmostEqual(streams.opacity(), 0.4)
         self.assertEqual(streams.renderer().symbol().color().name(), "#5b9bd5")
         self.assertAlmostEqual(contours.opacity(), 1.0)
+
+    def test_contour_colour_applies_and_is_saved(self):
+        contours = QgsVectorLayer(
+            "LineString?crs=EPSG:6676&field=ELEV:double", "Contours_10m", "memory"
+        )
+        style_contour_layer(contours)
+        create_basemap_groups(contours)
+        self.assertEqual(len(CONTOUR_COLOURS), 10)
+
+        self.dock.bm_contour_colour.setCurrentText("茶")
+
+        expected = CONTOUR_COLOURS["茶"].lower()
+        rules = contours.renderer().rootRule().children()
+        self.assertEqual([r.symbol().color().name() for r in rules], [expected] * 2)
+        label = contours.labeling().rootRule().children()[0].settings()
+        self.assertEqual(label.format().color().name(), expected)
+
+        self.dock._save_inputs()
+        self.dock.bm_contour_colour.setCurrentIndex(0)
+        self.dock._restore_inputs()
+        self.assertEqual(self.dock.bm_contour_colour.currentText(), "茶")
 
     def test_model_range_can_follow_the_basemap(self):
         QgsProject.instance().writeEntry(
