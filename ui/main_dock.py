@@ -3170,7 +3170,7 @@ class GeolRouteMapperDockWidget(
 
         self.ex_z_max = QSpinBox(mb_box)
         self.ex_z_max.setRange(0, 22)
-        self.ex_z_max.setValue(17)
+        self.ex_z_max.setValue(20)
         mb_form.addRow("最大ズーム (Z max):", self.ex_z_max)
 
         mb_file_row = QHBoxLayout()

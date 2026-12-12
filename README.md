@@ -29,7 +29,7 @@ Road source: if OpenStreetMap fails, GSI vector tiles (experimental, Japan only)
 
 3. **Two-Stage Mobile App Export (`core/exporter.py`)**
    - **Vector export**: Batch-exports visible vector layers to `EPSG:4326` UTF-8 **GeoJSON** or **FlatGeobuf** via `QgsVectorFileWriter.writeAsVectorFormatV3`, attaching `stroke_color`, `stroke_width`, and `stratum_name` attributes.
-   - **Offline MBTiles export**: Packages visible map layers into a single `.mbtiles` file (default Z12–Z17) via `native:tilesxyzmbtiles` / `qgis:tilesxyzmbtiles`.
+   - **Offline MBTiles export**: Packages visible map layers into a single `.mbtiles` file (default Z12–Z20) via `native:tilesxyzmbtiles` / `qgis:tilesxyzmbtiles`.
 
 ## Usage: from adding a DEM to generating the basemap
 

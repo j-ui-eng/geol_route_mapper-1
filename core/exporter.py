@@ -253,7 +253,7 @@ def export_to_mbtiles(
     extent,
     crs,
     min_zoom=12,
-    max_zoom=17,
+    max_zoom=20,
     dpi=96,
 ):
     """Package visible map layers into a single offline MBTiles file.
@@ -266,7 +266,7 @@ def export_to_mbtiles(
         extent (QgsRectangle): Export spatial extent.
         crs (QgsCoordinateReferenceSystem): CRS of ``extent``.
         min_zoom (int): Minimum zoom level (default 12).
-        max_zoom (int): Maximum zoom level (default 17).
+        max_zoom (int): Maximum zoom level (default 20).
         dpi (int): Tile rendering DPI (default 96).
 
     Returns:

@@ -20,7 +20,7 @@
 
 3. **スマホ地図アプリ向け二段出力（`core/exporter.py`）**
    - **ベクタ一括出力**: 表示中のベクタレイヤを `EPSG:4326`（UTF-8）の **GeoJSON** または **FlatGeobuf** へ出力します（`QgsVectorFileWriter.writeAsVectorFormatV3` 使用）。出力時に `stroke_color`, `stroke_width`, `stratum_name` 属性を自動付与します。
-   - **オフライン MBTiles 出力**: 表示中の背景・境界レイヤを `native:tilesxyzmbtiles` / `qgis:tilesxyzmbtiles` により単一の `.mbtiles`（デフォルト Z12–Z17）へ出力します。
+   - **オフライン MBTiles 出力**: 表示中の背景・境界レイヤを `native:tilesxyzmbtiles` / `qgis:tilesxyzmbtiles` により単一の `.mbtiles`（デフォルト Z12–Z20）へ出力します。
 
 ## 使い方：DEM の追加からベースマップ生成まで
 
