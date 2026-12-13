@@ -121,6 +121,7 @@ from ..core.persistence import (
     persist_layers,
     persist_raster,
     resolve_path,
+    safe_stem,
     trials_dir,
     unused_path,
 )
@@ -2428,7 +2429,7 @@ class GeolRouteMapperDockWidget(
         group_name = f"{self.TRIAL_GROUP_PREFIX}{trial_index:02d}_{model_name}"
 
         work_dir = tempfile.mkdtemp(prefix="geol_hyp_")
-        stratum_path = os.path.join(work_dir, f"{group_name}_stratum.tif")
+        stratum_path = os.path.join(work_dir, f"{safe_stem(group_name)}_stratum.tif")
         trial_data = reproject_trial(trial_data, proj_dem.crs())
         mode = trial_data["mode"]
         # Trials saved before this correction existed are redrawn unchanged.

@@ -4,11 +4,27 @@
 import datetime
 import json
 import os
+import re
 
 from osgeo import gdal
 from qgis.core import Qgis, QgsProject
 
 from .utils import RECENT_MESSAGES
+
+
+_SECRETS = (
+    re.compile(r"(?i)\b((?:password|passwd|api_?key|access_token|token|secret)=)('[^']*'|[^\s&'\"]+)"),
+    re.compile(r"(://[^:/@\s]+:)([^@/\s]+)(?=@)"),
+)
+
+
+def mask_source(source):
+    """A layer source without passwords: review records are meant to be shared."""
+    if source is None:
+        return None
+    for pattern in _SECRETS:
+        source = pattern.sub(r"\1***", source)
+    return source
 
 
 def build_label(plugin_root):
@@ -27,7 +43,7 @@ def dem_info(layer):
         return None
     info = {
         "name": layer.name(),
-        "source": layer.source(),
+        "source": mask_source(layer.source()),
         "crs": layer.crs().authid(),
         "size_px": [layer.width(), layer.height()],
         "pixel": [layer.rasterUnitsPerPixelX(), layer.rasterUnitsPerPixelY()],
@@ -48,7 +64,7 @@ def project_layers():
             "group": node.parent().name(),
             "visible": node.isVisible(),
             "valid": node.layer() is not None and node.layer().isValid(),
-            "source": node.layer().source() if node.layer() is not None else None,
+            "source": mask_source(node.layer().source()) if node.layer() is not None else None,
         }
         for node in root.findLayers()
     ]

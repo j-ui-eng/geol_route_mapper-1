@@ -48,6 +48,7 @@ from .interpolation import (
     two_point_surface,
 )
 from .contour_input import with_exact_range
+from .persistence import safe_stem
 from .utils import log_error, log_info
 
 
@@ -547,6 +548,7 @@ def extract_stratum_contours_and_boundary(
     work_dir = output_dir or tempfile.mkdtemp(prefix="geol_struct_")
     os.makedirs(work_dir, exist_ok=True)
 
+    model_name = safe_stem(model_name)  # typed by the user or read from a trial file
     delta_z_path = os.path.join(work_dir, f"{model_name}_delta_z.tif")
     stratum_contours_path = os.path.join(work_dir, f"{model_name}_stratum_contours.gpkg")
     boundary_path = os.path.join(work_dir, f"{model_name}_boundary.gpkg")
