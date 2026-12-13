@@ -4,7 +4,13 @@
 
 [日本語版 README (README.ja.md)](README.ja.md)
 
-Road source: if OpenStreetMap fails, GSI vector tiles (experimental, Japan only) are used. Credit the source when sharing maps.
+Road source: by default GSI vector tiles (experimental, Japan only) are tried first, then OpenStreetMap. You can reverse the order. Credit the source when sharing maps.
+
+## Network access and privacy
+
+- **Roads** (on by default): the plugin downloads them from GSI (`cyberjapandata.gsi.go.jp`) or the Overpass API (`overpass-api.de`, `overpass.kumi.systems`). These services learn the area you are mapping (tile numbers or the latitude/longitude box) and your IP address. Untick "道路を取得する" to send nothing.
+- Nothing else is sent, and nothing is sent to the developer.
+- **Review records** contain screenshots, inputs, file paths, and layer names. Passwords in layer sources are masked, but check the folder before sharing it.
 
 ## Before using a model in the field
 
