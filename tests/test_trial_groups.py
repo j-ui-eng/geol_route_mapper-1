@@ -40,6 +40,43 @@ class TestTrialGroups(unittest.TestCase):
         self.assertEqual(self.root.children()[-1].name(), "Basemap")
         self.assertIn("Trial_02_Monoclinic", trial_groups.all_group_names(self.root))
 
+    def tree(self):
+        return [child.name() for child in self.root.children()]
+
+    def test_trials_sit_on_top_even_without_a_basemap_or_over_the_users_layers(self):
+        for name in ("dem", "GSI_Standard"):
+            self.project.addMapLayer(QgsVectorLayer("Point?crs=EPSG:6676", name, "memory"))
+        add_trial(1)
+        add_trial(2)
+        self.assertEqual(self.tree()[:2], ["Trial_02_Monoclinic", "Trial_01_Monoclinic"])
+        self.assertEqual(sorted(self.tree()[2:]), ["GSI_Standard", "dem"])  # untouched, below the trials
+
+    def test_order_is_trials_then_imports_then_basemap_then_the_users_layers(self):
+        self.project.addMapLayer(QgsVectorLayer("Point?crs=EPSG:6676", "GSI_Standard", "memory"))
+        self.root.insertGroup(0, "Basemap")
+        trial_groups.add_import_group(self.root, "Import_A")
+        add_trial(1)
+        trial_groups.add_import_group(self.root, "Import_B")
+        trial_groups.add_basemap_group(self.root)  # a second one only to test the place
+        self.assertEqual(
+            self.tree(),
+            ["Trial_01_Monoclinic", "Import_B", "Import_A", "Basemap", "Basemap", "GSI_Standard"],
+        )
+
+    def test_attitudes_are_the_top_layer_of_a_trial_and_older_trials_fold(self):
+        def layers(*names):
+            return [QgsVectorLayer("Point?crs=EPSG:6676", n, "memory") for n in names]
+
+        lines = QgsVectorLayer("LineString?crs=EPSG:6676", "Stratum_Contours_t", "memory")
+        first = sm.register_hypothesis_group(
+            "Trial_01_A", lines, None, extra_layers=layers("Attitudes_Trial_01_A", "Outcrops_Trial_01_A"))
+        self.assertEqual([n.name() for n in first.children()],
+                         ["Attitudes_Trial_01_A", "Outcrops_Trial_01_A", "Stratum_Contours_t"])
+        self.assertTrue(first.isExpanded())
+        second = add_trial(2)
+        self.assertFalse(first.isExpanded())
+        self.assertTrue(second.isExpanded())
+
     def test_legacy_model_groups_are_listed_and_cleaned_up(self):
         legacy = self.root.addGroup("Model_Fold")
         legacy.addGroup("Trial_01_Fold")

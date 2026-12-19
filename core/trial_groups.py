@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 """Layer tree layout of hypotheses: flat ``Trial_NN_<model name>`` groups.
 
+Top-level order, top to bottom: trials (newest first), imported packages (GeoTrail),
+``Basemap``, then the person's own layers, which are never moved.
+
 Projects from older versions kept trials inside ``Model_<name>`` groups, or used
 ``試行_NN_<name>``. Those are still listed and can be removed, but nothing creates
 them any more and nothing is removed automatically.
@@ -13,6 +16,9 @@ from qgis.core import QgsLayerTreeGroup, QgsProject
 LEGACY_MODEL_PREFIX = "Model_"
 MODEL_PRESETS = ("Monoclinic", "Fold")
 SUMMARY_KEY = "geolroutemapper/summary"
+IMPORT_KEY = "geolroutemapper/import"
+BASEMAP_NAME = "Basemap"
+RANK_TRIAL, RANK_IMPORT, RANK_BASEMAP, RANK_OTHER = range(4)
 _TRIAL = re.compile(r"^(?:Trial|試行)_(\d+)_(.*)$")
 
 
@@ -49,12 +55,48 @@ def all_group_names(root):
     return [g.name() for g in _child_groups(root)] + [g.name() for g in list_trials(root)]
 
 
+def _rank(node):
+    """Where a top-level node belongs in the order (see the module docstring)."""
+    if isinstance(node, QgsLayerTreeGroup):
+        if is_trial(node) or node.name().startswith(LEGACY_MODEL_PREFIX):
+            return RANK_TRIAL
+        if node.customProperty(IMPORT_KEY):
+            return RANK_IMPORT
+        if node.name() == BASEMAP_NAME:
+            return RANK_BASEMAP
+    return RANK_OTHER
+
+
+def insertion_index(root, rank):
+    """Index for a new top-level group of ``rank``: above the first node of the same or a lower place."""
+    for index, child in enumerate(root.children()):
+        if _rank(child) >= rank:
+            return index
+    return len(root.children())
+
+
 def add_trial_group(root, name):
-    """A new top-level group, placed above the basemap."""
-    names = [child.name() for child in root.children()]
-    if "Basemap" in names:
-        return root.insertGroup(names.index("Basemap"), name)
-    return root.addGroup(name)
+    """A new top-level group at the very top (the newest trial is the first one)."""
+    return root.insertGroup(insertion_index(root, RANK_TRIAL), name)
+
+
+def add_import_group(root, name):
+    """A new top-level group for imported data: below the trials, above ``Basemap``."""
+    group = root.insertGroup(insertion_index(root, RANK_IMPORT), name)
+    group.setCustomProperty(IMPORT_KEY, True)
+    return group
+
+
+def add_basemap_group(root):
+    """The ``Basemap`` group: below trials and imports, above the person's own layers."""
+    return root.insertGroup(insertion_index(root, RANK_BASEMAP), BASEMAP_NAME)
+
+
+def collapse_other_trials(root, keep):
+    """Fold every trial group but ``keep``, which stays open."""
+    for group in list_trials(root):
+        group.setExpanded(group is keep)
+    keep.setExpanded(True)
 
 
 def remove_trial(group, project=None):

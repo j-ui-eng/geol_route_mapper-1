@@ -31,6 +31,7 @@ from .persistence import outputs_dir, persist_layers
 from .roads import fetch_osm_roads, set_credit
 from .structure_modeler import clip_dem_to_extent
 from .trials import default_trials_dir
+from . import trial_groups
 from .utils import crs_text, ensure_projected_dem, log_info
 
 BASEMAP_GROUP_NAME = "Basemap"
@@ -290,8 +291,8 @@ def create_basemap_groups(contour_layer, road_layer=None, project=None):
 
     Top to bottom: roads, contours. A previous basemap (including the older
     two-group layout) is replaced, and its layers are removed from the project so
-    that none stay behind unseen. The group goes to index 0, above any background
-    map such as GSI tiles.
+    that none stay behind unseen. The group goes below trials and imported
+    data, above any background map such as GSI tiles.
 
     Returns:
         QgsLayerTreeGroup: The created group.
@@ -304,7 +305,7 @@ def create_basemap_groups(contour_layer, road_layer=None, project=None):
             proj.removeMapLayers([node.layerId() for node in existing.findLayers()])
             root.removeChildNode(existing)
 
-    group = root.insertGroup(0, BASEMAP_GROUP_NAME)
+    group = trial_groups.add_basemap_group(root)
     if road_layer is not None:
         set_credit(road_layer)
     for layer in (road_layer, contour_layer):

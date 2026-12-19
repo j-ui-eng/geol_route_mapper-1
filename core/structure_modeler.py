@@ -389,8 +389,11 @@ def register_hypothesis_group(
         root.removeChildNode(existing)
 
     grp = trial_groups.add_trial_group(root, group_name)
-    # Points are drawn above the lines.
-    points = [layer for layer in extra_layers if layer.name().startswith("Outcrops_")]
+    # Points are drawn above the lines, attitude marks above the points.
+    points = sorted(
+        (layer for layer in extra_layers if layer.name().startswith(("Attitudes_", "Outcrops_"))),
+        key=lambda layer: not layer.name().startswith("Attitudes_"),
+    )
     for layer in points:
         proj.addMapLayer(layer, False)
         grp.addLayer(layer)
@@ -405,6 +408,7 @@ def register_hypothesis_group(
         proj.addMapLayer(layer, False)
         grp.addLayer(layer)
 
+    trial_groups.collapse_other_trials(root, grp)
     return grp
 
 

@@ -11,6 +11,7 @@ import zipfile
 
 from qgis.core import QgsProject, QgsVectorLayer
 
+from . import trial_groups
 from .attitude import CONVENTION_RHR
 from .outcrop_import import _text, read_outcrops
 
@@ -224,7 +225,7 @@ def import_geotrail_package(path, project=None, group_name=None, extract_dir=Non
     existing = root.findGroup(resolved_group)
     if existing is not None:
         root.removeChildNode(existing)
-    group = root.insertGroup(0, resolved_group)
+    group = trial_groups.add_import_group(root, resolved_group)
 
     for layer in layers:
         proj.addMapLayer(layer, False)
