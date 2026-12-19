@@ -23,9 +23,9 @@ The plugin has three tabs: `1. ベースマップ`, `2. 地層モデル`, `3. �
 1. **Basemap (`core/basemap_generator.py`, `core/dem.py`)**
    - Optional **NoData fill** (`gdal.FillNodata`, off by default, maximum search distance 1–100 pixels). It runs first, before the UTM reprojection, and adds the result as `<name>_filled`. It suits small inland gaps. It also fills coasts and data edges as far as the search distance, so a sea can take land elevations.
    - Reprojects a geographic-CRS DEM to the UTM zone of the area (`ensure_projected_dem()`).
-   - **Contours in three classes**: index (default 50 m), main (10 m), and optional auxiliary (1 m) lines. One `gdal:contour` run at the smallest interval, then a rule-based renderer sorts the lines (the remainder test tolerates floating-point error). Elevation labels: index only / main and index / none. Also a hillshade (optional) and roads. Roads come from GSI vector tiles or OpenStreetMap (your choice of order). If both fail, you can pick a local road file (GeoJSON, GML, GeoPackage, Shapefile, FlatGeobuf). If you cancel the picker, the basemap is made without roads.
-   - The target range is set with three buttons: "地図で四角く囲む" (drag a rectangle), "今の表示範囲を使う" (the map view), "DEM 全体に戻す". A status line shows the whole DEM or the size in km, and a dotted frame is drawn on the map. Named ranges can be saved and reused.
-   - Adds one `Basemap` group (roads, contours, hillshade from top). The style is pale grey, for a black-and-white print that you write on by hand. Contours: index `#666666` 0.30 mm, main `#999999` 0.18 mm, auxiliary `#C8C8C8` 0.08 mm; labels `#555555` with a white buffer. Hillshade: 18% opacity. Roads: a white-cored casing line (outer `#666666` 0.9 mm at 80%, inner `#FFFFFF` 0.45 mm), so they stay distinct from contours in black and white. There is no style UI.
+   - **Contours in three classes**: index (default 50 m), main (10 m), and optional auxiliary (1 m) lines. One `gdal:contour` run at the smallest interval, then a rule-based renderer sorts the lines (the remainder test tolerates floating-point error). Elevation labels: index only / main and index / none. Roads follow. Roads come from GSI vector tiles or OpenStreetMap (your choice of order). If both fail, you can pick a local road file (GeoJSON, GML, GeoPackage, Shapefile, FlatGeobuf). If you cancel the picker, the basemap is made without roads.
+   - The target range is set with three buttons: "地図で指定" (drag a rectangle), "今の表示範囲" (the map view), "全体" (the whole DEM). A status line shows the whole DEM or the size in km, and a dotted frame is drawn on the map. The DEM is cut to the range before the contours are made, which is what keeps large DEMs fast.
+   - Adds one `Basemap` group at the **top of the layer tree** (roads, contours from top), above any background map. A new run replaces the old group and its layers. The style is pale grey, for a black-and-white print that you write on by hand. Contours: index `#666666` 0.30 mm, main `#999999` 0.18 mm, auxiliary `#C8C8C8` 0.08 mm; labels `#555555` with a white buffer. Roads: one thin line, `#555555` 0.35 mm at 90%. There is no hillshade and no style UI.
 
 2. **Structure modeling (`core/structure_modeler.py`, `core/models/`)**
    - **Planar model** (`planar`): one outcrop $(x_0, y_0, z_0)$ with strike (`0–360°`, Right-Hand Rule) and dip (`0–90°`, vertical beds are refused).
@@ -46,7 +46,7 @@ The same steps are shown in the panel through the **"DEM の追加手順"** butt
 2. **Add it to QGIS** (**Layer → Add Layer → Add Raster Layer**) and check the CRS and value range.
 3. **Tab 1**: pick the DEM, set the options, and press "ベースマップを生成".
 4. **Tab 2**: enter outcrops and the declination, then press "地層等高線・境界線を作図". After a survey, import the new points from a point layer or CSV and run again.
-5. **Tab 3**: tick the layers, choose GeoJSON or FlatGeobuf, and export. Make the MBTiles file if needed.
+5. **Tab 3**: tick the layers, choose GeoJSON or FlatGeobuf, and export. Make the MBTiles file if needed. To print: choose paper (A4 / B4 / A3), orientation and scale (1:2,500 / 5,000 / 10,000). The panel shows the page count, and "印刷レイアウトを作成" makes one QGIS layout with a page per tile (10 mm overlap, scale bar, north arrow, page number). More than 20 pages asks for confirmation.
 
 A field workflow with diagrams is in the [Japanese README](README.ja.md#地質調査のワークフロー).
 
@@ -83,14 +83,15 @@ This runs the unit tests, deploys the plugin to `%APPDATA%\QGIS\QGIS3\profiles\<
 ## Project structure
 
 - `__init__.py`, `plugin_main.py`: QGIS plugin entry point and dock lifecycle.
-- `core/dem.py`: NoData fill and DEM check.
-- `core/basemap_generator.py`: contours, hillshade, roads, `generate_basemap()`.
+- `core/dem.py`: NoData fill, DEM check, exact value range for contours.
+- `core/basemap_generator.py`: contours, `generate_basemap()`. `core/roads.py`: GSI / OSM / local roads and source credits.
+- `core/print_layout.py`: page grid arithmetic and the print layout.
 - `core/structure_modeler.py`: RHR normal conversion, planar and dip-constrained rasters, $\Delta Z = 0$ extraction.
 - `core/models/`: model registry (`planar`, `curved`) and the `StructureModel` contract.
 - `core/trials.py`: trial numbering and JSON (v3) load/save. `core/trial_groups.py`: layer-tree groups.
 - `core/azimuth.py`: declination and grid convergence. `core/attitude.py`: strike/dip notation.
 - `core/outcrop_import.py`, `core/geotrail_import.py`: point and GeoTrail import.
-- `core/exporter.py`: GeoJSON / FlatGeobuf / MBTiles. `core/areas.py`: named ranges.
+- `core/exporter.py`: GeoJSON / FlatGeobuf / MBTiles.
 - `core/api.py`: scripting API. `core/utils.py`: logging, notices, Processing resolver, UTM reprojection.
 - `ui/main_dock.py`: dock shell. `ui/tab_basemap.py`, `ui/tab_model.py`, `ui/tab_export.py`: the three tabs. `ui/common.py`: shared constants. `ui/guide.py`: DEM guide.
 - `tests/`: unit tests. `reinstall.bat`, `reinstall.ps1`: test, deploy, and ZIP scripts.

@@ -14,5 +14,5 @@ hasProcessingProvider=no
 homepage=https://github.com/petrologyF/geol_route_mapper
 repository=https://github.com/petrologyF/geol_route_mapper
 tracker=https://github.com/petrologyF/geol_route_mapper/issues
-changelog=0.1.0 Basemap generation (contours, roads, optional NoData fill), planar and dip-constrained structure modeling with trial comparison, GeoJSON/FlatGeobuf/MBTiles export
+changelog=0.1.0 Basemap generation (contours, roads, optional NoData fill), planar and dip-constrained structure modeling with trial comparison, GeoJSON/FlatGeobuf/MBTiles export, one-click print layout for black-and-white field maps
 tags=geology,field survey,contour,dem,structure,mobile
