@@ -997,12 +997,14 @@ class ModelTabMixin:
         outcrops = trial_outcrops(trial_data)
         boundary = res["boundary_layer"]
         if outcrops:
+            # A boundary trial draws its attitudes on the Attitudes_ layer; points only here.
+            bare = mode == "boundary"
             outcrop_layer, worst_misfit = create_outcrop_layer(
-                outcrops,
+                [(*o[:3], None, None) for o in outcrops] if bare else outcrops,
                 stratum_path,
                 proj_dem.crs(),
                 f"Outcrops_{group_name}",
-                grid_strikes=[o[3] for o in trial_outcrops({**trial_data, "params": p})],
+                grid_strikes=None if bare else [o[3] for o in trial_outcrops({**trial_data, "params": p})],
                 modeled=model.surface_at(p, outcrops),
             )
             extra_layers.insert(0, outcrop_layer)

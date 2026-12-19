@@ -128,7 +128,8 @@ def _attitude_renderer():
     root = QgsRuleBasedRenderer.Rule(None)
     for label, expression, colour, width in (
         ("外れ値・向きミス疑い", f'"flag" <> \'{FLAG_OK}\'', COLOUR_FLAGGED, 0.8),
-        ("境界露頭の姿勢", f'"kind" = \'{KIND_TEXT["boundary"]}\'', COLOUR_BOUNDARY, 0.8),
+        # Rules are all drawn when they match, so each one excludes the flagged readings.
+        ("境界露頭の姿勢", f'"kind" = \'{KIND_TEXT["boundary"]}\' AND "flag" = \'{FLAG_OK}\'', COLOUR_BOUNDARY, 0.8),
         ("層内の姿勢", "ELSE", COLOUR_UNIT, 0.5),
     ):
         root.appendChild(QgsRuleBasedRenderer.Rule(_attitude_symbol(colour, width), 0, 0, expression, label))

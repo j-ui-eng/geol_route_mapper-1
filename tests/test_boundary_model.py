@@ -15,7 +15,7 @@ import test_api as base  # noqa: E402,F401  (starts QGIS)
 from test_api_operations import ApiTestCase, no_dialogs  # noqa: E402
 
 from osgeo import gdal, osr  # noqa: E402
-from qgis.core import QgsFeature, QgsGeometry, QgsPointXY, QgsProject, QgsVectorLayer  # noqa: E402
+from qgis.core import QgsExpression, QgsExpressionContext, QgsExpressionContextUtils, QgsFeature, QgsGeometry, QgsPointXY, QgsProject, QgsVectorLayer  # noqa: E402
 
 from geol_route_mapper.core import attitude_field as af  # noqa: E402
 from geol_route_mapper.core.boundary_rows import (  # noqa: E402
@@ -664,6 +664,14 @@ class BoundaryApiTest(ApiTestCase):
         rules = layer.renderer().rootRule().children()
         self.assertEqual(len(rules), 3)
         self.assertEqual([r.symbol().color().name().upper() for r in rules], ["#D95F02", "#1E5AA8", "#333333"])
+        # exactly one rule draws each point: a flagged boundary reading is orange only
+        context = QgsExpressionContext()
+        context.appendScope(QgsExpressionContextUtils.layerScope(layer))
+        for feature in layer.getFeatures():
+            context.setFeature(feature)
+            drawn = [r.label() for r in rules if r.filterExpression() == "ELSE" or QgsExpression(r.filterExpression()).evaluate(context)]
+            expected = "外れ値・向きミス疑い" if feature["flag"] != "正常" else ("境界露頭の姿勢" if feature["kind"] == "境界" else "層内の姿勢")
+            self.assertEqual([d for d in drawn if d != "層内の姿勢"] or ["層内の姿勢"], [expected], feature["no"])
         self.assertTrue(layer.labelsEnabled())
         self.assertEqual(layer.labeling().settings().format().size(), 8)
         self.assertEqual(load_trial_json(result["json_path"])["params"]["boundary_weight"], 3.0)
