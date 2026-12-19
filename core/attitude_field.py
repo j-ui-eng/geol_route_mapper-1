@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """Smoothed bedding field and the surface that follows it from boundary points.
 
-Every reading becomes an upward unit normal; normals are averaged with inverse
-distance weights (never the angles), and the average gives a local gradient
+Every reading becomes an upward unit normal; normals are averaged with Gaussian
+distance weights and a pull to the regional mean (never the angles), and the result
+gives a local gradient
 ``(dz/dx, dz/dy) = (-nx/nz, -ny/nz)``. The surface at a point is the elevation of a
 boundary point plus the integral of that gradient along the straight line from the
 boundary point to it. With several boundary points the integrals are blended by
@@ -10,7 +11,8 @@ inverse squared distance, so the surface passes through every one of them.
 
 Limit: the gradient field of averaged readings is not conservative, so the integral
 depends on the path. Straight paths are used, and the result is exact for uniform
-readings and approximate for strongly bent ones.
+readings and approximate for strongly bent ones. A larger smoothing radius and pull
+make the field closer to conservative, so the path error shrinks too.
 """
 
 import math
@@ -23,24 +25,39 @@ from .structure_modeler import strike_dip_to_normal
 
 INTEGRATION_STEPS = 24
 MIN_MEAN_LENGTH = 0.2  # below this the readings cancel out (opposing steep dips)
+MIN_KERNEL_SUM = 0.05  # where the readings' total weight is smaller, the mean pull decides
 MAX_SLOPE_DEG = 85.0
-SOFTENING_RATIO = 0.25  # of the median nearest-neighbour distance
-SOFTENING_FLOOR_M = 1.0
+RADIUS_FLOOR_M = 1.0
 ANCHOR_EPS_M = 1.0e-6
 NEAR_M = 0.5  # a reading this close to the surface is neither above nor below
 CHUNK = 8192
 
+DEFAULT_SMOOTHNESS = "standard"
+# preset: (label shown to the person, radius L in median nearest-neighbour distances,
+# pull lambda towards the regional mean normal). ``almost_planar``: one plane for all.
+SMOOTHNESS = {
+    "local": ("局所", 0.6, 0.05),
+    "standard": ("標準", 1.2, 0.30),
+    "smooth": ("平滑", 2.5, 1.00),
+    "almost_planar": ("ほぼ平面", None, None),
+}
 
-def softening_length(xy):
-    """Smoothing distance ``h``: a quarter of the median spacing, at least 1 m."""
+
+def check_smoothness(name):
+    """The preset name itself; ValueError (Japanese) when it is not one of the four."""
+    if name not in SMOOTHNESS:
+        raise ValueError(f"smoothness は {list(SMOOTHNESS)} のどれかです（入力値: {name}）。")
+    return name
+
+
+def nn_distance(xy):
+    """Median distance from each reading to its nearest neighbour (0 for one reading)."""
+    xy = np.asarray(xy, dtype=np.float64)
     if len(xy) < 2:
-        return SOFTENING_FLOOR_M
+        return 0.0
     spacing = np.hypot(xy[:, None, 0] - xy[None, :, 0], xy[:, None, 1] - xy[None, :, 1])
     np.fill_diagonal(spacing, np.inf)
-    median = float(np.median(spacing.min(axis=1)))
-    if median <= 0.0:
-        return SOFTENING_FLOOR_M
-    return max(SOFTENING_RATIO * median, SOFTENING_FLOOR_M)
+    return float(np.median(spacing.min(axis=1)))
 
 
 def normal_to_strike_dip(normal):
@@ -51,9 +68,15 @@ def normal_to_strike_dip(normal):
 
 
 class AttitudeField:
-    """Distance-weighted mean of bedding normals, as a gradient field."""
+    """Bedding normals smoothed in space, as a gradient field.
 
-    def __init__(self, readings):
+    The local normal is ``unit(sum(W_j n_j) + lambda n0)`` with ``W_j = w_j K(r_j)``:
+    ``K`` is a Gaussian of radius ``L``, ``w_j`` an optional weight per reading, and
+    ``n0`` the weighted mean normal of all readings. Far from every reading the pull
+    to ``n0`` wins, and uniform readings give exactly their plane for any setting.
+    """
+
+    def __init__(self, readings, smoothness=DEFAULT_SMOOTHNESS, weights=None):
         """``readings``: ``(x, y, strike_deg, dip_deg)`` tuples, at least one."""
         readings = list(readings)
         if not readings:
@@ -61,38 +84,61 @@ class AttitudeField:
                 "参考にする姿勢がありません。",
                 "走向・傾斜のある露頭と、参考にする区分を選んでください。",
             )
+        _, ratio, pull = SMOOTHNESS[check_smoothness(smoothness)]
         self.xy = np.array([[r[0], r[1]] for r in readings], dtype=np.float64)
         self.normals = np.array(
             [strike_dip_to_normal(float(r[2]), float(r[3])) for r in readings], dtype=np.float64
         )
-        self.h = softening_length(self.xy)
-        self.min_length = math.inf
-        self.clamped = 0
-
-    def mean_normal(self, x, y):
-        """Averaged (not yet unit) normals at the points, shape ``(M, 3)``."""
-        x = np.atleast_1d(np.asarray(x, dtype=np.float64))
-        y = np.atleast_1d(np.asarray(y, dtype=np.float64))
-        d2 = (x[:, None] - self.xy[None, :, 0]) ** 2 + (y[:, None] - self.xy[None, :, 1]) ** 2
-        weight = 1.0 / (d2 + self.h * self.h)
-        return (weight @ self.normals) / weight.sum(axis=1, keepdims=True)
-
-    def gradient(self, x, y):
-        """``(dz/dx, dz/dy)`` at the points; slopes beyond 85° are cut back and counted."""
-        mean = self.mean_normal(x, y)
-        length = np.linalg.norm(mean, axis=1)
-        self.min_length = min(self.min_length, float(length.min()))
-        if self.min_length < MIN_MEAN_LENGTH:
+        self.weights = np.ones(len(readings)) if weights is None else np.asarray(weights, dtype=np.float64)
+        self.nn_distance = nn_distance(self.xy)
+        self.radius = None if ratio is None else max(ratio * self.nn_distance, RADIUS_FLOOR_M)
+        self.pull = pull
+        total = self.weights @ self.normals
+        self.mean_length = float(np.linalg.norm(total) / self.weights.sum())
+        if self.mean_length < MIN_MEAN_LENGTH:
             raise ModelInputError(
                 "参考にした姿勢が互いに打ち消し合い、平均の向きを決められません（対立する急傾斜の混在）。",
                 "別構造の姿勢を「参考にする姿勢」から外すか、走向・傾斜を確認してください。",
             )
-        slope = np.hypot(mean[:, 0], mean[:, 1]) / mean[:, 2]
+        self.mean_normal = total / np.linalg.norm(total)
+        self.min_length = math.inf
+        self.clamped = 0
+
+    def unit_normal(self, x, y, check=False):
+        """Smoothed unit normals at the points, shape ``(M, 3)``.
+
+        With ``check`` the resultant length is tested where the readings carry weight.
+        """
+        x = np.atleast_1d(np.asarray(x, dtype=np.float64))
+        y = np.atleast_1d(np.asarray(y, dtype=np.float64))
+        if self.radius is None:
+            return np.tile(self.mean_normal, (len(x), 1))
+        d2 = (x[:, None] - self.xy[None, :, 0]) ** 2 + (y[:, None] - self.xy[None, :, 1]) ** 2
+        weight = self.weights[None, :] * np.exp(-d2 / (2.0 * self.radius**2))
+        total = weight @ self.normals
+        total_weight = weight.sum(axis=1)
+        if check:
+            heavy = total_weight >= MIN_KERNEL_SUM
+            if heavy.any():
+                resultant = np.linalg.norm(total[heavy], axis=1) / total_weight[heavy]
+                self.min_length = min(self.min_length, float(resultant.min()))
+                if self.min_length < MIN_MEAN_LENGTH:
+                    raise ModelInputError(
+                        "近くの姿勢が互いに打ち消し合い、その場所の向きを決められません（対立する急傾斜の混在）。",
+                        "別構造の姿勢を「参考にする姿勢」から外すか、走向・傾斜を確認してください。",
+                    )
+        pulled = total + self.pull * self.mean_normal[None, :]
+        return pulled / np.linalg.norm(pulled, axis=1, keepdims=True)
+
+    def gradient(self, x, y):
+        """``(dz/dx, dz/dy)`` at the points; slopes beyond 85° are cut back and counted."""
+        unit = self.unit_normal(x, y, check=True)
+        slope = np.hypot(unit[:, 0], unit[:, 1]) / unit[:, 2]
         limit = math.tan(math.radians(MAX_SLOPE_DEG))
         over = slope > limit
         self.clamped += int(over.sum())
         scale = np.where(over, limit / np.maximum(slope, 1e-12), 1.0)
-        return -mean[:, 0] / mean[:, 2] * scale, -mean[:, 1] / mean[:, 2] * scale
+        return -unit[:, 0] / unit[:, 2] * scale, -unit[:, 1] / unit[:, 2] * scale
 
     def warnings(self):
         """Japanese notes about what the guards did."""

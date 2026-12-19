@@ -1097,6 +1097,7 @@ class ModelTabMixin:
                         "outcrops": self._read_boundary_outcrops(),
                         "target_boundary": self.bd_target.currentText(),
                         "attitude_labels": self._selected_reference_labels(),
+                        "smoothness": self.bd_smoothness.currentData(),
                     },
                     "style": {"boundary_color": "#D32F2F", "contour_color": "#7B1FA2"},
                 }
@@ -1224,7 +1225,9 @@ class ModelTabMixin:
             self.st_radio_curved.setChecked(True)
             self._fill_table(_table_rows(p), QgsCoordinateReferenceSystem(crs))
             if trial_data.get("mode") == "boundary":
-                self._restore_boundary_choice(p.get("target_boundary"), p.get("attitude_labels"))
+                self._restore_boundary_choice(
+                    p.get("target_boundary"), p.get("attitude_labels"), p.get("smoothness")
+                )
 
     def _summarise(self, trial_data):
         """One line describing a trial in the list."""

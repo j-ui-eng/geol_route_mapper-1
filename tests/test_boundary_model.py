@@ -113,14 +113,43 @@ class KindsTest(unittest.TestCase):
 class FieldMathTest(unittest.TestCase):
     def test_normals_are_averaged_not_angles(self):
         field = af.AttitudeField([(0, 0, 350, 30), (100, 0, 10, 30)])
-        strike, dip = af.normal_to_strike_dip(field.mean_normal([50], [0])[0])
+        strike, dip = af.normal_to_strike_dip(field.mean_normal)
         self.assertLess(min(strike, 360 - strike), 0.5)  # 0 degrees, not 180
         self.assertAlmostEqual(dip, 30.0, delta=0.6)
 
-    def test_softening_rules(self):
-        self.assertEqual(af.softening_length(np.array([[0.0, 0.0]])), 1.0)
-        self.assertEqual(af.softening_length(np.array([[5.0, 5.0], [5.0, 5.0]])), 1.0)
-        self.assertAlmostEqual(af.softening_length(np.array([[0.0, 0.0], [400.0, 0.0]])), 100.0)
+    def test_radius_rules(self):
+        self.assertEqual(af.nn_distance(np.array([[0.0, 0.0]])), 0.0)
+        self.assertEqual(af.AttitudeField([(0, 0, 10, 10)]).radius, 1.0)  # one reading: the floor
+        self.assertEqual(af.AttitudeField([(5, 5, 10, 10), (5, 5, 10, 10)]).radius, 1.0)  # dNN = 0
+        field = af.AttitudeField([(0, 0, 10, 10), (400, 0, 10, 10)], "local")
+        self.assertAlmostEqual(field.nn_distance, 400.0)
+        self.assertAlmostEqual(field.radius, 240.0)  # 0.6 * dNN
+        self.assertIsNone(af.AttitudeField([(0, 0, 10, 10)], "almost_planar").radius)
+        with self.assertRaises(ValueError):
+            af.check_smoothness("rough")
+
+    def test_uniform_readings_give_the_same_plane_for_every_preset(self):
+        for preset in af.SMOOTHNESS:
+            field = af.AttitudeField([(0, 0, 40, 25), (500, 300, 40, 25), (-200, 100, 40, 25)], preset)
+            xs, ys = np.array([300.0, -100.0, 5000.0]), np.array([50.0, 400.0, -3000.0])
+            got = af.stratum_elevation([(10, 20, 800.0)], field, xs, ys)
+            np.testing.assert_allclose(got, plane_z(40, 25, 10, 20, 800.0)(xs, ys), atol=1e-6, err_msg=preset)
+
+    def test_presets_order_the_response_to_a_single_odd_reading(self):
+        readings = [(0, 0, 20, 20), (300, 0, 20, 20), (600, 0, 20, 20), (900, 0, 80, 20)]
+        strikes = {}
+        for preset in ("local", "standard", "smooth", "almost_planar"):
+            field = af.AttitudeField(readings, preset)
+            strikes[preset] = af.normal_to_strike_dip(field.unit_normal([900], [0])[0])[0]
+        self.assertGreater(strikes["local"], strikes["standard"])
+        self.assertGreater(strikes["standard"], strikes["smooth"])
+        self.assertGreater(strikes["smooth"], strikes["almost_planar"])
+
+    def test_far_from_every_reading_the_regional_mean_wins(self):
+        field = af.AttitudeField([(0, 0, 20, 20), (10, 0, 20, 20), (20, 0, 60, 20)], "local")
+        far = af.normal_to_strike_dip(field.unit_normal([50000], [0])[0])
+        mean = af.normal_to_strike_dip(field.mean_normal)
+        self.assertAlmostEqual(far[0], mean[0], places=3)
 
     def test_uniform_readings_give_the_exact_plane(self):
         field = af.AttitudeField([(0, 0, 40, 25), (500, 300, 40, 25), (-200, 100, 40, 25)])
@@ -137,8 +166,8 @@ class FieldMathTest(unittest.TestCase):
     def test_surface_follows_the_surrounding_readings(self):
         # Strike turns from 20 (west) to 60 (east); the surface bends with it.
         field = af.AttitudeField([(0, 0, 20, 20), (200, 0, 20, 20), (1800, 0, 60, 20), (2000, 0, 60, 20)])
-        west = af.normal_to_strike_dip(field.mean_normal([100], [0])[0])[0]
-        east = af.normal_to_strike_dip(field.mean_normal([1900], [0])[0])[0]
+        west = af.normal_to_strike_dip(field.unit_normal([100], [0])[0])[0]
+        east = af.normal_to_strike_dip(field.unit_normal([1900], [0])[0])[0]
         self.assertAlmostEqual(west, 20.0, delta=3.0)
         self.assertAlmostEqual(east, 60.0, delta=3.0)
         bent = af.stratum_elevation([(100, 0, 100.0)], field, [1900], [800])[0]
@@ -146,14 +175,23 @@ class FieldMathTest(unittest.TestCase):
         self.assertGreater(abs(bent - flat), 5.0)
 
     def test_opposing_steep_dips_are_refused(self):
-        field = af.AttitudeField([(0, 0, 0, 80), (1, 0, 180, 80)])
         with self.assertRaises(ModelInputError) as caught:
-            field.gradient(np.array([0.5]), np.array([0.0]))
+            af.AttitudeField([(0, 0, 0, 80), (1, 0, 180, 80)])
         self.assertIn("打ち消し合い", caught.exception.message)
         self.assertTrue(caught.exception.next_action)
 
+    def test_local_cancelling_is_an_error_but_not_far_away(self):
+        # Opposing steep dips close together cancel there; far away only the pull acts.
+        readings = [(0, 0, 0, 80), (1, 0, 180, 80), (2000, 0, 0, 20), (2001, 0, 0, 20), (2002, 0, 0, 20),
+                    (2003, 0, 0, 20), (2004, 0, 0, 20), (2005, 0, 0, 20), (2006, 0, 0, 20), (2007, 0, 0, 20)]
+        field = af.AttitudeField(readings, "local")
+        with self.assertRaises(ModelInputError):
+            field.gradient(np.array([0.5]), np.array([0.0]))
+        field = af.AttitudeField(readings, "local")
+        field.gradient(np.array([1000.0]), np.array([0.0]))  # no reading carries weight here
+
     def test_very_steep_slopes_are_cut_back_and_reported(self):
-        field = af.AttitudeField([(0, 0, 0, 89.5)])
+        field = af.AttitudeField([(0, 0, 0, 89.5)], "almost_planar")
         gx, gy = field.gradient(np.array([10.0]), np.array([10.0]))
         self.assertAlmostEqual(float(np.hypot(gx, gy)[0]), np.tan(np.radians(85.0)), places=6)
         self.assertIn("85°", field.warnings()[0])
@@ -389,6 +427,25 @@ class BoundaryApiTest(ApiTestCase):
         dock = self.plugin.dock_widget
         self.assertEqual(dock._table_count(), 3)  # rows are not doubled
         self.assertEqual(dock.bd_target.currentText(), "A/B")
+
+    def test_smoothness_is_stored_validated_and_restored(self):
+        result = self.assert_ok(self.run_model(model_name="Sm", smoothness="smooth"))
+        self.assertEqual(result["smoothness"], "smooth")
+        data = load_trial_json(result["json_path"])
+        self.assertEqual(data["params"]["smoothness"], "smooth")
+        self.assert_ok(self.api.reload_trial(json_path=result["json_path"]))
+        self.assertEqual(self.plugin.dock_widget.bd_smoothness.currentData(), "smooth")
+        refused = self.assert_failed(self.run_model(smoothness="rough"), "invalid_argument")
+        self.assertIn("almost_planar", refused["message"])
+        self.assertEqual(self.assert_ok(self.run_model(model_name="Dflt"))["smoothness"], "standard")
+        for preset in ("local", "almost_planar"):
+            self.assert_ok(self.run_model(model_name=preset, smoothness=preset, save_json=False))
+
+    def test_a_trial_saved_without_smoothness_reloads_as_standard(self):
+        params = {"outcrops": self.ROWS, "target_boundary": "A/B", "attitude_labels": ["A", "B"]}
+        self.assertEqual(
+            get_model("boundary").summary(params).split("・")[-1], "標準"
+        )
 
     def test_the_declination_is_applied_once(self):
         plain = self.assert_ok(self.run_model(model_name="D0", declination_west_deg=0.0, save_json=True))

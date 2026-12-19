@@ -7,12 +7,16 @@
     target_boundary: label of the boundary to draw, e.g. ``"A/B"``.
     attitude_labels: labels whose readings the surface follows; None picks the units
         on both sides of the target.
+    smoothness: ``local`` / ``standard`` (default) / ``smooth`` / ``almost_planar``.
 """
 
 import numpy as np
 
 from ..attitude_field import (
+    DEFAULT_SMOOTHNESS,
+    SMOOTHNESS,
     AttitudeField,
+    check_smoothness,
     coarse_axes,
     side_check,
     stratum_elevation,
@@ -80,6 +84,7 @@ class BoundaryAttitudeModel(StructureModel):
                 )
             if has_attitude(row):
                 strike_dip_to_normal(row[STRIKE], row[DIP])  # raises on bad angles
+        check_smoothness(params.get("smoothness") or DEFAULT_SMOOTHNESS)
         if not target:
             raise ModelInputError("対象境界が選ばれていません。", "境界の行（例: A/B）を入力し、対象境界を選んでください。")
         anchors = target_rows(rows, target)
@@ -97,7 +102,10 @@ class BoundaryAttitudeModel(StructureModel):
 
     def _field_and_anchors(self, params):
         rows, target, labels = _rows_and_choice(params)
-        field = AttitudeField((r[X], r[Y], r[STRIKE], r[DIP]) for r in reference_rows(rows, labels))
+        field = AttitudeField(
+            ((r[X], r[Y], r[STRIKE], r[DIP]) for r in reference_rows(rows, labels)),
+            params.get("smoothness") or DEFAULT_SMOOTHNESS,
+        )
         return rows, target, labels, field, [r[:3] for r in target_rows(rows, target)]
 
     def build(self, dem_path, output_path, params, report=None):
@@ -138,7 +146,11 @@ class BoundaryAttitudeModel(StructureModel):
 
     def summary(self, params):
         rows, target, labels = _rows_and_choice(params)
-        return f"境界 {target} 基準 {len(target_rows(rows, target))}点＋姿勢 {len(reference_rows(rows, labels))}点"
+        smooth = SMOOTHNESS[params.get("smoothness") or DEFAULT_SMOOTHNESS][0]
+        return (
+            f"境界 {target} 基準 {len(target_rows(rows, target))}点＋姿勢 "
+            f"{len(reference_rows(rows, labels))}点・{smooth}"
+        )
 
     def anchor_xy(self, params):
         rows, target, _ = _rows_and_choice(params)

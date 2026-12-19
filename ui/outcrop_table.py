@@ -14,6 +14,7 @@ from qgis.PyQt.QtWidgets import (
 from ..core.attitude import (
     parse_attitude,
 )
+from ..core.attitude_field import DEFAULT_SMOOTHNESS, SMOOTHNESS
 from ..core.boundary_rows import (
     KIND_ATTITUDE,
     KIND_BOUNDARY,
@@ -203,6 +204,15 @@ class OutcropTableMixin:
         self.bd_labels_box = QWidget(panel)
         QVBoxLayout(self.bd_labels_box).setContentsMargins(0, 0, 0, 0)
         form.addRow("参考にする姿勢:", self.bd_labels_box)
+        self.bd_smoothness = QComboBox(panel)
+        for key, (text, _, _) in SMOOTHNESS.items():
+            self.bd_smoothness.addItem(text, key)
+        self.bd_smoothness.setCurrentIndex(self.bd_smoothness.findData(DEFAULT_SMOOTHNESS))
+        self.bd_smoothness.setToolTip(
+            "局所: 近くの露頭の向きに敏感（ノイズも拾う）。標準: 折衷。\n"
+            "平滑: 広域の緩い曲がりだけを残す。ほぼ平面: 参考姿勢の平均で 1 枚の平面。"
+        )
+        form.addRow("滑らかさ:", self.bd_smoothness)
         self._bd_refreshing = False
         self.bd_target.currentIndexChanged.connect(self._on_target_chosen)
         self.cv_table.itemChanged.connect(self._refresh_boundary_choices)
@@ -264,9 +274,11 @@ class OutcropTableMixin:
     def _selected_reference_labels(self):
         return [box.text() for box in self.bd_labels_box.findChildren(QCheckBox) if box.isChecked()]
 
-    def _restore_boundary_choice(self, target, labels):
-        """Select ``target`` and ``labels`` again (used when a trial is reloaded)."""
+    def _restore_boundary_choice(self, target, labels, smoothness=None):
+        """Select ``target``, ``labels`` and smoothness again (used when a trial is reloaded)."""
         self.bd_target.setCurrentText(target or "")
+        index = self.bd_smoothness.findData(smoothness or DEFAULT_SMOOTHNESS)
+        self.bd_smoothness.setCurrentIndex(max(index, 0))
         if labels is not None:
             for box in self.bd_labels_box.findChildren(QCheckBox):
                 box.setChecked(box.text() in labels)
