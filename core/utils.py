@@ -63,7 +63,7 @@ def notify_user(iface, title, message, level=Qgis.Warning, duration=8):
 def resolve_algorithm_id(candidates):
     """Return the first registered Processing algorithm ID from candidates.
 
-    Supports both QGIS 3.28 (grass7:/qgis:) and QGIS 3.36+/3.44 (grass:/native:).
+    Handles the ID differences between QGIS versions (for example qgis: and native:).
     """
     registry = QgsApplication.processingRegistry()
     for alg_id in candidates:

@@ -36,9 +36,9 @@ LARGE_DEM_CELLS = 25_000_000
 SAVED_WIDGETS = (
     "bm_contour_interval",
     "bm_index_interval",
+    "bm_aux_enabled",
+    "bm_aux_interval",
     "bm_label_mode",
-    "bm_stream_threshold",
-    "bm_stream_min_slope",
     "bm_add_hillshade",
     "bm_fetch_roads",
 )
@@ -191,7 +191,6 @@ class FieldInputMixin:
             "declination_west": self.st_declination.value(),
             "area": self.area_combo.currentText(),
             "road_source": self.bm_road_source.currentData(),
-            "streams": self.bm_extract_streams.isChecked(),
             "widgets": self._widget_values(SAVED_WIDGETS),
             "ranges": self._range_state(),
             "export": [
@@ -245,7 +244,6 @@ class FieldInputMixin:
             self._set_widget_values(self._defaults)
             self._trial_rasters.clear()
             self._active_trial = None
-            self.bm_extract_streams.setChecked(True)
             self.ex_geojson_dir.clear()
             self.ex_mbtiles_path.clear()
             self.st_declination.setValue(0.0)
@@ -287,7 +285,6 @@ class FieldInputMixin:
             self._set_widget_values(state.get("widgets", {}))
             if "ranges" in state:
                 self._restore_ranges(state["ranges"])
-            self.bm_extract_streams.setChecked(state.get("streams", True))
             if "export" in state:
                 folder, mbtiles, driver, z_min, z_max = state["export"]
                 self.ex_geojson_dir.setText(folder)

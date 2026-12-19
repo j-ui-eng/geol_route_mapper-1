@@ -23,9 +23,9 @@ The plugin has three tabs: `1. ベースマップ`, `2. 地層モデル`, `3. �
 1. **Basemap (`core/basemap_generator.py`, `core/dem.py`)**
    - Optional **NoData fill** (`gdal.FillNodata`, off by default, maximum search distance 1–100 pixels). It runs first, before the UTM reprojection, and adds the result as `<name>_filled`. It suits small inland gaps. It also fills coasts and data edges as far as the search distance, so a sea can take land elevations.
    - Reprojects a geographic-CRS DEM to the UTM zone of the area (`ensure_projected_dem()`).
-   - Contours (main and index intervals, elevation labels: index only / all / none), hillshade (optional), streams (GRASS; catchment-area threshold and a flat-terrain slope threshold), and roads. Roads come from GSI vector tiles or OpenStreetMap (your choice of order). If both fail, you can pick a local road file (GeoJSON, GML, GeoPackage, Shapefile, FlatGeobuf). If you cancel the picker, the basemap is made without roads.
-   - A range can be limited by dragging, typing, or the current map view. Named ranges can be saved and reused.
-   - Adds one `Basemap` group (roads, streams, contours, hillshade from top). Colours and opacity are fixed to one default style.
+   - **Contours in three classes**: index (default 50 m), main (10 m), and optional auxiliary (1 m) lines. One `gdal:contour` run at the smallest interval, then a rule-based renderer sorts the lines (the remainder test tolerates floating-point error). Elevation labels: index only / main and index / none. Also a hillshade (optional) and roads. Roads come from GSI vector tiles or OpenStreetMap (your choice of order). If both fail, you can pick a local road file (GeoJSON, GML, GeoPackage, Shapefile, FlatGeobuf). If you cancel the picker, the basemap is made without roads.
+   - The target range is set with three buttons: "地図で四角く囲む" (drag a rectangle), "今の表示範囲を使う" (the map view), "DEM 全体に戻す". A status line shows the whole DEM or the size in km, and a dotted frame is drawn on the map. Named ranges can be saved and reused.
+   - Adds one `Basemap` group (roads, contours, hillshade from top). The style is pale grey, for a black-and-white print that you write on by hand. Contours: index `#666666` 0.30 mm, main `#999999` 0.18 mm, auxiliary `#C8C8C8` 0.08 mm; labels `#555555` with a white buffer. Hillshade: 18% opacity. Roads: a white-cored casing line (outer `#666666` 0.9 mm at 80%, inner `#FFFFFF` 0.45 mm), so they stay distinct from contours in black and white. There is no style UI.
 
 2. **Structure modeling (`core/structure_modeler.py`, `core/models/`)**
    - **Planar model** (`planar`): one outcrop $(x_0, y_0, z_0)$ with strike (`0–360°`, Right-Hand Rule) and dip (`0–90°`, vertical beds are refused).
@@ -52,7 +52,7 @@ A field workflow with diagrams is in the [Japanese README](README.ja.md#地質�
 
 ## Requirements
 
-- **QGIS**: 3.28 LTR or later (tested on QGIS 3.44.15 LTR with PyQt5, GDAL, GRASS, NumPy).
+- **QGIS**: 3.28 LTR or later (tested on QGIS 3.44.15 LTR with PyQt5, GDAL, NumPy).
 - No other Python packages are needed.
 
 ## Installation
@@ -84,7 +84,7 @@ This runs the unit tests, deploys the plugin to `%APPDATA%\QGIS\QGIS3\profiles\<
 
 - `__init__.py`, `plugin_main.py`: QGIS plugin entry point and dock lifecycle.
 - `core/dem.py`: NoData fill and DEM check.
-- `core/basemap_generator.py`: contours, hillshade, streams, roads, `generate_basemap()`.
+- `core/basemap_generator.py`: contours, hillshade, roads, `generate_basemap()`.
 - `core/structure_modeler.py`: RHR normal conversion, planar and dip-constrained rasters, $\Delta Z = 0$ extraction.
 - `core/models/`: model registry (`planar`, `curved`) and the `StructureModel` contract.
 - `core/trials.py`: trial numbering and JSON (v3) load/save. `core/trial_groups.py`: layer-tree groups.

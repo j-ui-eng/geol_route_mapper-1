@@ -130,7 +130,7 @@ class GeolRouteMapperAPI:
             "set_tab(index)": "Switch tab (0=Basemap, 1=Structure, 2=Export)",
             "set_dem(dem)": "Select input DEM by layer, ID, or name",
             "get_state()": "Return panel inputs, available DEMs, and trials",
-            "generate_basemap(...)": "Generate contours, hillshade, streams, and roads",
+            "generate_basemap(...)": "Generate contours, hillshade, and roads",
             "run_planar_model(...)": "Run planar stratum model (x0/y0 or lat/lon, z0, strike_deg, dip_deg)",
             "run_curved_model(...)": "Run curved stratum model (thin_plate, dip_constrained, two_point_hermite, busk_arc, hermite_rbf, etc.)",
             "list_trials()": "List Trial_* names and the active trial",
@@ -147,9 +147,7 @@ class GeolRouteMapperAPI:
         contour_interval=None,
         index_interval=None,
         label_mode=None,
-        extract_streams=None,
-        stream_threshold_ha=None,
-        stream_min_slope=None,
+        aux_interval=None,
         add_hillshade=None,
         fetch_roads=None,
         road_source=None,
@@ -169,12 +167,11 @@ class GeolRouteMapperAPI:
             if idx < 0:
                 raise ValueError(f"Unknown label_mode '{label_mode}'.")
             dock.bm_label_mode.setCurrentIndex(idx)
-        if extract_streams is not None:
-            dock.bm_extract_streams.setChecked(bool(extract_streams))
-        if stream_threshold_ha is not None:
-            dock.bm_stream_threshold.setValue(float(stream_threshold_ha))
-        if stream_min_slope is not None:
-            dock.bm_stream_min_slope.setValue(float(stream_min_slope))
+        if aux_interval is not None:
+            # 0 or False turns the auxiliary contours off.
+            dock.bm_aux_enabled.setChecked(bool(aux_interval))
+            if aux_interval:
+                dock.bm_aux_interval.setValue(float(aux_interval))
         if add_hillshade is not None:
             dock.bm_add_hillshade.setChecked(bool(add_hillshade))
         if fetch_roads is not None:

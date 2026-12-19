@@ -38,11 +38,11 @@ class TestReviewAndDem(unittest.TestCase):
         self.assertEqual([combo.layer(i).name() for i in range(combo.count())], ["dem6676"])
         self.assertIs(dock.st_dem_combo, dock.bm_dem_combo)
 
-    def test_line_colours(self):
+    def test_contours_use_pale_greys_never_black(self):
         layer = QgsVectorLayer("LineString?crs=EPSG:6676&field=ELEV:double", "c", "memory")
         basemap_generator.style_contour_layer(layer)
-        rules = layer.renderer().rootRule().children()
-        self.assertEqual({r.symbol().color().name() for r in rules}, {"#000000"})
+        colours = {r.symbol().color().name() for r in layer.renderer().rootRule().children()}
+        self.assertEqual(colours, {"#666666", "#999999"})
 
 
 if __name__ == "__main__":

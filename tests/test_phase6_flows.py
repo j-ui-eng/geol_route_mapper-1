@@ -60,7 +60,7 @@ class RoadSkipTest(unittest.TestCase):
 
     def _options(self):
         return basemap_generator.BasemapOptions(
-            extract_streams=False, hillshade=False, fetch_roads=True
+            hillshade=False, fetch_roads=True
         )
 
     def test_basemap_continues_without_roads_when_the_file_picker_is_cancelled(self):

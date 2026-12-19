@@ -25,7 +25,7 @@ from qgis.core import (
     QgsRectangle,
 )
 from ..core.basemap_generator import (
-    LABEL_ALL,
+    LABEL_MAIN,
     LABEL_INDEX,
     LABEL_NONE,
     LOCAL_ROAD_FILE_FILTER,
@@ -55,9 +55,6 @@ from .common import _shrinkable
 
 class BasemapTabMixin:
     # ------------------------------------------------------------------
-    # Review record for on-device testing
-    # ------------------------------------------------------------------
-    # ------------------------------------------------------------------
     # Tab 1: Basemap Generation
     # ------------------------------------------------------------------
     def _build_basemap_tab(self):
@@ -68,7 +65,7 @@ class BasemapTabMixin:
         # Step 1: Primary data & extent
         src_box = QGroupBox("1. 対象範囲・データ取得", tab)
         src_form = QFormLayout(src_box)
-        self.bm_range = self._make_range("生成する範囲", self.bm_dem_combo, src_box)
+        self.bm_range = self._make_range("対象範囲", self.bm_dem_combo, src_box)
         src_form.addRow(self.bm_range)
 
         self.bm_fill_nodata = QCheckBox("DEM の空白（NoData）を補間して埋める", src_box)
@@ -87,11 +84,6 @@ class BasemapTabMixin:
         self.bm_fill_nodata.toggled.connect(self.bm_fill_distance.setEnabled)
         src_form.addRow("最大検索距離:", self.bm_fill_distance)
 
-        self.bm_extract_streams = QCheckBox("沢を抽出する", src_box)
-        self.bm_extract_streams.setChecked(True)
-        self.bm_extract_streams.setToolTip("時間のかかる工程です。不要なときは外すと速くなります。")
-        src_form.addRow(self.bm_extract_streams)
-
         self.bm_fetch_roads = QCheckBox("道路を取得する", src_box)
         self.bm_fetch_roads.setChecked(True)
         src_form.addRow(self.bm_fetch_roads)
@@ -108,51 +100,39 @@ class BasemapTabMixin:
         param_box = QGroupBox("2. 抽出・描画設定", tab)
         param_form = QFormLayout(param_box)
 
-        self.bm_contour_interval = QDoubleSpinBox(param_box)
-        self.bm_contour_interval.setRange(1.0, 500.0)
-        self.bm_contour_interval.setValue(10.0)
-        self.bm_contour_interval.setSuffix(" m")
-        param_form.addRow("主曲線間隔:", self.bm_contour_interval)
-
         self.bm_index_interval = QDoubleSpinBox(param_box)
         self.bm_index_interval.setRange(5.0, 1000.0)
         self.bm_index_interval.setValue(50.0)
         self.bm_index_interval.setSuffix(" m")
-        param_form.addRow("計曲線間隔:", self.bm_index_interval)
+        self.bm_index_interval.setToolTip("最も濃い等高線。標高ラベルも付きます。")
+        param_form.addRow("計曲線間隔 (m):", self.bm_index_interval)
+
+        self.bm_contour_interval = QDoubleSpinBox(param_box)
+        self.bm_contour_interval.setRange(1.0, 500.0)
+        self.bm_contour_interval.setValue(10.0)
+        self.bm_contour_interval.setSuffix(" m")
+        param_form.addRow("主曲線間隔 (m):", self.bm_contour_interval)
+
+        self.bm_aux_enabled = QCheckBox("補助曲線（細曲線）を生成する", param_box)
+        self.bm_aux_enabled.setChecked(True)
+        self.bm_aux_enabled.setToolTip("主曲線の間に、薄く細い線を引きます。手書きの余白を残したいときは外します。")
+        param_form.addRow(self.bm_aux_enabled)
+        self.bm_aux_interval = QDoubleSpinBox(param_box)
+        self.bm_aux_interval.setRange(0.5, 100.0)
+        self.bm_aux_interval.setValue(1.0)
+        self.bm_aux_interval.setSuffix(" m")
+        self.bm_aux_enabled.toggled.connect(self.bm_aux_interval.setEnabled)
+        param_form.addRow("補助曲線の間隔 (m):", self.bm_aux_interval)
 
         self.bm_label_mode = QComboBox(param_box)
         self.bm_label_mode.addItem("計曲線のみ", LABEL_INDEX)
-        self.bm_label_mode.addItem("全等高線", LABEL_ALL)
-        self.bm_label_mode.addItem("表示しない", LABEL_NONE)
+        self.bm_label_mode.addItem("主曲線以上", LABEL_MAIN)
+        self.bm_label_mode.addItem("なし", LABEL_NONE)
         self.bm_label_mode.setToolTip("等高線に標高の数字を一定間隔で表示します。")
         param_form.addRow("標高ラベル:", self.bm_label_mode)
 
-        self.bm_stream_threshold = QDoubleSpinBox(param_box)
-        self.bm_stream_threshold.setRange(0.1, 10000.0)
-        self.bm_stream_threshold.setDecimals(1)
-        self.bm_stream_threshold.setSingleStep(5.0)
-        self.bm_stream_threshold.setValue(25.0)
-        self.bm_stream_threshold.setSuffix(" ha")
-        self.bm_stream_threshold.setToolTip(
-            "この集水面積（1 ha = 10,000 m²）以上の谷を沢として抽出します。DEM の解像度からセル数へ自動換算します。"
-        )
-        param_form.addRow("集水面積閾値 (沢):", self.bm_stream_threshold)
-
-        self.bm_stream_min_slope = QDoubleSpinBox(param_box)
-        self.bm_stream_min_slope.setRange(0.0, 30.0)
-        self.bm_stream_min_slope.setDecimals(1)
-        self.bm_stream_min_slope.setSingleStep(0.5)
-        self.bm_stream_min_slope.setValue(2.0)
-        self.bm_stream_min_slope.setSuffix(" °")
-        self.bm_stream_min_slope.setToolTip(
-            "この傾斜より緩い場所（平野部）の沢筋を除外します。0 で無効。"
-        )
-        param_form.addRow("平地除外の傾斜閾値 (沢):", self.bm_stream_min_slope)
-        for widget in (self.bm_stream_threshold, self.bm_stream_min_slope):
-            self.bm_extract_streams.toggled.connect(widget.setEnabled)
-
         self.bm_add_hillshade = QCheckBox(
-            "陰影起伏ラスタを追加（不透明度40%）", param_box
+            "陰影起伏ラスタを追加（薄く表示。不透明度 18%）", param_box
         )
         self.bm_add_hillshade.setChecked(False)
         param_form.addRow(self.bm_add_hillshade)
@@ -274,12 +254,11 @@ class BasemapTabMixin:
             if self.bm_range.extent is not None:
                 proj_dem = self._clip_layer(proj_dem, self.bm_range.extent)
             options = BasemapOptions(
-                contour_interval=self.bm_contour_interval.value(),
                 index_interval=self.bm_index_interval.value(),
+                contour_interval=self.bm_contour_interval.value(),
+                aux_interval=self.bm_aux_interval.value(),
+                aux_enabled=self.bm_aux_enabled.isChecked(),
                 label_mode=self.bm_label_mode.currentData(),
-                extract_streams=self.bm_extract_streams.isChecked(),
-                stream_area_ha=self.bm_stream_threshold.value(),
-                stream_min_slope=self.bm_stream_min_slope.value(),
                 hillshade=self.bm_add_hillshade.isChecked(),
                 fetch_roads=self.bm_fetch_roads.isChecked(),
                 prefer_gsi=self.bm_road_source.currentData() == "gsi",
@@ -292,11 +271,10 @@ class BasemapTabMixin:
                 self.iface,
                 "GeolRouteMapper",
                 "ベースマップを生成しました。"
-                + result.stream_error
                 + ("（道路なし）" if result.roads_missing else "")
                 + f"（{result.timing}）"
                 + self._unsaved_note(),
-                level=Qgis.Warning if result.stream_error else Qgis.Success,
+                level=Qgis.Success,
                 duration=10,
             )
         except Exception as exc:

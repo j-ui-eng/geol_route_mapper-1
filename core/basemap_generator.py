@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Basemap generation from DEM: contours, hillshade, GRASS streams, and OSM/local roads."""
+"""Basemap generation from DEM: contours, hillshade, and roads (GSI, OSM or a local file).
 
-import hashlib
+The style is pale grey, for a black-and-white print that is written on by hand.
+"""
+
 import json
 import math
 import os
@@ -28,6 +30,7 @@ from qgis.core import (
     QgsTextFormat,
     QgsVectorLayer,
 )
+from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtGui import QColor
 
 from .contour_input import with_exact_range
@@ -35,7 +38,7 @@ from .gsi_roads import fetch_gsi_roads
 from .persistence import persist_layers, unused_path
 from .road_credit import set_credit
 from .timing import StepClock
-from .utils import log_error, log_info, notify_user, resolve_algorithm_id
+from .utils import log_error, log_info, notify_user
 
 OVERPASS_ENDPOINTS = (
     "https://overpass-api.de/api/interpreter",
@@ -53,7 +56,14 @@ LEGACY_BASEMAP_GROUP_NAMES = (
     "ベースマップ_沢・道入り",
 )
 
-DEFAULT_LINE_OPACITY = 0.4  # 60 % transparent
+# Pale grey styles for black-and-white printing and hand notes.
+INDEX_COLOUR, INDEX_WIDTH = "#666666", 0.30
+MAIN_COLOUR, MAIN_WIDTH = "#999999", 0.18
+AUX_COLOUR, AUX_WIDTH = "#C8C8C8", 0.08
+LABEL_COLOUR = "#555555"
+HILLSHADE_OPACITY = 0.18
+ROAD_CASING_COLOUR, ROAD_CASING_WIDTH, ROAD_CASING_OPACITY = "#666666", 0.9, 0.8
+ROAD_CORE_COLOUR, ROAD_CORE_WIDTH = "#FFFFFF", 0.45
 
 
 LOCAL_ROAD_FILE_FILTER = (
@@ -62,15 +72,13 @@ LOCAL_ROAD_FILE_FILTER = (
 LOCAL_ROAD_FORMATS_TEXT = "GeoJSON / GML / GeoPackage / Shapefile / FlatGeobuf"
 
 LABEL_NONE = "none"
-LABEL_INDEX = "index"
-LABEL_ALL = "all"
+LABEL_INDEX = "index"  # index contours only
+LABEL_MAIN = "main"  # main contours and index contours
 CONTOUR_LABEL_REPEAT_MM = 120.0
 
 
 def index_expression(field_name, interval):
     """True for multiples of ``interval``, also when it is not a whole number."""
-    if float(interval).is_integer():
-        return f'"{field_name}" % {int(interval)} = 0'
     ratio = f'"{field_name}" / {float(interval)!r}'
     return f"abs({ratio} - round({ratio})) < 0.000001"
 
@@ -81,6 +89,7 @@ def apply_contour_labels(
     field_name="ELEV",
     mode=LABEL_INDEX,
     repeat_distance_mm=CONTOUR_LABEL_REPEAT_MM,
+    main_interval=10.0,
 ):
     """Label contours with their elevation, repeated along each line.
 
@@ -88,7 +97,8 @@ def apply_contour_labels(
         contour_layer (QgsVectorLayer): Contour line layer.
         index_interval (float): Index contour interval (used when ``mode`` is index).
         field_name (str): Elevation attribute field name.
-        mode (str): ``LABEL_NONE``, ``LABEL_INDEX`` (index contours only) or ``LABEL_ALL``.
+        mode (str): ``LABEL_NONE``, ``LABEL_INDEX`` (index contours only) or ``LABEL_MAIN``.
+        main_interval (float): Main contour interval (used when ``mode`` is main).
         repeat_distance_mm (float): Distance between repeated labels on one line (mm).
     """
     if mode == LABEL_NONE:
@@ -104,7 +114,7 @@ def apply_contour_labels(
 
     text_format = QgsTextFormat()
     text_format.setSize(8.0)
-    text_format.setColor(QColor("#000000"))
+    text_format.setColor(QColor(LABEL_COLOUR))
     text_format.setBuffer(buffer)
 
     settings = QgsPalLayerSettings()
@@ -132,13 +142,12 @@ def apply_contour_labels(
     rule = QgsRuleBasedLabeling.Rule(settings)
     if mode == LABEL_INDEX:
         rule.setFilterExpression(index_expression(field_name, index_interval))
+    elif mode == LABEL_MAIN:
+        rule.setFilterExpression(index_expression(field_name, main_interval))
     root.appendChild(rule)
     contour_layer.setLabeling(QgsRuleBasedLabeling(root))
     contour_layer.setLabelsEnabled(True)
     contour_layer.triggerRepaint()
-
-
-LINE_OPACITY = DEFAULT_LINE_OPACITY  # streams and roads
 
 
 def style_contour_layer(
@@ -146,32 +155,46 @@ def style_contour_layer(
     index_interval=50.0,
     field_name="ELEV",
     label_mode=LABEL_INDEX,
+    main_interval=10.0,
+    aux_interval=None,
 ):
-    """Apply QgsRuleBasedRenderer to distinguish index and intermediate contours.
+    """Classify contours into index, main and (optionally) auxiliary lines.
+
+    Multiples of ``index_interval`` are index contours, other multiples of
+    ``main_interval`` are main contours, and the rest are auxiliary contours.
+    Without ``aux_interval`` there are only index and main contours. The
+    remainder test tolerates floating-point error.
 
     Args:
         contour_layer (QgsVectorLayer): Contour line layer.
-        index_interval (float): Interval for thick index contours (default 50 m).
+        index_interval (float): Index contour interval (default 50 m).
         field_name (str): Elevation attribute field name.
-        label_mode (str): Elevation label mode (``LABEL_NONE`` / ``LABEL_INDEX`` / ``LABEL_ALL``).
+        label_mode (str): ``LABEL_NONE`` / ``LABEL_INDEX`` / ``LABEL_MAIN``.
+        main_interval (float): Main contour interval (default 10 m).
+        aux_interval (float, optional): Auxiliary contour interval, or None for none.
     """
     root_rule = QgsRuleBasedRenderer.Rule(None)
 
-    index_sym = QgsLineSymbol.createSimple(
-        {"color": "#000000", "width": "0.55", "line_style": "solid"}
-    )
-    index_rule = QgsRuleBasedRenderer.Rule(index_sym)
-    index_rule.setLabel(f"Index contour ({index_interval:g} m)")
-    index_rule.setFilterExpression(index_expression(field_name, index_interval))
-    root_rule.appendChild(index_rule)
+    def add(symbol_colour, width, label, expression=None, otherwise=False):
+        symbol = QgsLineSymbol.createSimple(
+            {"color": symbol_colour, "width": f"{width:.2f}", "line_style": "solid"}
+        )
+        rule = QgsRuleBasedRenderer.Rule(symbol)
+        rule.setLabel(label)
+        if otherwise:
+            rule.setIsElse(True)
+        else:
+            rule.setFilterExpression(expression)
+        root_rule.appendChild(rule)
 
-    inter_sym = QgsLineSymbol.createSimple(
-        {"color": "#000000", "width": "0.22", "line_style": "solid"}
-    )
-    inter_rule = QgsRuleBasedRenderer.Rule(inter_sym)
-    inter_rule.setLabel("Intermediate contour")
-    inter_rule.setIsElse(True)
-    root_rule.appendChild(inter_rule)
+    add(INDEX_COLOUR, INDEX_WIDTH, f"Index contour ({index_interval:g} m)",
+        index_expression(field_name, index_interval))
+    if aux_interval:
+        add(MAIN_COLOUR, MAIN_WIDTH, f"Main contour ({main_interval:g} m)",
+            index_expression(field_name, main_interval))
+        add(AUX_COLOUR, AUX_WIDTH, f"Auxiliary contour ({aux_interval:g} m)", otherwise=True)
+    else:
+        add(MAIN_COLOUR, MAIN_WIDTH, f"Main contour ({main_interval:g} m)", otherwise=True)
 
     contour_layer.setRenderer(QgsRuleBasedRenderer(root_rule))
     apply_contour_labels(
@@ -179,6 +202,7 @@ def style_contour_layer(
         index_interval=index_interval,
         field_name=field_name,
         mode=label_mode,
+        main_interval=main_interval,
     )
     contour_layer.triggerRepaint()
 
@@ -203,35 +227,44 @@ def generate_contours(
     output_path=None,
     field_name="ELEV",
     label_mode=LABEL_INDEX,
+    aux_interval=None,
 ):
     """Generate styled contour lines from a DEM into a physical GeoPackage via gdal:contour.
 
-    Always writes to a physical ``.gpkg`` file (never a memory layer) so that
-    multiple layer instances can safely reference the same geometry source.
+    One ``gdal:contour`` run at the smallest interval; the renderer then sorts the
+    lines into index, main and auxiliary contours. Always writes a ``.gpkg`` file
+    (never a memory layer) so that several layer instances can share the source.
 
     Args:
         dem_layer (QgsRasterLayer): Input DEM layer.
-        interval (float): Contour interval in DEM vertical units (default 10 m).
+        interval (float): Main contour interval (default 10 m).
         index_interval (float): Index contour interval (default 50 m).
         output_path (str, optional): Output ``.gpkg`` path; temporary ``.gpkg`` if omitted.
         field_name (str): Attribute field name for elevation.
+        label_mode (str): Elevation label mode.
+        aux_interval (float, optional): Auxiliary contour interval, or None for none.
 
     Returns:
         QgsVectorLayer: Styled contour vector layer.
     """
+    base = float(aux_interval) if aux_interval else float(interval)
+    if aux_interval and not (0 < aux_interval < interval):
+        raise ValueError("補助曲線の間隔は、主曲線の間隔より小さくしてください。")
+    if index_interval < interval:
+        raise ValueError("計曲線の間隔は、主曲線の間隔以上にしてください。")
     if output_path:
         out_target = output_path
         os.makedirs(os.path.dirname(os.path.abspath(out_target)), exist_ok=True)
     else:
         tmp_dir = tempfile.mkdtemp(prefix="geol_contours_")
-        out_target = os.path.join(tmp_dir, f"contours_{interval:g}m.gpkg")
+        out_target = os.path.join(tmp_dir, f"contours_{base:g}m.gpkg")
 
     result = processing.run(
         "gdal:contour",
         {
             "INPUT": with_exact_range(dem_layer.source()),
             "BAND": 1,
-            "INTERVAL": float(interval),
+            "INTERVAL": base,
             "FIELD_NAME": field_name,
             "CREATE_3D": False,
             "IGNORE_NODATA": False,
@@ -243,15 +276,17 @@ def generate_contours(
         },
     )
     out = _simplify_contours(result["OUTPUT"], dem_layer)
-    layer = QgsVectorLayer(out, f"Contours_{interval:g}m", "ogr")
+    layer = QgsVectorLayer(out, f"Contours_{base:g}m", "ogr")
     if not layer.isValid():
         raise RuntimeError(f"Failed to load generated contour layer from {out}")
-    layer.setName(f"Contours_{interval:g}m")
+    layer.setName(f"Contours_{base:g}m")
     style_contour_layer(
         layer,
         index_interval=index_interval,
         field_name=field_name,
         label_mode=label_mode,
+        main_interval=interval,
+        aux_interval=aux_interval,
     )
     return layer
 
@@ -260,7 +295,7 @@ def generate_hillshade(
     dem_layer,
     azimuth=315.0,
     altitude=45.0,
-    opacity=0.40,
+    opacity=HILLSHADE_OPACITY,
     output_path=None,
 ):
     """Generate a hillshade raster layer from DEM using gdal:hillshade.
@@ -269,7 +304,7 @@ def generate_hillshade(
         dem_layer (QgsRasterLayer): Input projected DEM layer.
         azimuth (float): Light azimuth in degrees (default 315).
         altitude (float): Light altitude in degrees (default 45).
-        opacity (float): Layer opacity in [0, 1] (default 0.40).
+        opacity (float): Layer opacity in [0, 1] (default 0.18, pale for printing).
         output_path (str, optional): Output GeoTIFF path; temporary if omitted.
 
     Returns:
@@ -309,195 +344,12 @@ def generate_hillshade(
     return layer
 
 
-def _dem_cache_key(dem_source):
-    """Compute a deterministic cache key from DEM path and modification time."""
-    norm = os.path.abspath(dem_source) if os.path.exists(dem_source) else str(dem_source)
-    mtime = os.path.getmtime(dem_source) if os.path.exists(dem_source) else 0.0
-    raw = f"{norm}|{mtime}".encode("utf-8")
-    return hashlib.sha256(raw).hexdigest()[:12]
 
 
-def mask_flat_stream_cells(stream_raster_path, dem_path, output_path, min_slope_deg):
-    """Remove stream cells whose local DEM slope is below ``min_slope_deg``.
-
-    Flow accumulation on plains routes water along arbitrary paths, producing
-    stream lines where no real channel exists. Masking by slope drops them.
-    The DEM is resampled (bilinear) onto the stream raster grid before the slope
-    is computed, so the two rasters need not share a grid.
-
-    Args:
-        stream_raster_path (str): Stream raster (positive ids on stream cells).
-        dem_path (str): Projected DEM (horizontal and vertical units in metres).
-        output_path (str): Output Int32 GeoTIFF (masked cells are nodata = 0).
-        min_slope_deg (float): Slope threshold in degrees.
-
-    Returns:
-        int: Number of stream cells kept.
-    """
-    import numpy as np
-    from osgeo import gdal
-
-    stream_ds = gdal.Open(stream_raster_path)
-    if stream_ds is None:
-        raise RuntimeError(f"Cannot open stream raster: {stream_raster_path}")
-    band = stream_ds.GetRasterBand(1)
-    stream = band.ReadAsArray()
-    nodata = band.GetNoDataValue()
-    gt = stream_ds.GetGeoTransform()
-    cols, rows = stream_ds.RasterXSize, stream_ds.RasterYSize
-    xmin = gt[0]
-    ymax = gt[3]
-    xmax = xmin + gt[1] * cols
-    ymin = ymax + gt[5] * rows
-
-    dem_ds = gdal.Warp(
-        "",
-        dem_path,
-        format="MEM",
-        width=cols,
-        height=rows,
-        outputBounds=(xmin, ymin, xmax, ymax),
-        resampleAlg="bilinear",
-        dstNodata=-9999.0,
-        outputType=gdal.GDT_Float32,
-    )
-    if dem_ds is None:
-        raise RuntimeError(f"Cannot resample DEM onto stream grid: {dem_path}")
-    dem = dem_ds.GetRasterBand(1).ReadAsArray().astype("float64")
-    dem[dem <= -9998.0] = np.nan
-
-    dz_dy, dz_dx = np.gradient(dem, abs(gt[5]), gt[1])
-    slope_deg = np.degrees(np.arctan(np.hypot(dz_dx, dz_dy)))
-
-    is_stream = stream > 0
-    if nodata is not None:
-        is_stream &= stream != nodata
-    # NaN slope (nodata neighbourhood) compares False and is dropped.
-    keep = is_stream & (slope_deg >= float(min_slope_deg))
-
-    out = np.where(keep, stream, 0).astype("int32")
-    driver = gdal.GetDriverByName("GTiff")
-    out_ds = driver.Create(output_path, cols, rows, 1, gdal.GDT_Int32)
-    out_ds.SetGeoTransform(gt)
-    out_ds.SetProjection(stream_ds.GetProjection())
-    out_band = out_ds.GetRasterBand(1)
-    out_band.SetNoDataValue(0)
-    out_band.WriteArray(out)
-    out_band.FlushCache()
-    out_ds = None
-    stream_ds = None
-    dem_ds = None
-    return int(keep.sum())
 
 
-def area_ha_to_cells(dem_layer, area_ha, minimum=50):
-    """Convert drainage area threshold in hectares (1 ha = 10,000 m^2) to DEM cells."""
-    px = abs(float(dem_layer.rasterUnitsPerPixelX()))
-    py = abs(float(dem_layer.rasterUnitsPerPixelY()))
-    cell_area_m2 = px * py
-    if cell_area_m2 <= 0:
-        raise ValueError("DEM の解像度（セル面積）を取得できませんでした。")
-    return max(int(minimum), int(round((float(area_ha) * 10000.0) / cell_area_m2)))
 
 
-def extract_streams(
-    dem_layer, threshold=500, output_dir=None, use_cache=True, min_slope=2.0
-):
-    """Extract stream network from DEM via r.fill.dir -> r.watershed -> r.to.vect.
-
-    Caches the sink-filled DEM (``dem_filled_<hash>.tif``) keyed by DEM path and
-    mtime so repeated runs with different thresholds skip ``r.fill.dir``.
-
-    Args:
-        dem_layer (QgsRasterLayer): Input projected DEM layer.
-        threshold (int): Minimum watershed accumulation threshold in cells.
-        output_dir (str, optional): Directory for intermediate/output files.
-        use_cache (bool): Reuse cached filled DEM if available (default True).
-        min_slope (float): Stream cells on terrain flatter than this slope
-            (degrees) are removed, so plains get no stream lines. 0 disables.
-
-    Returns:
-        QgsVectorLayer: Styled stream LineString vector layer.
-    """
-    work_dir = output_dir or tempfile.mkdtemp(prefix="geol_streams_")
-    os.makedirs(work_dir, exist_ok=True)
-
-    cache_dir = output_dir or os.path.join(
-        tempfile.gettempdir(), "geol_route_mapper_cache"
-    )
-    os.makedirs(cache_dir, exist_ok=True)
-    cache_key = _dem_cache_key(dem_layer.source())
-
-    alg_fill = resolve_algorithm_id(["grass7:r.fill.dir", "grass:r.fill.dir"])
-    alg_ws = resolve_algorithm_id(["grass7:r.watershed", "grass:r.watershed"])
-    alg_tovect = resolve_algorithm_id(["grass7:r.to.vect", "grass:r.to.vect"])
-
-    filled_path = os.path.join(cache_dir, f"dem_filled_{cache_key}.tif")
-    dir_path = os.path.join(cache_dir, f"flow_dir_{cache_key}.tif")
-    areas_path = os.path.join(cache_dir, f"problem_areas_{cache_key}.tif")
-    stream_raster_path = os.path.join(work_dir, "streams.tif")
-    stream_vect_path = os.path.join(work_dir, "streams.gpkg")
-
-    if use_cache and os.path.exists(filled_path) and os.path.getsize(filled_path) > 0:
-        log_info(f"Reusing cached sink-filled DEM: {filled_path}")
-        filled_dem_src = filled_path
-    else:
-        fill_res = processing.run(
-            alg_fill,
-            {
-                "input": dem_layer.source(),
-                "format": 0,
-                "output": filled_path,
-                "direction": dir_path,
-                "areas": areas_path,
-            },
-        )
-        filled_dem_src = fill_res["output"]
-
-    ws_res = processing.run(
-        alg_ws,
-        {
-            "elevation": filled_dem_src,
-            "threshold": int(threshold),
-            "stream": stream_raster_path,
-        },
-    )
-
-    stream_input = ws_res["stream"]
-    if min_slope and float(min_slope) > 0:
-        masked_path = os.path.join(work_dir, "streams_masked.tif")
-        kept = mask_flat_stream_cells(
-            stream_input, dem_layer.source(), masked_path, float(min_slope)
-        )
-        log_info(f"Stream cells kept after slope mask (>= {min_slope} deg): {kept}")
-        if kept == 0:
-            raise RuntimeError(
-                "平地除外の傾斜閾値で全ての沢が除外されました。閾値を下げてください。"
-            )
-        stream_input = masked_path
-
-    vect_res = processing.run(
-        alg_tovect,
-        {
-            "input": stream_input,
-            "type": 0,  # line
-            "column": "value",
-            "-s": True,
-            "output": stream_vect_path,
-        },
-    )
-
-    layer = QgsVectorLayer(vect_res["output"], "Streams", "ogr")
-    if not layer.isValid():
-        raise RuntimeError(f"Failed to load stream vector layer from {vect_res['output']}")
-
-    stream_sym = QgsLineSymbol.createSimple(
-        {"color": "#0050FF", "width": "0.45", "line_style": "solid"}
-    )
-    layer.setRenderer(QgsSingleSymbolRenderer(stream_sym))
-    layer.setOpacity(LINE_OPACITY)
-    layer.triggerRepaint()
-    return layer
 
 
 def _overpass_json_to_geojson(overpass_data):
@@ -772,25 +624,35 @@ def fetch_osm_roads(
 
 
 def _style_roads(road_layer):
-    road_sym = QgsLineSymbol.createSimple(
-        {"color": "#E60000", "width": "0.50", "line_style": "solid"}
-    )
-    road_layer.setRenderer(QgsSingleSymbolRenderer(road_sym))
-    road_layer.setOpacity(LINE_OPACITY)
+    """White-cored casing line: it stays distinct from contours in black and white."""
+    from qgis.core import QgsSimpleLineSymbolLayer
+
+    casing_colour = QColor(ROAD_CASING_COLOUR)
+    casing_colour.setAlphaF(ROAD_CASING_OPACITY)
+    casing = QgsSimpleLineSymbolLayer(casing_colour, ROAD_CASING_WIDTH)
+    core = QgsSimpleLineSymbolLayer(QColor(ROAD_CORE_COLOUR), ROAD_CORE_WIDTH)
+    for layer in (casing, core):
+        layer.setPenCapStyle(Qt.RoundCap)
+        layer.setPenJoinStyle(Qt.RoundJoin)
+    symbol = QgsLineSymbol()
+    symbol.deleteSymbolLayer(0)
+    symbol.appendSymbolLayer(casing)  # drawn first, so it is the outline
+    symbol.appendSymbolLayer(core)
+    road_layer.setRenderer(QgsSingleSymbolRenderer(symbol))
+    road_layer.setOpacity(1.0)
     road_layer.triggerRepaint()
     return road_layer
 
 
 def create_basemap_groups(
     contour_layer,
-    stream_layer=None,
     road_layer=None,
     hillshade_layer=None,
     project=None,
 ):
     """Register the layers in one 'Basemap' group, each of them once.
 
-    Top to bottom: roads, streams, contours, hillshade. A previous basemap
+    Top to bottom: roads, contours, hillshade. A previous basemap
     (including the older two-group layout) is replaced.
 
     Returns:
@@ -806,7 +668,7 @@ def create_basemap_groups(
     group = root.addGroup(BASEMAP_GROUP_NAME)
     if road_layer is not None:
         set_credit(road_layer)
-    for layer in (road_layer, stream_layer, contour_layer, hillshade_layer):
+    for layer in (road_layer, contour_layer, hillshade_layer):
         if layer is not None and layer.isValid():
             proj.addMapLayer(layer, False)
             group.addLayer(layer)
@@ -817,12 +679,11 @@ def create_basemap_groups(
 class BasemapOptions:
     """What the basemap contains. Everything else uses the default style."""
 
-    contour_interval: float = 10.0
     index_interval: float = 50.0
+    contour_interval: float = 10.0  # main contours
+    aux_interval: float = 1.0
+    aux_enabled: bool = True
     label_mode: str = LABEL_INDEX
-    extract_streams: bool = True
-    stream_area_ha: float = 25.0
-    stream_min_slope: float = 2.0
     hillshade: bool = False
     fetch_roads: bool = True
     prefer_gsi: bool = True
@@ -831,7 +692,6 @@ class BasemapOptions:
 @dataclass
 class BasemapResult:
     roads_missing: bool = False
-    stream_error: str = ""
     timing: str = ""
 
 
@@ -839,7 +699,7 @@ def generate_basemap(proj_dem, options, folder, iface=None, road_picker=None):
     """Make the basemap layers for a metre-based DEM and register the ``Basemap`` group.
 
     ``road_picker`` returns a local road file path ("" when the user cancels, which
-    only skips the roads). Streams and roads may fail without losing the rest.
+    only skips the roads).
     """
     clock = StepClock()
     os.makedirs(folder, exist_ok=True)
@@ -848,24 +708,11 @@ def generate_basemap(proj_dem, options, folder, iface=None, road_picker=None):
         interval=options.contour_interval,
         index_interval=options.index_interval,
         label_mode=options.label_mode,
+        aux_interval=options.aux_interval if options.aux_enabled else None,
     )
     clock.lap("等高線")
-    streams, stream_error = None, ""
-    if options.extract_streams:
-        try:
-            streams = extract_streams(
-                proj_dem,
-                threshold=area_ha_to_cells(proj_dem, options.stream_area_ha),
-                min_slope=options.stream_min_slope,
-            )
-        except Exception as exc:  # the rest of the basemap is still useful
-            log_error("Stream extraction failed", exc)
-            stream_error = f"沢は抽出できませんでした: {exc} "
-    clock.lap("沢")
     hillshade = (
-        generate_hillshade(
-            proj_dem, opacity=0.40, output_path=unused_path(folder, "hillshade", ".tif")
-        )
+        generate_hillshade(proj_dem, output_path=unused_path(folder, "hillshade", ".tif"))
         if options.hillshade
         else None
     )
@@ -882,18 +729,15 @@ def generate_basemap(proj_dem, options, folder, iface=None, road_picker=None):
         )
     clock.lap("道路")
     saved = {
-        layer.name(): layer for layer in persist_layers([contours, streams, roads], folder, "basemap")
+        layer.name(): layer for layer in persist_layers([contours, roads], folder, "basemap")
     }
-    contours, streams, roads = (
-        None if layer is None else saved.get(layer.name()) for layer in (contours, streams, roads)
+    contours, roads = (
+        None if layer is None else saved.get(layer.name()) for layer in (contours, roads)
     )
-    create_basemap_groups(
-        contours, stream_layer=streams, road_layer=roads, hillshade_layer=hillshade
-    )
+    create_basemap_groups(contours, road_layer=roads, hillshade_layer=hillshade)
     clock.lap("保存と表示")
     log_info(f"Basemap timing: {clock.text()}")
     return BasemapResult(
         roads_missing=options.fetch_roads and roads is None,
-        stream_error=stream_error,
         timing=clock.text(),
     )

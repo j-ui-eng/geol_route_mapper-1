@@ -99,10 +99,6 @@ class DockToolsTest(unittest.TestCase):
         self.assertIn("#D32F2F", self.dock.dem_combo.styleSheet())
         self.assertEqual(self.dock.pl_lat.styleSheet(), "")
 
-        self.dock.bm_range.fields[0].clear()
-        self.assertFalse(self.dock.bm_range.apply_numbers())
-        self.assertIn("#D32F2F", self.dock.bm_range.fields[0].styleSheet())
-
     def test_only_ticked_layers_are_exported(self):
         from qgis.core import QgsVectorLayer
         from qgis.PyQt.QtCore import Qt

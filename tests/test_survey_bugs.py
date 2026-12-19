@@ -162,7 +162,7 @@ class TestPanelState(unittest.TestCase):
     def _change(self):
         dock = self.dock
         dock.bm_contour_interval.setValue(2)
-        dock.bm_stream_threshold.setValue(3)
+        dock.bm_aux_interval.setValue(2)
         dock.bm_range.set_extent((QgsRectangle(0, 0, 100, 100), "EPSG:6676"))
 
     def test_nothing_carries_into_a_new_project(self):
@@ -172,7 +172,7 @@ class TestPanelState(unittest.TestCase):
         QgsProject.instance().clear()
         dock = self.dock
         self.assertEqual(dock.bm_contour_interval.value(), 10.0)
-        self.assertEqual(dock.bm_stream_threshold.value(), 25.0)
+        self.assertEqual(dock.bm_aux_interval.value(), 1.0)
         self.assertIsNone(dock.bm_range.extent)
         self.assertEqual(dock._trial_rasters, {})
         self.assertIsNone(dock._active_trial)
@@ -185,7 +185,7 @@ class TestPanelState(unittest.TestCase):
         QgsProject.instance().read(path)
         dock = self.dock
         self.assertEqual(dock.bm_contour_interval.value(), 2)
-        self.assertEqual(dock.bm_stream_threshold.value(), 3)
+        self.assertEqual(dock.bm_aux_interval.value(), 2)
         self.assertEqual(dock.bm_range.extent[0].xMaximum(), 100)
 
     def test_reload_keeps_outcrops_without_attitude(self):

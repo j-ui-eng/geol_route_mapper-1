@@ -123,7 +123,7 @@ class TestPersistenceAndPicking(unittest.TestCase):
         dock.bm_fetch_roads.setChecked(False)
         messages = []
         with patch_ui("notify_user", lambda *a, **k: messages.append(a[2])
-        ), patch.object(basemap_generator, "extract_streams", lambda *a, **k: None):
+        ), patch.object(basemap_generator, "fetch_osm_roads", lambda *a, **k: None):
             dock.bm_add_hillshade.setChecked(True)  # off by default
             dock._on_generate_basemap()
             dock._on_generate_basemap()  # regeneration must not overwrite files

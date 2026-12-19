@@ -18,7 +18,7 @@ if os.path.isdir(_PROCESSING_PATH) and _PROCESSING_PATH not in sys.path:
 from qgis.core import QgsApplication, QgsProject, QgsVectorLayer  # noqa: E402
 
 from geol_route_mapper.core.basemap_generator import (  # noqa: E402
-    LABEL_ALL,
+    LABEL_MAIN,
     LABEL_INDEX,
     LABEL_NONE,
     create_basemap_groups,
@@ -51,16 +51,24 @@ class ContourLabelTest(unittest.TestCase):
         style_contour_layer(layer, index_interval=50.0, label_mode=LABEL_INDEX)
         self.assertTrue(layer.labelsEnabled())
         rule = self._rule(layer)
-        self.assertIn("% 50 = 0", rule.filterExpression())
+        self.assertIn("/ 50.0", rule.filterExpression())
         self.assertEqual(rule.settings().fieldName, 'if("ELEV" = round("ELEV"), to_int("ELEV"), round("ELEV", 2))')
         self.assertTrue(rule.settings().isExpression)
         self.assertGreater(rule.settings().repeatDistance, 0)
 
-    def test_all_mode_has_no_filter(self):
+    def test_main_mode_labels_main_and_index_contours(self):
         layer = _contour_layer()
-        style_contour_layer(layer, label_mode=LABEL_ALL)
+        style_contour_layer(layer, label_mode=LABEL_MAIN, main_interval=10.0)
         self.assertTrue(layer.labelsEnabled())
-        self.assertEqual(self._rule(layer).filterExpression(), "")
+        self.assertIn("/ 10.0", self._rule(layer).filterExpression())
+
+    def test_label_colour_is_pale_with_a_white_buffer(self):
+        layer = _contour_layer()
+        style_contour_layer(layer)
+        fmt = self._rule(layer).settings().format()
+        self.assertEqual(fmt.color().name(), "#555555")
+        self.assertTrue(fmt.buffer().enabled())
+        self.assertEqual(fmt.buffer().color().name(), "#ffffff")
 
     def test_none_mode_disables_labels(self):
         layer = _contour_layer()
@@ -81,7 +89,7 @@ class ContourLabelTest(unittest.TestCase):
         layers = [n.layer() for n in root.findGroup("Basemap").findLayers()]
         self.assertEqual(len(layers), 1)
         self.assertTrue(layers[0].labelsEnabled())
-        self.assertIn("% 50 = 0", self._rule(layers[0]).filterExpression())
+        self.assertIn("/ 50.0", self._rule(layers[0]).filterExpression())
 
 
 if __name__ == "__main__":
