@@ -18,7 +18,7 @@ from qgis.core import (
     QgsVectorLayerSimpleLabeling,
 )
 
-from .boundary_rows import normalise_rows, target_rows
+from .boundary_rows import default_attitude_labels, normalise_rows, reference_rows, target_rows
 from .structure_modeler import _bilinear_sample
 
 
@@ -43,6 +43,25 @@ def trial_outcrops(trial_data):
         (x, y, z, *attitudes.get((x, y), (None, None)))
         for x, y, z in params.get("control_points") or []
     ]
+
+
+def trial_attitudes(trial_data, grid_params=None):
+    """``(x, y, z, strike, dip, label, grid_strike)`` of the readings a boundary trial followed.
+
+    ``grid_params`` are the params after the azimuth correction (they turn the symbols);
+    without them the stored strikes are used. Other modes have no such readings.
+    """
+    if trial_data["mode"] != "boundary":
+        return []
+    params = trial_data["params"]
+    rows = normalise_rows(params.get("outcrops") or [])
+    target = params.get("target_boundary", "")
+    labels = params.get("attitude_labels")
+    if labels is None:
+        labels = default_attitude_labels(rows, target)
+    kept = [i for i, row in enumerate(rows) if row in reference_rows(rows, labels)]
+    grid_rows = normalise_rows((grid_params or params).get("outcrops") or [])
+    return [(*rows[i][:5], rows[i][6], grid_rows[i][3]) for i in kept]
 
 
 def surface_elevations(raster_path, points):
@@ -81,6 +100,31 @@ def _attitude_symbol():
         )
         symbol.appendSymbolLayer(tick)
     return symbol
+
+
+def create_attitude_layer(marks, crs, name):
+    """Point layer with a strike bar and dip tick per reading (see ``trial_attitudes``)."""
+    layer = QgsVectorLayer(
+        "Point?field=no:integer&field=elev_m:double&field=strike:double&field=dip:double"
+        "&field=unit:string(32)&field=label:string(48)&field=symbol_strike:double",
+        name,
+        "memory",
+    )
+    layer.setCrs(QgsCoordinateReferenceSystem(crs))
+    features = []
+    for number, (x, y, z, strike, dip, unit, grid) in enumerate(marks, start=1):
+        feature = QgsFeature(layer.fields())
+        feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(x, y)))
+        feature.setAttributes([number, z, strike, dip, unit, f"{unit} {dip:.0f}°", grid])
+        features.append(feature)
+    layer.dataProvider().addFeatures(features)
+    layer.updateExtents()
+    layer.setRenderer(QgsSingleSymbolRenderer(_attitude_symbol()))
+    settings = QgsPalLayerSettings()
+    settings.fieldName = "label"
+    layer.setLabeling(QgsVectorLayerSimpleLabeling(settings))
+    layer.setLabelsEnabled(True)
+    return layer
 
 
 def create_outcrop_layer(outcrops, stratum_path, crs, name, grid_strikes=None, modeled=None):

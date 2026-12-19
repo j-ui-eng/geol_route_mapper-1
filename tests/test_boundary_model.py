@@ -15,7 +15,7 @@ import test_api as base  # noqa: E402,F401  (starts QGIS)
 from test_api_operations import ApiTestCase, no_dialogs  # noqa: E402
 
 from osgeo import gdal, osr  # noqa: E402
-from qgis.core import QgsFeature, QgsGeometry, QgsPointXY, QgsVectorLayer  # noqa: E402
+from qgis.core import QgsFeature, QgsGeometry, QgsPointXY, QgsProject, QgsVectorLayer  # noqa: E402
 
 from geol_route_mapper.core import attitude_field as af  # noqa: E402
 from geol_route_mapper.core.boundary_rows import (  # noqa: E402
@@ -25,6 +25,7 @@ from geol_route_mapper.core.boundary_rows import (  # noqa: E402
     parse_kind,
 )
 from geol_route_mapper.core.errors import ModelInputError  # noqa: E402
+from geol_route_mapper.core.outcrop_points import trial_attitudes  # noqa: E402
 from geol_route_mapper.core.models import get_model  # noqa: E402
 from geol_route_mapper.core.outcrop_import import read_outcrops  # noqa: E402
 from geol_route_mapper.core.structure_modeler import (  # noqa: E402
@@ -567,6 +568,21 @@ class BoundaryApiTest(ApiTestCase):
         self.assertFalse(off["outlier_checks"]["damped"])
         self.assertEqual(self.api.reload_trial(json_path=off["json_path"])["ok"], True)
         self.assertFalse(self.plugin.dock_widget.bd_suppress.isChecked())
+
+    def test_a_trial_draws_the_followed_attitudes_as_strike_dip_marks(self):
+        result = self.assert_ok(self.run_model(model_name="Marks"))
+        layers = [l for l in QgsProject.instance().mapLayers().values() if l.name().startswith("Attitudes_")]
+        self.assertEqual(len(layers), 1)
+        layer = layers[0]
+        feature = next(layer.getFeatures())
+        self.assertIn("°", feature["label"])
+        self.assertIsNotNone(feature["symbol_strike"])
+        self.assertGreaterEqual(layer.featureCount(), 1)
+        self.assertEqual(result["ok"], True)
+        data = {"mode": "boundary", "params": {"outcrops": self.ROWS, "target_boundary": "A/B", "attitude_labels": ["A"]}}
+        marks = trial_attitudes(data)
+        self.assertTrue(marks and all(m[5] == "A" for m in marks))
+        self.assertEqual(trial_attitudes({"mode": "planar", "params": {}}), [])
 
     def test_smoothness_is_stored_validated_and_restored(self):
         result = self.assert_ok(self.run_model(model_name="Sm", smoothness="smooth"))

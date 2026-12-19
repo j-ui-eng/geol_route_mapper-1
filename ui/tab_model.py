@@ -68,7 +68,9 @@ from ..core.outcrop_import import (
     sample_dem,
 )
 from ..core.outcrop_points import (
+    create_attitude_layer,
     create_outcrop_layer,
+    trial_attitudes,
     trial_outcrops,
 )
 from ..core.persistence import (
@@ -1004,6 +1006,11 @@ class ModelTabMixin:
                 modeled=model.surface_at(p, outcrops),
             )
             extra_layers.insert(0, outcrop_layer)
+        attitudes = trial_attitudes(trial_data, p)
+        if attitudes:
+            extra_layers.insert(
+                0, create_attitude_layer(attitudes, proj_dem.crs(), f"Attitudes_{group_name}")
+            )
         saved = {
             layer.name(): layer
             for layer in persist_layers(
