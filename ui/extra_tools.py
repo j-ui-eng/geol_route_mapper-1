@@ -47,7 +47,7 @@ LABEL_KEY = "geol_route_mapper/label"
 COMPARE_COLORS = ("#D32F2F", "#1565C0", "#2E7D32", "#EF6C00", "#6A1B9A", "#00838F")
 BOUNDARY_PREFIX = "Geologic_Boundary_"
 _ERROR_ROW = re.compile(r"露頭テーブル (\d+) 行目")
-ERROR_FIELD_STYLE = "border: 1.5px solid #D32F2F;"
+ERROR_FIELD_STYLE = "border: 1px solid #D32F2F;"
 _ERROR_FIELD_STYLE = ERROR_FIELD_STYLE
 _ERROR_WIDGET_RULES = (
     (re.compile(r"入力DEMを選択"), ("dem_combo",)),

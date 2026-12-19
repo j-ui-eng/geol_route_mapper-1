@@ -39,6 +39,7 @@ from ..core.utils import (
     notify_user,
 )
 from .common import _style_primary
+from .theme import mark_hint
 
 
 class ExportTabMixin:
@@ -224,7 +225,7 @@ class ExportTabMixin:
             "出典（OSM・国土地理院・DEM）と磁気偏角を明記してください。",
             tab,
         )
-        self.ex_credit_reminder.setWordWrap(True)
+        mark_hint(self.ex_credit_reminder)
         vbox.addWidget(self.ex_credit_reminder)
         vbox.addStretch(1)
         return tab

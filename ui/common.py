@@ -1,29 +1,17 @@
 # -*- coding: utf-8 -*-
 """Constants and small widgets shared by the three tabs."""
 
-from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtWidgets import (
     QComboBox,
-    QPushButton,
     QStackedWidget,
 )
 from osgeo import gdal
 
-# Ink on paper from the active palette, so light and dark themes both work.
-PRIMARY_BUTTON_STYLE = (
-    "QPushButton { background-color: palette(window-text); color: palette(window);"
-    " border: 1px solid palette(window-text); border-radius: 4px;"
-    " padding: 8px 16px; font-weight: 600; }"
-    "QPushButton:hover, QPushButton:focus { border: 1px solid palette(highlight); }"
-    "QPushButton:pressed { background-color: palette(shadow); }"
-    "QPushButton:disabled { background-color: palette(mid); color: palette(window); }"
-)
-
+from .theme import mark_primary
 
 def _style_primary(button):
-    """Give a main-action button the accent style."""
-    button.setStyleSheet(PRIMARY_BUTTON_STYLE)
-    button.setCursor(Qt.PointingHandCursor)
+    """Give a main-action button the solid style (see ``ui/theme.py``)."""
+    mark_primary(button)
 
 
 COORD_LATLON = "latlon"

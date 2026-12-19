@@ -66,15 +66,7 @@ from ..core.coordinates import (
     parse_latlon,
     split_pair,
 )
-from ..core.geotrail_import import (
-    check_schema,
-    import_geotrail_package,
-    is_geotrail,
-    read_geotrail_outcrops,
-)
 from ..core.outcrop_import import (
-    guess_fields,
-    read_outcrops,
     sample_dem,
 )
 from ..core.outcrop_points import (
@@ -114,12 +106,12 @@ from .extra_tools import (
     run_with_progress,
 )
 from .range_selector import RangeSelector
+from .theme import mark_hint
 from .common import (
     _style_primary,
     COORD_LATLON,
     COORD_PROJECTED,
     WGS84,
-    FROM_DEM,
     OUTCROPS_KEY,
     _shrinkable,
     _value_range,
@@ -193,7 +185,7 @@ class ModelTabMixin:
         self.pl_method_note = QLabel(
             "1 点の走向・傾斜から、単斜の平面で解析", method_box
         )
-        self.pl_method_note.setWordWrap(True)
+        mark_hint(self.pl_method_note)
         method_layout.addWidget(self.pl_method_note)
         self.cv_method_panel = self._build_curved_method_panel(method_box)
         method_layout.addWidget(self.cv_method_panel)
@@ -460,7 +452,7 @@ class ModelTabMixin:
             "距離の逆数で混ぜます。全露頭に走向・傾斜が必要です。",
             panel,
         )
-        note.setWordWrap(True)
+        mark_hint(note)
         vbox.addWidget(note)
         return panel
 
@@ -527,7 +519,7 @@ class ModelTabMixin:
         vbox.addWidget(self._build_row_attitude(page))
 
         hint = QLabel("走向は RHR の数値か N30E 50W で入力します。表計算ソフトから貼り付けできます。", page)
-        hint.setWordWrap(True)
+        mark_hint(hint)
         vbox.addWidget(hint)
 
 
@@ -879,56 +871,6 @@ class ModelTabMixin:
         )
         return [features[labels.index(label)]] if accepted else []
 
-    def _on_import_planar(self):
-        layer = self.pl_import_layer.currentLayer()
-        features = [] if layer is None else list(layer.selectedFeatures())
-        if layer is not None and not features:
-            features = list(layer.getFeatures())
-        if len(features) > 1:
-            features = self._choose_feature(layer, features)
-            if not features:
-                return
-        if not features:
-            notify_user(
-                self.iface,
-                "GeolRouteMapper",
-                "点のある点レイヤを選んでください。",
-                level=Qgis.Warning,
-            )
-            return
-        result = self._read_point_features(layer, features, self.pl_convention.currentData())
-        if result is None:
-            return
-        outcrops, skipped, crs = result
-        if not outcrops:
-            notify_user(
-                self.iface,
-                "GeolRouteMapper",
-                f"読み込めません: {skipped[0]}",
-                level=Qgis.Warning,
-            )
-            return
-        x, y, z, strike, dip = outcrops[0][:5]
-        first, second = self._coord_texts(x, y, crs)
-        if self._coord_mode == COORD_LATLON:
-            self.pl_lat.setText(first)
-            self.pl_lon.setText(second)
-        else:
-            self.pl_x0.setValue(float(first))
-            self.pl_y0.setValue(float(second))
-        self.pl_z0.setValue(z)
-        self.pl_strike.setValue(strike)
-        self.pl_dip.setValue(dip)
-        self.pl_attitude.clear()
-        angle, side, direction = parts_from_rhr(strike)
-        notify_user(
-            self.iface,
-            "GeolRouteMapper",
-            f"{layer.name()} の点を読み込みました: N{angle:.0f}{side} {dip:.0f}{direction}、"
-            f"標高 {z:.1f} m",
-            level=Qgis.Success,
-        )
-
     def _apply_planar_notation(self):
         text = self.pl_attitude.text().strip()
         if not text:
@@ -945,167 +887,6 @@ class ModelTabMixin:
             self.pl_dip.setValue(dip)
         finally:
             self._applying_notation = False
-
-    def _on_import_outcrops(self):
-        layer = self.cv_import_layer.currentLayer()
-        dem = self.st_dem_combo.currentLayer()
-        if dem is None:
-            self._notify_missing_dem()
-            return
-        features = [] if layer is None else list(layer.selectedFeatures())
-        if layer is not None and not features:
-            features = list(layer.getFeatures())
-        if not features:
-            notify_user(
-                self.iface,
-                "GeolRouteMapper",
-                "点のある点レイヤを選んでください。",
-                level=Qgis.Warning,
-            )
-            return
-
-        result = self._read_point_features(
-            layer, features, self.cv_convention.currentData()
-        )
-        if result is None:
-            return
-        outcrops, skipped, source_crs = result
-        if outcrops and not self._confirm_import(outcrops, skipped, source_crs, self._import_fields):
-            return
-
-        for message in skipped:
-            log_error("Skipped outcrop", message)
-        if outcrops:
-            self._fill_table(outcrops, source_crs)
-        summary = f"{len(outcrops)} 点を読み込みました。"
-        if skipped:
-            summary += f" {len(skipped)} 点を除外（{skipped[0]}。詳細はログ）。"
-        notify_user(
-            self.iface,
-            "GeolRouteMapper",
-            summary,
-            level=Qgis.Warning if skipped else Qgis.Success,
-        )
-
-    def _read_point_features(self, layer, features, convention):
-        """``(outcrops, skipped, crs)`` from point features, or None if cancelled."""
-        dem = self.st_dem_combo.currentLayer()
-        if dem is None:
-            self._notify_missing_dem()
-            return None
-        names = [f.name() for f in layer.fields()]
-        if is_geotrail(names):
-            return self._read_geotrail_features(layer, features, dem, names)
-        fields = guess_fields(names)
-
-        def ask(role, label):
-            value, ok = QInputDialog.getItem(
-                self, "フィールドの指定", f"{label}のフィールド:", names, 0, False
-            )
-            if ok:
-                fields[role] = value
-            return ok
-
-        if not fields["elevation"]:
-            value, ok = QInputDialog.getItem(
-                self, "フィールドの指定", "標高のフィールド:", [FROM_DEM, *names], 0, False
-            )
-            if not ok:
-                return None
-            fields["elevation"] = None if value == FROM_DEM else value
-        single = convention == CONVENTION_JAPANESE and fields["attitude"] and not fields["strike"]
-        if not single:
-            if not fields["strike"] and not ask("strike", "走向（日本式 1 列ならその列）"):
-                return None
-            if convention != CONVENTION_JAPANESE and not fields["dip"] and not ask("dip", "傾斜"):
-                return None
-
-        self._import_fields = fields
-        try:
-            target = ensure_projected_dem(dem, iface=self.iface).crs()
-            outcrops, skipped = read_outcrops(
-                layer,
-                features,
-                target,
-                fields,
-                convention,
-                elevation_of=lambda x, y: sample_dem(dem, x, y, target),
-            )
-        except Exception as exc:
-            log_error("Outcrop import failed", exc)
-            notify_user(self.iface, "GeolRouteMapper", f"読込エラー: {exc}", level=Qgis.Critical)
-            return None
-        return outcrops, skipped, target
-
-    def _on_import_geotrail_package(self):
-        zip_path, _ = QFileDialog.getOpenFileName(
-            self,
-            "GeoTrail エクスポート ZIP を選択",
-            self._trials_dir(),
-            "GeoTrail ZIP (*.zip);;All Files (*)",
-        )
-        if not zip_path:
-            return
-        try:
-            proj_dir = os.path.dirname(QgsProject.instance().fileName()) if QgsProject.instance().fileName() else ""
-            extract_dir = None
-            if proj_dir:
-                stem = os.path.splitext(os.path.basename(zip_path))[0] or "geotrail"
-                extract_dir = os.path.join(proj_dir, "geotrail_imports", stem)
-            result = import_geotrail_package(zip_path, extract_dir=extract_dir)
-            if result["structures_layer"] is not None:
-                self.cv_import_layer.setLayer(result["structures_layer"])
-            notify_user(
-                self.iface,
-                "GeolRouteMapper",
-                f"グループ「{result['group_name']}」に {len(result['layers'])} レイヤを読み込みました。",
-                level=Qgis.Success,
-            )
-        except Exception as exc:
-            log_error("GeoTrail package import failed", exc)
-            notify_user(self.iface, "GeolRouteMapper", f"GeoTrail ZIP 読込エラー: {exc}", level=Qgis.Critical)
-
-    def _read_geotrail_features(self, layer, features, dem, names):
-        """GeoTrail layers are read by the exchange rules, ignoring the notation choice."""
-        self._import_fields = {"strike": "rhr_strike", "dip": "dip"}
-        versions = (
-            [f["schema_version"] for f in features] if "schema_version" in names else []
-        )
-        error, warnings = check_schema(names, versions)
-        if error:
-            notify_user(self.iface, "GeolRouteMapper", error, level=Qgis.Critical)
-            return None
-        if warnings:
-            answer = QMessageBox.question(
-                self, "GeoTrail の取り込み", "\n".join(warnings) + "\n\n続けて読み込みますか？"
-            )
-            if answer != QMessageBox.Yes:
-                return None
-        try:
-            target = ensure_projected_dem(dem, iface=self.iface).crs()
-            outcrops, skipped, overturned = read_geotrail_outcrops(
-                layer,
-                features,
-                target,
-                lambda x, y: sample_dem(dem, x, y, target),
-            )
-        except Exception as exc:
-            log_error("GeoTrail import failed", exc)
-            notify_user(self.iface, "GeolRouteMapper", f"読込エラー: {exc}", level=Qgis.Critical)
-            return None
-        if outcrops:
-            # rhr_strike is already referred to true north.
-            self.st_declination.setValue(0.0)
-            message = "GeoTrail の真北基準の走向を使うため、磁気偏角を 0 にしました。"
-            if overturned:
-                message += f" 逆転層を {overturned} 点含みます。"
-            notify_user(
-                self.iface,
-                "GeolRouteMapper",
-                message,
-                level=Qgis.Warning if overturned else Qgis.Info,
-            )
-        return outcrops, skipped, target
 
     def _add_table_row(self):
         row = self.cv_table.rowCount()
@@ -1231,6 +1012,51 @@ class ModelTabMixin:
                 return rec["x"], rec["y"], rec["z"], rec["strike"], rec["dip"]
         return None
 
+    def _compute_stratum(self, mode, params, dem_path, stratum_path, work_dir, group_name, interval):
+        """Build the stratum surface and its contours in a worker thread, with a progress bar."""
+        model = get_model(mode)
+        model.validate(params)
+
+        def compute_and_extract(report):
+            report(5, "地層面を計算しています…")
+            model.build(dem_path, stratum_path, params)
+            report(55, "地層等高線・境界線を抽出しています…")
+            raw = extract_stratum_contours_and_boundary(
+                dem_path,
+                stratum_path,
+                output_dir=work_dir,
+                contour_interval=interval,
+                model_name=group_name,
+                load_layers=False,
+            )
+            report(95, "レイヤを読み込んでいます…")
+            return raw
+
+        try:
+            return run_with_progress(compute_and_extract, "地層面を計算しています…", self)
+        except CancelledError:
+            shutil.rmtree(work_dir, ignore_errors=True)
+            raise
+
+    @staticmethod
+    def _no_boundary_message(stratum_path, dem_path):
+        """Why a trial has no boundary line, with the elevation ranges of both surfaces."""
+        low, high = _value_range(stratum_path)
+        ground_low, ground_high = _value_range(dem_path)
+        return (
+            f"地層面が地形と交わらないため、境界線はありません（地層面 {low:.0f}〜{high:.0f} m、"
+            f"地形 {ground_low:.0f}〜{ground_high:.0f} m）。標高と傾斜の向きを確認してください。"
+        )
+
+    def _trial_summary(self, trial_data, worst_misfit):
+        """The one-line text shown for a trial in the list."""
+        summary = self._summarise(trial_data)
+        if worst_misfit is not None and worst_misfit >= 0.5:
+            summary += f" 最大差 {worst_misfit:.1f} m"
+        if trial_data.get("declination_west_deg"):
+            summary += f" 偏角W{trial_data['declination_west_deg']:.1f}"
+        return summary
+
     def _execute_structure_trial(self, dem, trial_data, save_json=True, executed_by="ui"):
         """Execute planar/curved modeling, register group, and optionally save JSON.
 
@@ -1255,34 +1081,10 @@ class ModelTabMixin:
         )
 
         dem_path = proj_dem.source()
-        model = get_model(mode)
-        model.validate(p)
-
-        def compute():
-            model.build(dem_path, stratum_path, p)
-
-        interval = trial_data.get("contour_interval", 10.0)
-
-        def compute_and_extract(report):
-            report(5, "地層面を計算しています…")
-            compute()
-            report(55, "地層等高線・境界線を抽出しています…")
-            raw = extract_stratum_contours_and_boundary(
-                dem_path,
-                stratum_path,
-                output_dir=work_dir,
-                contour_interval=interval,
-                model_name=group_name,
-                load_layers=False,
-            )
-            report(95, "レイヤを読み込んでいます…")
-            return raw
-
-        try:
-            raw_res = run_with_progress(compute_and_extract, "地層面を計算しています…", self)
-        except CancelledError:
-            shutil.rmtree(work_dir, ignore_errors=True)
-            raise
+        raw_res = self._compute_stratum(
+            mode, p, dem_path, stratum_path, work_dir, group_name,
+            trial_data.get("contour_interval", 10.0),
+        )
 
         self._trial_rasters[group_name] = {
             "dem": dem_path,
@@ -1290,14 +1092,10 @@ class ModelTabMixin:
             "crs": crs_text(proj_dem.crs()),
         }
         res = load_stratum_contour_layers(raw_res, group_name)
-        self._no_boundary_note = ""
-        if not res["boundary_layer"].featureCount():
-            low, high = _value_range(stratum_path)
-            ground_low, ground_high = _value_range(dem_path)
-            self._no_boundary_note = (
-                f"地層面が地形と交わらないため、境界線はありません（地層面 {low:.0f}〜{high:.0f} m、"
-                f"地形 {ground_low:.0f}〜{ground_high:.0f} m）。標高と傾斜の向きを確認してください。"
-            )
+        self._no_boundary_note = (
+            "" if res["boundary_layer"].featureCount()
+            else self._no_boundary_message(stratum_path, dem_path)
+        )
         extra_layers = []
         worst_misfit = None
         outcrops = trial_outcrops(trial_data)
@@ -1326,12 +1124,9 @@ class ModelTabMixin:
             extra_layers=list(saved.values()),
             model_name=model_name,
         )
-        summary = self._summarise(trial_data)
-        if worst_misfit is not None and worst_misfit >= 0.5:
-            summary += f" 最大差 {worst_misfit:.1f} m"
-        if trial_data.get("declination_west_deg"):
-            summary += f" 偏角W{trial_data['declination_west_deg']:.1f}"
-        group.setCustomProperty(trial_groups.SUMMARY_KEY, summary)
+        group.setCustomProperty(
+            trial_groups.SUMMARY_KEY, self._trial_summary(trial_data, worst_misfit)
+        )
         group.setCustomProperty(
             TRIAL_KEY,
             json.dumps({**trial_data, "crs": crs_text(proj_dem.crs())}),
@@ -1344,12 +1139,13 @@ class ModelTabMixin:
 
         json_path = None
         if save_json:
-            payload = dict(trial_data)
-            payload["group_name"] = group_name
-            payload["dem_source"] = dem.source()
-            payload["crs"] = crs_text(proj_dem.crs())
             json_path = save_trial_json(
-                payload,
+                {
+                    **trial_data,
+                    "group_name": group_name,
+                    "dem_source": dem.source(),
+                    "crs": crs_text(proj_dem.crs()),
+                },
                 trials_dir=self._trials_dir(),
                 trial_index=trial_index,
             )

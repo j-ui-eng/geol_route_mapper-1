@@ -24,8 +24,10 @@ from .extra_tools import ExtraToolsMixin
 from .field_inputs import FieldInputMixin
 from .tab_basemap import BasemapTabMixin
 from .tab_export import ExportTabMixin
+from .outcrop_import_ui import OutcropImportMixin
 from .tab_model import ModelTabMixin
 from .common import _style_primary
+from .theme import apply_theme, mark_status
 
 
 
@@ -52,6 +54,7 @@ class GeolRouteMapperDockWidget(
     ExtraToolsMixin,
     FieldInputMixin,
     ModelTabMixin,
+    OutcropImportMixin,
     QDockWidget,
 ):
     """Main DockWidget providing Basemap, Structure Modeling, and Export tabs."""
@@ -145,15 +148,13 @@ class GeolRouteMapperDockWidget(
             container,
         )
         self.unsaved_warning_bar.setWordWrap(True)
-        self.unsaved_warning_bar.setStyleSheet(
-            "background-color: palette(base); color: palette(window-text); padding: 4px 8px; "
-            "border: 1px solid palette(mid); border-radius: 4px;"
-        )
+        mark_status(self.unsaved_warning_bar)
         layout.addWidget(self.unsaved_warning_bar)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(8)
         for form in container.findChildren(QFormLayout):
             form.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        apply_theme(container)
         self.setWidget(container)
         self._exclude_own_points()
 
