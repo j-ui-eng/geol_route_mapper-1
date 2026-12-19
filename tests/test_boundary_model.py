@@ -465,7 +465,7 @@ class SampleDataTest(unittest.TestCase):
         band, gt = ds.GetRasterBand(1), ds.GetGeoTransform()
         grid, nodata = band.ReadAsArray(), band.GetNoDataValue()
         rows = []
-        with open(os.path.join(TESTDATA, name), encoding="utf-8") as handle:
+        with open(os.path.join(TESTDATA, "samples", name), encoding="utf-8") as handle:
             for record in csv.DictReader(handle):
                 x, y = float(record["x"]), float(record["y"])
                 col, line = int((x - gt[0]) / gt[1]), int((y - gt[3]) / gt[5])
@@ -535,9 +535,14 @@ class SampleDataTest(unittest.TestCase):
         self.assertEqual(model.diagnose({"outcrops": blank, "target_boundary": "A/B"})["outlier_checks"]["readings"], 8)
 
     def test_every_sample_has_its_csvt(self):
-        for name in sorted(os.listdir(TESTDATA)):
+        for name in sorted(os.listdir(os.path.join(TESTDATA, "samples"))):
             if name.startswith("outcrops_abc_") and name.endswith(".csv"):
-                self.assertTrue(os.path.exists(os.path.join(TESTDATA, name + "t")), name)
+                path = os.path.join(TESTDATA, "samples", name + "t")
+                self.assertTrue(os.path.exists(path), name)
+                with open(path, encoding="utf-8") as handle:  # one type per column of the header
+                    types = handle.read().split(",")
+                with open(os.path.join(TESTDATA, "samples", name), encoding="utf-8") as handle:
+                    self.assertEqual(len(types), len(handle.readline().split(",")), name)
 
     def test_discordant_boundary_reading_gets_the_boundary_warning(self):
         rows = self.load("outcrops_abc_discordant_boundary_sample.csv")

@@ -94,11 +94,14 @@ class TestDockLatLon(unittest.TestCase):
             lat, lon = dock._xy_to_latlon(-43500, 28000, self.dem.crs())
             # A run without coordinates fails and must not consume a number.
             dock._on_run_structure_model()
-            self.assertIn("緯度・経度を入力", messages[-1])
+            self.assertIn("平面の基準にする露頭", messages[-1])
 
-            dock.pl_lat.setText(f"{lat:.7f}, {lon:.7f}")
-            dock._split_planar_pair()
-            dock.pl_z0.setValue(950)
+            dock.cv_table.setItem(0, 0, QTableWidgetItem(f"{lat:.7f}, {lon:.7f}"))
+            dock._split_table_pair(dock.cv_table.item(0, 0))
+            dock.cv_table.setItem(0, 2, QTableWidgetItem("950"))
+            dock.cv_table.setItem(0, 3, QTableWidgetItem("30"))
+            dock.cv_table.setItem(0, 4, QTableWidgetItem("40"))
+            dock._refresh_reference()
             dock._on_run_structure_model()
             self.assertIn("Trial_06_", messages[-1])
             data = trials_mod.load_trial_json(os.path.join(trials, "trial_06.json"))
@@ -112,7 +115,7 @@ class TestDockLatLon(unittest.TestCase):
             self.assertAlmostEqual(dock._read_curved_rows()[0][0][0], -43500, delta=0.05)
             dock.st_coord_mode.setCurrentIndex(1)
             self.assertAlmostEqual(float(dock._cell(0, 0)), -43500, delta=0.05)
-            self.assertAlmostEqual(dock.pl_y0.value(), 28000, delta=0.05)
+            self.assertAlmostEqual(float(dock._cell(0, 1)), 28000, delta=0.05)
             dock.st_coord_mode.setCurrentIndex(0)
             self.assertAlmostEqual(float(dock._cell(0, 0)), lat, places=6)
 
@@ -124,7 +127,7 @@ class TestDockLatLon(unittest.TestCase):
             # A JSON without latitude/longitude (old format) still loads.
             del data["params"]["origin_latlon"]
             dock._apply_trial_data_to_ui(data)
-            self.assertAlmostEqual(float(dock.pl_lat.text()), lat, places=6)
+            self.assertAlmostEqual(float(dock._cell(0, 0)), lat, places=6)
 
 
 if __name__ == "__main__":

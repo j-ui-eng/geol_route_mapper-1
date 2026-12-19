@@ -25,22 +25,29 @@ class NoDataClickTest(unittest.TestCase):
         _, dock = self._dock()
         messages = []
         with patch_ui("notify_user", lambda *a, **k: messages.append(a[2])):
-            dock._start_point_pick("planar")
+            dock._start_pick()
             messages.clear()  # the "click on the map" hint
-            before = dock.pl_z0.value()
-            dock._on_point_clicked(QgsPointXY(0, 0))  # far outside the DEM
-        self.assertEqual(dock.pl_z0.value(), before)
+            before = dock._data_row_count()
+            dock._on_pick_clicked(QgsPointXY(0, 0))  # far outside the DEM
+        self.assertEqual(dock._data_row_count(), before)
         self.assertEqual(len(messages), 1)
-        self.assertIn("NoData", messages[0])
-        self.assertIn("手入力", messages[0])
+        self.assertIn("範囲外", messages[0])
 
     def test_click_on_a_valid_cell_does_not_warn(self):
         _, dock = self._dock()
-        with patch_ui("notify_user") as notify:
-            dock._start_point_pick("planar")
+        from geol_route_mapper.core.outcrop_entry import build_entry
+
+        fake_dialog = MagicMock()
+        fake_dialog.exec_.return_value = 1  # QDialog.Accepted
+        fake_dialog.entry = build_entry("attitude", "A", "30/40", 950.0)
+        with patch_ui("notify_user") as notify, patch(
+            "geol_route_mapper.ui.outcrop_picker.OutcropEntryDialog", return_value=fake_dialog
+        ):
+            dock._start_pick()
             notify.reset_mock()  # the "click on the map" hint
-            dock._on_point_clicked(QgsPointXY(-43495, 28000))
+            dock._on_pick_clicked(QgsPointXY(-43495, 28000))
         notify.assert_not_called()
+        self.assertEqual(dock._cell(0, 2), "950.00")
 
 
 class RoadSkipTest(unittest.TestCase):

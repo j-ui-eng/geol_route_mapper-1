@@ -91,13 +91,12 @@ class DockToolsTest(unittest.TestCase):
         self.assertEqual(self.dock.cv_table.currentRow(), 1)
 
     def test_error_field_highlighting_and_clear(self):
-        self.dock._highlight_error("基準露頭の緯度・経度を入力してください。")
-        self.assertIn("#D32F2F", self.dock.pl_lat.styleSheet())
-        self.assertIn("#D32F2F", self.dock.pl_lon.styleSheet())
+        self.dock._highlight_error("平面の基準にする露頭がありません。")
+        self.assertIn("#D32F2F", self.dock.pl_reference.styleSheet())
 
         self.dock._highlight_error("入力DEMを選択してください。")
         self.assertIn("#D32F2F", self.dock.dem_combo.styleSheet())
-        self.assertEqual(self.dock.pl_lat.styleSheet(), "")
+        self.assertEqual(self.dock.pl_reference.styleSheet(), "")
 
     def test_only_ticked_layers_are_exported(self):
         from qgis.core import QgsVectorLayer
@@ -161,7 +160,8 @@ class DockToolsTest(unittest.TestCase):
 
         pts, atts, recs = self.dock._read_table_records(require_attitudes=True)
         self.assertEqual(len(pts), 2)
-        self.assertEqual(self.dock._planar_from_table(), (100.0, 200.0, 500.0, 30.0, 40.0))
+        self.dock._refresh_reference()
+        self.assertEqual(self.dock._planar_reference(), (100.0, 200.0, 500.0, 30.0, 40.0))
 
         self.dock._set_row_enabled(0, False)
         pts2, _ = self.dock._read_curved_rows(require_attitudes=True)
@@ -169,15 +169,24 @@ class DockToolsTest(unittest.TestCase):
 
         with patch.object(
             self.dock,
-            "_read_point_features",
-            return_value=([(100.0, 200.0, 500.0, 30.0, 40.0)], [], None),
-        ):
+            "_read_and_fill",
+            side_effect=lambda *_: self.dock._put_outcrops(
+                [(100.0, 200.0, 500.0, 30.0, 40.0)],
+                self.dock._model_crs() or QgsProject.instance().crs(),
+                [],
+            ),
+        ), patch.object(self.dock, "_ask_replace", return_value=True):
             layer = MagicMock()
             layer.selectedFeatures.return_value = [MagicMock()]
-            self.dock.pl_import_layer = MagicMock()
-            self.dock.pl_import_layer.currentLayer.return_value = layer
-            self.dock._on_import_planar()
-            self.assertEqual(self.dock.pl_z0.value(), 500.0)
+            dem_mock = MagicMock()
+            dem_mock.crs.return_value = QgsProject.instance().crs()
+            self.dock.st_dem_combo = MagicMock()
+            self.dock.st_dem_combo.currentLayer.return_value = dem_mock
+            self.dock.im_layer = MagicMock()
+            self.dock.im_layer.currentLayer.return_value = layer
+            self.dock._clear_table()
+            self.dock._on_import_data()
+            self.assertEqual(float(self.dock._cell(0, 2)), 500.0)
 
 
 

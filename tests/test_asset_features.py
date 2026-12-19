@@ -187,13 +187,10 @@ class TestImportAndDock(unittest.TestCase):
 
         with patch_ui("notify_user", record), patch_ui("default_trials_dir", lambda: trials
         ):
-            # Planar model.
-            dock.pl_attitude.setText("EW 20S")
-            dock._apply_planar_notation()
-            self.assertEqual((dock.pl_strike.value(), dock.pl_dip.value()), (90.0, 20.0))
-            dock.pl_x0.setValue(500)
-            dock.pl_y0.setValue(500)
-            dock.pl_z0.setValue(280)
+            # Planar model via a reference row in the outcrop table.
+            dock.st_coord_mode.setCurrentIndex(1)
+            dock._append_row({0: "500", 1: "500", 2: "280", 3: "90", 4: "20"})
+            dock._refresh_reference()
             data = run()
             layers = layers_of(data)
             self.assertEqual(len(layers), 3, layers)
@@ -210,10 +207,13 @@ class TestImportAndDock(unittest.TestCase):
             )
             project.addMapLayer(points)
             points.selectAll()
-            dock.cv_import_layer.setLayer(points)
-            dock.cv_convention.setCurrentIndex(2)
-            with patch.object(dock, "_confirm_import", return_value=True):
-                dock._on_import_outcrops()
+            dock.im_source.setCurrentIndex(0)
+            dock.im_layer.setLayer(points)
+            dock.im_convention.setCurrentIndex(2)
+            with patch("geol_route_mapper.ui.data_import_box.ImportDialog.exec_", return_value=1), patch.object(
+                dock, "_ask_replace", return_value=True
+            ):
+                dock._on_import_data()
             self.assertEqual(dock._read_curved_rows(True)[1][1][3:], (90.0, 30.0))
             dock.st_radio_curved.setChecked(True)
             from qgis.PyQt.QtWidgets import QTableWidgetItem as Item

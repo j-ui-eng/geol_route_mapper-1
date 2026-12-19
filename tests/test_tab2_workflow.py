@@ -1,0 +1,153 @@
+# -*- coding: utf-8 -*-
+"""Tests for the unified Tab 2 workflow: map-click entry, CSV import, and reference rows."""
+
+import json
+import os
+import sys
+import unittest
+from unittest.mock import MagicMock, patch
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from ui_patch import patch_ui  # noqa: E402
+import test_persistence_and_picking as base  # noqa: E402  (starts QGIS)
+
+from qgis.gui import QgsCollapsibleGroupBox  # noqa: E402
+
+from geol_route_mapper.core.api import GeolRouteMapperAPI  # noqa: E402
+from geol_route_mapper.core.boundary_rows import KIND_ATTITUDE, KIND_BOUNDARY  # noqa: E402
+from geol_route_mapper.core.outcrop_entry import (  # noqa: E402
+    EntryMemory,
+    build_entry,
+    parse_attitude_text,
+    unique_labels,
+)
+from geol_route_mapper.core.outcrop_import import (  # noqa: E402
+    PointFile,
+    guess_fields,
+    read_outcrops,
+    sample_dem,
+    shift_to_table_basis,
+)
+
+
+class OutcropEntryCoreTest(unittest.TestCase):
+    def test_parse_attitude_text_supports_japanese_rhr_and_fullwidth(self):
+        self.assertEqual(parse_attitude_text("N30E 50W"), (210.0, 50.0))
+        self.assertEqual(parse_attitude_text("Ｎ３０Ｅ　５０Ｗ"), (210.0, 50.0))
+        self.assertEqual(parse_attitude_text("３０／５０"), (30.0, 50.0))
+        with self.assertRaises(ValueError):
+            parse_attitude_text("")
+
+    def test_build_entry_rules_and_memory(self):
+        boundary = build_entry(KIND_BOUNDARY, "A/B", "", 420.0)
+        self.assertIsNone(boundary["strike"])
+        self.assertIsNone(boundary["dip"])
+        with self.assertRaises(ValueError):
+            build_entry(KIND_ATTITUDE, "A", "", 420.0)
+        with self.assertRaises(ValueError):
+            build_entry(KIND_ATTITUDE, "A", "30/40", None)
+
+        memory = EntryMemory()
+        memory.remember(boundary)
+        self.assertEqual((memory.kind, memory.label), (KIND_BOUNDARY, "A/B"))
+        self.assertEqual(unique_labels(["A", "A/B", "B"], memory.label), ["A/B", "A", "B"])
+
+
+class CsvDirectImportTest(unittest.TestCase):
+    setUp = base.TestPersistenceAndPicking.setUp
+
+    def test_csv_utf8_and_cp932_with_japanese_path_and_api_json(self):
+        folder = os.path.join(self.tmp, "露頭 データ")
+        os.makedirs(folder, exist_ok=True)
+        for name, encoding in (("utf8_points.csv", "utf-8-sig"), ("sjis_points.csv", "cp932")):
+            path = os.path.join(folder, name)
+            csv_text = (
+                "x,y,elevation,strike,dip,label\n"
+                "-43495,28000,,30,40,A/B\n"
+                "-43395,28000,960,45,25,1\n"
+                "0,0,,10,20,A\n"
+            )
+            with open(path, "wb") as handle:
+                handle.write(csv_text.encode(encoding))
+
+            with PointFile(path, self.dem.crs().authid()) as source:
+                fields = guess_fields([f.name() for f in source.layer.fields()])
+                outcrops, skipped = read_outcrops(
+                    source.layer,
+                    source.layer.getFeatures(),
+                    self.dem.crs(),
+                    fields,
+                    "rhr",
+                    elevation_of=lambda x, y: sample_dem(self.dem, x, y, self.dem.crs()),
+                )
+            self.assertEqual(len(outcrops), 2)
+            self.assertEqual(outcrops[0][2], 950.0)
+            self.assertEqual(outcrops[0][5:], (KIND_BOUNDARY, "A/B"))
+            self.assertEqual(outcrops[1][5:], (KIND_ATTITUDE, "1"))
+            self.assertEqual(len(skipped), 1)
+
+        _, dock = base.TestPersistenceAndPicking._dock(self)
+        api = GeolRouteMapperAPI(MagicMock(dock_widget=dock))
+        with patch_ui("notify_user"):
+            result = api.import_outcrops(path=os.path.join(folder, "sjis_points.csv"), dem=self.dem)
+        self.assertEqual(result["imported"], 2)
+        self.assertEqual(result["skipped_count"], 1)
+        json.dumps(result)
+
+    def test_shift_to_table_basis_protects_geotrail_from_declination(self):
+        rows = [(-43495.0, 28000.0, 950.0, 355.0, 30.0, KIND_ATTITUDE, "A")]
+        shifted = shift_to_table_basis(rows, 8.0)
+        self.assertAlmostEqual(shifted[0][3], 3.0)
+
+
+class UnifiedTab2UiTest(unittest.TestCase):
+    setUp = base.TestPersistenceAndPicking.setUp
+    _dock = base.TestPersistenceAndPicking._dock
+
+    def test_ui_has_no_duplicates_and_import_box_is_collapsed(self):
+        _, dock = self._dock()
+        for removed in ("pl_lat", "pl_lon", "pl_x0", "pl_pick_btn", "cv_import_layer"):
+            self.assertFalse(hasattr(dock, removed), removed)
+        import_boxes = [
+            b for b in dock.findChildren(QgsCollapsibleGroupBox) if b.title() == "データから読込"
+        ]
+        self.assertEqual(len(import_boxes), 1)
+        self.assertTrue(import_boxes[0].isCollapsed())
+
+    def test_pick_deactivate_resets_toggle_and_planar_reference_handles_boundary(self):
+        _, dock = self._dock()
+        dock.st_coord_mode.setCurrentIndex(1)
+        dock._append_row({0: "-43500", 1: "28000", 2: "950", 3: "30", 4: "40", 6: "境界", 7: "A/B"})
+        dock._append_row({0: "-43400", 1: "28000", 2: "960", 3: "45", 4: "25", 6: "姿勢", 7: "A"})
+        dock._set_row_enabled(1, False)
+        dock._refresh_reference()
+        self.assertEqual(dock.pl_reference.count(), 1)
+        self.assertIn("境界 A/B", dock.pl_reference.itemText(0))
+
+        with patch_ui("notify_user"):
+            dock._start_pick()
+            self.assertTrue(dock.cv_pick_btn.isChecked())
+            dock._on_pick_deactivated()
+            self.assertFalse(dock.cv_pick_btn.isChecked())
+
+        with patch.object(dock, "_ask_replace", return_value=False) as ask:
+            ok = dock._show_planar_trial(
+                {"x0": -43300, "y0": 28000, "z0": 970, "strike_deg": 60, "dip_deg": 20},
+                self.dem.crs(),
+                policy="append",
+            )
+            self.assertTrue(ok)
+            ask.assert_not_called()
+
+        with patch.object(dock, "_ask_replace", return_value=None) as ask:
+            ok = dock._show_planar_trial(
+                {"x0": -43300, "y0": 28000, "z0": 970, "strike_deg": 60, "dip_deg": 20},
+                self.dem.crs(),
+                policy="ask",
+            )
+            self.assertFalse(ok)
+            ask.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

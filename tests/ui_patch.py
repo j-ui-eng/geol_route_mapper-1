@@ -5,7 +5,16 @@ import contextlib
 import importlib
 from unittest.mock import MagicMock, patch
 
-_MODULES = ("main_dock", "tab_basemap", "tab_model", "tab_export", "outcrop_import_ui", "outcrop_table")
+_MODULES = (
+    "main_dock",
+    "tab_basemap",
+    "tab_model",
+    "tab_export",
+    "data_import_box",
+    "outcrop_table",
+    "outcrop_picker",
+    "planar_reference",
+)
 
 
 @contextlib.contextmanager
