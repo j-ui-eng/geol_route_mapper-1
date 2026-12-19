@@ -24,8 +24,10 @@ from .extra_tools import ExtraToolsMixin
 from .field_inputs import FieldInputMixin
 from .tab_basemap import BasemapTabMixin
 from .tab_export import ExportTabMixin
-from .outcrop_import_ui import OutcropImportMixin
+from .data_import_box import DataImportMixin
+from .outcrop_picker import OutcropPickerMixin
 from .outcrop_table import OutcropTableMixin
+from .planar_reference import PlanarReferenceMixin
 from .tab_model import ModelTabMixin
 from .common import _style_primary
 from .theme import apply_theme, mark_status
@@ -51,12 +53,14 @@ from .theme import apply_theme, mark_status
 
 class GeolRouteMapperDockWidget(
     BasemapTabMixin,
+    DataImportMixin,
     ExportTabMixin,
     ExtraToolsMixin,
     FieldInputMixin,
     ModelTabMixin,
-    OutcropImportMixin,
+    OutcropPickerMixin,
     OutcropTableMixin,
+    PlanarReferenceMixin,
     QDockWidget,
 ):
     """Main DockWidget providing Basemap, Structure Modeling, and Export tabs."""
@@ -69,9 +73,6 @@ class GeolRouteMapperDockWidget(
         self.setObjectName("GeolRouteMapperDockWidget")
         self._trial_rasters = {}  # group name -> {dem, stratum, crs}
         self._active_trial = None
-        self._point_tool = None
-        self._point_prev_tool = None
-        self._point_target = None  # "planar" or "table"
         self._prev_map_tool = None
         self._rect_tool = None
         self._rect_prev_tool = None
@@ -190,8 +191,7 @@ class GeolRouteMapperDockWidget(
             for layer in QgsProject.instance().mapLayers().values()
             if layer.name().startswith(("Outcrops_Trial_", "Contour_Intersections_"))
         ]
-        for combo in (self.pl_import_layer, self.cv_import_layer):
-            combo.setExceptedLayerList(own)
+        self.im_layer.setExceptedLayerList(own)
 
 
     # ------------------------------------------------------------------

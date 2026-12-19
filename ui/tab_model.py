@@ -16,14 +16,11 @@ from qgis.PyQt.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
-    QInputDialog,
     QLabel,
-    QLineEdit,
     QMessageBox,
     QPushButton,
     QRadioButton,
     QScrollArea,
-    QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -36,26 +33,14 @@ from qgis.core import (
     Qgis,
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
-    QgsMapLayerProxyModel,
     QgsPointXY,
     QgsProject,
     QgsRectangle,
 )
 from qgis.gui import (
     QgsCollapsibleGroupBox,
-    QgsMapLayerComboBox,
-    QgsMapToolEmitPoint,
 )
 from ..core import trial_groups
-from ..core.attitude import (
-    dip_direction_choices,
-    parts_from_rhr,
-    rhr_from_parts,
-    CONVENTION_JAPANESE,
-    CONVENTION_RHR,
-    CONVENTION_SIGNED,
-    parse_japanese_attitude,
-)
 from ..core.azimuth import (
     azimuth_correction,
     corrected_params,
@@ -117,7 +102,6 @@ from .common import (
     _shrinkable,
     _value_range,
     _table_rows,
-    _CurrentPageStack,
 )
 
 
@@ -135,8 +119,8 @@ class ModelTabMixin:
         vbox = QVBoxLayout(tab)
         vbox.setSpacing(8)
 
-        # Step 1: Primary data input (coordinates, declination, outcrop data)
-        data_box = QGroupBox("1. 露頭データ", tab)
+        # Step 1: Outcrops (declination, map-click entry, the list, reading from data)
+        data_box = QGroupBox("1. 露頭", tab)
         data_layout = QVBoxLayout(data_box)
         data_form = QFormLayout()
 
@@ -144,7 +128,7 @@ class ModelTabMixin:
         self.st_coord_mode.addItem("緯度経度 (WGS84 / JGD2011)", COORD_LATLON)
         self.st_coord_mode.addItem("DEM の座標系 (X, Y: m)", COORD_PROJECTED)
         _shrinkable(self.st_coord_mode)
-        data_form.addRow("座標の入力:", self.st_coord_mode)
+        data_form.addRow("座標の表示:", self.st_coord_mode)
 
         self.st_declination = QDoubleSpinBox(data_box)
         self.st_declination.setRange(-30.0, 30.0)
@@ -159,34 +143,20 @@ class ModelTabMixin:
         self.st_coord_label = QLabel(data_box)
         self.st_coord_label.setWordWrap(True)
         data_form.addRow(self.st_coord_label)
-
-        mode_row = QVBoxLayout()
-        mode_row.setSpacing(4)
-        self.st_radio_planar = QRadioButton("単一露頭（平面）", data_box)
-        self.st_radio_curved = QRadioButton("境界＋周囲姿勢（露頭の表）", data_box)
-        self.st_radio_planar.setChecked(True)
-        mode_row.addWidget(self.st_radio_planar)
-        mode_row.addWidget(self.st_radio_curved)
-        data_form.addRow("入力形式:", mode_row)
         data_layout.addLayout(data_form)
-
-        # Stacked primary data inputs for Planar vs Curved
-        self.st_stack = _CurrentPageStack(data_box)
-        # Never taller than the visible page; spare space goes below the tab.
-        self.st_stack.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
-        self.st_stack.addWidget(self._build_planar_page())
-        self.st_stack.addWidget(self._build_curved_page())
-        data_layout.addWidget(self.st_stack)
+        data_layout.addWidget(self._build_outcrop_list(data_box))
         vbox.addWidget(data_box)
 
-        # Step 2: Analysis method settings
-        method_box = QGroupBox("2. 解析手法", tab)
+        # Step 2: Model (plane from one row, or boundary + surrounding attitudes)
+        method_box = QGroupBox("2. モデル", tab)
         method_layout = QVBoxLayout(method_box)
-        self.pl_method_note = QLabel(
-            "1 点の走向・傾斜から、単斜の平面で解析", method_box
-        )
-        mark_hint(self.pl_method_note)
-        method_layout.addWidget(self.pl_method_note)
+        self.st_radio_planar = QRadioButton("平面（基準にする 1 露頭）", method_box)
+        self.st_radio_curved = QRadioButton("境界＋周囲姿勢", method_box)
+        self.st_radio_planar.setChecked(True)
+        method_layout.addWidget(self.st_radio_planar)
+        method_layout.addWidget(self.st_radio_curved)
+        self.pl_method_panel = self._build_planar_method_panel(method_box)
+        method_layout.addWidget(self.pl_method_panel)
         self.cv_method_panel = self._build_curved_method_panel(method_box)
         method_layout.addWidget(self.cv_method_panel)
         vbox.addWidget(method_box)
@@ -262,12 +232,8 @@ class ModelTabMixin:
         return box
 
     def _show_model_page(self, index):
-        self.st_stack.setCurrentIndex(index)
-        self.st_stack.updateGeometry()
-        if hasattr(self, "pl_method_note"):
-            self.pl_method_note.setVisible(index == 0)
-        if hasattr(self, "cv_method_panel"):
-            self.cv_method_panel.setVisible(index == 1)
+        self.pl_method_panel.setVisible(index == 0)
+        self.cv_method_panel.setVisible(index == 1)
 
     def _build_run_row(self, parent):
         row = QHBoxLayout()
@@ -328,7 +294,7 @@ class ModelTabMixin:
         return selector
 
     def _start_rect_pick(self, selector=None):
-        self._finish_point_pick()
+        self._end_pick()
         self._finish_rect_pick()
         self._rect_target = selector
         canvas = self.iface.mapCanvas()
@@ -359,90 +325,6 @@ class ModelTabMixin:
         """Name of the hypothesis group currently shown."""
         return self._active_trial
 
-    def _build_planar_page(self):
-        page = QWidget()
-        form = QFormLayout(page)
-        form.addRow(self._build_planar_import(page))
-
-        self.pl_strike_angle = QDoubleSpinBox(page)
-        self.pl_strike_angle.setRange(0.0, 90.0)
-        self.pl_strike_angle.setDecimals(1)
-        self.pl_strike_angle.setPrefix("N ")
-        self.pl_strike_angle.setSuffix(" °")
-        self.pl_strike_side = QComboBox(page)
-        self.pl_strike_side.addItems(["E", "W"])
-        strike_row = QHBoxLayout()
-        strike_row.addWidget(self.pl_strike_angle, 1)
-        strike_row.addWidget(self.pl_strike_side)
-        form.addRow("走向:", strike_row)
-        self.pl_dip_dir = QComboBox(page)
-        self.pl_dip_row = QHBoxLayout()
-        form.addRow("傾斜:", self.pl_dip_row)
-
-        self.pl_attitude = QLineEdit(page)
-        self.pl_attitude.setPlaceholderText("例: N30E 50W（入力すると走向・傾斜に反映）")
-        self.pl_attitude.editingFinished.connect(self._apply_planar_notation)
-        form.addRow("まとめ入力:", self.pl_attitude)
-
-        self.pl_lat = QLineEdit(page)
-        self.pl_lat.setPlaceholderText("36.2381 / 36°14′17″（「緯度, 経度」の貼付可）")
-        self.pl_lat.editingFinished.connect(self._split_planar_pair)
-        self.pl_lat_label = QLabel("基準露頭 緯度:", page)
-        form.addRow(self.pl_lat_label, self.pl_lat)
-        self.pl_lon = QLineEdit(page)
-        self.pl_lon.setPlaceholderText("137.9720 / 137°58′19″")
-        self.pl_lon_label = QLabel("基準露頭 経度:", page)
-        form.addRow(self.pl_lon_label, self.pl_lon)
-
-        self.pl_x0 = QDoubleSpinBox(page)
-        self.pl_x0.setRange(-1e8, 1e8)
-        self.pl_x0.setDecimals(2)
-        self.pl_x0_label = QLabel("基準露頭 X0 (m):", page)
-        form.addRow(self.pl_x0_label, self.pl_x0)
-
-        self.pl_y0 = QDoubleSpinBox(page)
-        self.pl_y0.setRange(-1e8, 1e8)
-        self.pl_y0.setDecimals(2)
-        self.pl_y0_label = QLabel("基準露頭 Y0 (m):", page)
-        form.addRow(self.pl_y0_label, self.pl_y0)
-
-        self.pl_z0 = QDoubleSpinBox(page)
-        self.pl_z0.setRange(-1000.0, 9000.0)
-        self.pl_z0.setDecimals(2)
-        self.pl_z0.setSuffix(" m")
-        form.addRow("基準露頭標高 Z0:", self.pl_z0)
-
-        pick = QPushButton("地図で指定", page)
-        pick.setToolTip("クリックした位置と、DEM の標高を入力します。")
-        pick.setProperty("kind", "pick")
-        pick.clicked.connect(lambda: self._start_point_pick("planar"))
-        form.addRow(pick)
-
-        self.pl_strike = QDoubleSpinBox(page)
-        self.pl_strike.setRange(0.0, 360.0)
-        self.pl_strike.setDecimals(1)
-        self.pl_strike.setSuffix(" °")
-        self.pl_strike.setToolTip(
-            "右手の法則 (RHR): 傾斜方向を右手に見て、北から時計回りに 0–360°。"
-        )
-        form.addRow("走向 (RHR):", self.pl_strike)
-
-        self.pl_dip = QDoubleSpinBox(page)
-        self.pl_dip.setRange(0.0, 89.9)
-        self.pl_dip.setDecimals(1)
-        self.pl_dip.setValue(30.0)
-        self.pl_dip.setSuffix(" °")
-        self.pl_dip_row.addWidget(self.pl_dip, 1)
-        self.pl_dip_row.addWidget(self.pl_dip_dir)
-        self.pl_strike.valueChanged.connect(self._show_japanese_strike)
-        self.pl_strike_angle.valueChanged.connect(self._apply_japanese_parts)
-        self.pl_strike_side.currentIndexChanged.connect(self._apply_japanese_parts)
-        self.pl_dip_dir.currentIndexChanged.connect(self._apply_japanese_parts)
-        self._show_japanese_strike()
-
-
-        return page
-
     def _build_curved_method_panel(self, parent):
         panel = QWidget(parent)
         vbox = QVBoxLayout(panel)
@@ -457,28 +339,24 @@ class ModelTabMixin:
         vbox.addWidget(self._build_boundary_choices(panel))
         return panel
 
-    def _build_curved_page(self):
-        page = QWidget()
-        vbox = QVBoxLayout(page)
+    def _build_planar_method_panel(self, parent):
+        panel = QWidget(parent)
+        form = QFormLayout(panel)
+        form.setContentsMargins(0, 0, 0, 0)
+        note = QLabel("基準の露頭の走向・傾斜から、1 枚の平面で解析します。", panel)
+        mark_hint(note)
+        form.addRow(note)
+        form.addRow("基準露頭:", self._build_reference_combo(panel))
+        self.cv_table.itemChanged.connect(self._refresh_reference)
+        return panel
 
-        import_box = self._collapsible("点レイヤから読込", page)
-        import_form = QFormLayout(import_box)
-        self.cv_import_layer = QgsMapLayerComboBox(page)
-        self.cv_import_layer.setFilters(QgsMapLayerProxyModel.PointLayer)
-        import_form.addRow("点レイヤ:", self.cv_import_layer)
-        self.cv_convention = QComboBox(page)
-        self.cv_convention.addItem("RHR (走向 0–360, 傾斜 0–90)", CONVENTION_RHR)
-        self.cv_convention.addItem("傾斜が符号付き (右側が正)", CONVENTION_SIGNED)
-        self.cv_convention.addItem("日本式 (N30E / 50W)", CONVENTION_JAPANESE)
-        _shrinkable(self.cv_convention)
-        import_form.addRow("属性の表記:", self.cv_convention)
-        import_btn = QPushButton("読み込む（選択がなければ全点）", page)
-        import_btn.clicked.connect(self._on_import_outcrops)
-        import_form.addRow(import_btn)
-        self.cv_geotrail_zip_btn = QPushButton("GeoTrail (ZIP) をグループで読込", page)
-        self.cv_geotrail_zip_btn.clicked.connect(self._on_import_geotrail_package)
-        import_form.addRow(self.cv_geotrail_zip_btn)
-        vbox.addWidget(import_box)
+    def _build_outcrop_list(self, parent):
+        """The single outcrop list: map-click entry, reading from data, and the table."""
+        page = QWidget(parent)
+        vbox = QVBoxLayout(page)
+        vbox.setContentsMargins(0, 0, 0, 0)
+        vbox.addWidget(self._build_pick_button(page))
+        vbox.addWidget(self._build_import_box(page))
 
         self.cv_table = QTableWidget(3, 8, page)
         self.cv_table.setMinimumHeight(224)  # header and about six rows
@@ -492,36 +370,22 @@ class ModelTabMixin:
         vbox.addWidget(self.cv_table)
 
         btn_row = QHBoxLayout()
-        add_btn = QPushButton("露頭点追加", page)
+        add_btn = QPushButton("行を追加", page)
         add_btn.clicked.connect(self._add_table_row)
         del_btn = QPushButton("選択行削除", page)
         del_btn.clicked.connect(self._remove_selected_table_row)
-        btn_row.addWidget(add_btn)
-        btn_row.addWidget(del_btn)
         clear_btn = QPushButton("全消去", page)
         clear_btn.clicked.connect(self._clear_table)
-        btn_row.addWidget(clear_btn)
-        vbox.addLayout(btn_row)
-
-        pick_row = QHBoxLayout()
-        self.cv_pick_btn = QPushButton("地図クリックで追加", page)
-        self.cv_pick_btn.setCheckable(True)
-        self.cv_pick_btn.setToolTip("クリックするたびに行を追加します。右クリックで終了します。")
-        self.cv_pick_btn.clicked.connect(
-            lambda checked: self._start_point_pick("table")
-            if checked
-            else self._finish_point_pick()
-        )
         fill_z = QPushButton("空の標高を DEM から補完", page)
         fill_z.clicked.connect(self._fill_elevations)
-        pick_row.addWidget(self.cv_pick_btn)
-        pick_row.addWidget(fill_z)
-        vbox.addLayout(pick_row)
+        for button in (add_btn, del_btn, clear_btn, fill_z):
+            btn_row.addWidget(button)
+        vbox.addLayout(btn_row)
         vbox.addWidget(self._build_row_attitude(page))
 
         hint = QLabel(
-            "走向は RHR の数値か N30E 50W で入力します。種別は「境界」か「姿勢」、区分は境界なら A/B、"
-            "姿勢なら A のように書きます（種別は区分から推定できます）。境界の走向・傾斜は空でかまいません。",
+            "地図で露頭を追加すると、種別（境界／姿勢）・区分（境界は A/B、姿勢は A）・走向傾斜"
+            "（N30E 50W や 30/50）を続けて入力できます。表は直接編集でき、境界の走向・傾斜は空でかまいません。",
             page,
         )
         mark_hint(hint)
@@ -576,10 +440,6 @@ class ModelTabMixin:
 
     def _update_coord_widgets(self):
         latlon = self._coord_mode == COORD_LATLON
-        for widget in (self.pl_lat, self.pl_lat_label, self.pl_lon, self.pl_lon_label):
-            widget.setVisible(latlon)
-        for widget in (self.pl_x0, self.pl_x0_label, self.pl_y0, self.pl_y0_label):
-            widget.setVisible(not latlon)
         names = ["緯度", "経度"] if latlon else ["X (m)", "Y (m)"]
         self.cv_table.setHorizontalHeaderLabels(
             names + ["Z (m)", "走向", "傾斜 (°)", "使用", "種別", "区分"]
@@ -604,15 +464,9 @@ class ModelTabMixin:
             for r in range(self.cv_table.rowCount())
             if self._cell(r, 0) or self._cell(r, 1)
         ]
-        planar = (
-            (self.pl_lat.text().strip(), self.pl_lon.text().strip())
-            if old_mode == COORD_LATLON
-            else (self.pl_x0.value(), self.pl_y0.value())
-        )
-        has_planar = any(planar)
         try:
-            converted, origin = [], None
-            if rows or has_planar:
+            converted = []
+            if rows:
                 crs = self._require_model_crs()
 
                 def convert(a, b):
@@ -621,7 +475,6 @@ class ModelTabMixin:
                     return self._xy_to_latlon(float(a), float(b), crs)
 
                 converted = [(r, convert(a, b)) for r, a, b in rows]
-                origin = convert(*planar) if has_planar else None
         except ValueError as exc:
             self.st_coord_mode.blockSignals(True)
             self.st_coord_mode.setCurrentIndex(self.st_coord_mode.findData(old_mode))
@@ -639,19 +492,7 @@ class ModelTabMixin:
         for row, values in converted:
             for column, value in enumerate(values):
                 self.cv_table.setItem(row, column, QTableWidgetItem(f"{value:.{digits}f}"))
-        if new_mode == COORD_LATLON:
-            self.pl_lat.setText(f"{origin[0]:.7f}" if origin else "")
-            self.pl_lon.setText(f"{origin[1]:.7f}" if origin else "")
-        else:
-            self.pl_x0.setValue(origin[0] if origin else 0.0)
-            self.pl_y0.setValue(origin[1] if origin else 0.0)
         self._update_coord_widgets()
-
-    def _split_planar_pair(self):
-        pair = split_pair(self.pl_lat.text())
-        if pair:
-            self.pl_lat.setText(pair[0])
-            self.pl_lon.setText(pair[1])
 
     def _split_table_pair(self, item):
         """Spread a pasted "lat, lon" over the two coordinate cells."""
@@ -662,103 +503,6 @@ class ModelTabMixin:
             row = item.row()
             self.cv_table.setItem(row, 0, QTableWidgetItem(pair[0]))
             self.cv_table.setItem(row, 1, QTableWidgetItem(pair[1]))
-
-    def _planar_origin(self):
-        """Reference outcrop (x0, y0) in the model CRS."""
-        if self._coord_mode == COORD_PROJECTED:
-            return self.pl_x0.value(), self.pl_y0.value()
-        lat, lon = self.pl_lat.text().strip(), self.pl_lon.text().strip()
-        if not (lat and lon):
-            raise ValueError("基準露頭の緯度・経度を入力してください。")
-        return self._latlon_to_xy(*parse_latlon(lat, lon), self._require_model_crs())
-
-    # ------------------------------------------------------------------
-    # Picking outcrops on the map
-    # ------------------------------------------------------------------
-    def _start_point_pick(self, target):
-        self._finish_point_pick()
-        self._finish_rect_pick()
-        if self.st_dem_combo.currentLayer() is None:
-            self.cv_pick_btn.setChecked(False)
-            self._notify_missing_dem()
-            return
-        canvas = self.iface.mapCanvas()
-        self._point_target = target
-        self._point_prev_tool = canvas.mapTool()
-        self._point_tool = QgsMapToolEmitPoint(canvas)
-        self._point_tool.canvasClicked.connect(self._on_point_clicked)
-        self._point_tool.deactivated.connect(self._finish_point_pick)
-        canvas.setMapTool(self._point_tool)
-        self.cv_pick_btn.setChecked(target == "table")
-        notify_user(
-            self.iface,
-            "GeolRouteMapper",
-            "地図上で露頭の位置をクリックしてください。右クリックで終了します。",
-            level=Qgis.Info,
-            duration=5,
-        )
-
-    def _on_point_clicked(self, point, button=Qt.LeftButton):
-        if button == Qt.RightButton:
-            self._finish_point_pick()
-            return
-        dem = self.st_dem_combo.currentLayer()
-        if dem is None:
-            self._finish_point_pick()
-            return
-        try:
-            crs = self.iface.mapCanvas().mapSettings().destinationCrs()
-            first, second = self._coord_texts(point.x(), point.y(), crs)
-            z = sample_dem(dem, point.x(), point.y(), crs)
-        except Exception as exc:
-            log_error("Picking an outcrop failed", exc)
-            notify_user(self.iface, "GeolRouteMapper", f"地点の取得に失敗: {exc}", level=Qgis.Warning)
-            return
-
-        if self._point_target == "planar":
-            if self._coord_mode == COORD_LATLON:
-                self.pl_lat.setText(first)
-                self.pl_lon.setText(second)
-            else:
-                self.pl_x0.setValue(float(first))
-                self.pl_y0.setValue(float(second))
-            if z is not None:
-                self.pl_z0.setValue(z)
-            self._finish_point_pick()
-        else:
-            row = next(
-                (
-                    r
-                    for r in range(self.cv_table.rowCount())
-                    if not any(self._cell(r, c) for c in range(5))
-                ),
-                self.cv_table.rowCount(),
-            )
-            if row == self.cv_table.rowCount():
-                self.cv_table.insertRow(row)
-            values = (first, second, "" if z is None else f"{z:.2f}")
-            for column, value in enumerate(values):
-                self.cv_table.setItem(row, column, QTableWidgetItem(value))
-
-        if z is None:
-            notify_user(
-                self.iface,
-                "GeolRouteMapper",
-                "指定地点の DEM が範囲外か空白（NoData）です。ベースマップ生成で DEM の空白埋めを実行するか、標高を手入力してください。",
-                level=Qgis.Warning,
-            )
-
-    def _finish_point_pick(self):
-        tool, self._point_tool = self._point_tool, None
-        self.cv_pick_btn.setChecked(False)
-        if tool is None:
-            return
-        canvas = self.iface.mapCanvas()
-        if canvas.mapTool() == tool:
-            if self._point_prev_tool is not None:
-                canvas.setMapTool(self._point_prev_tool)
-            else:
-                canvas.unsetMapTool(tool)
 
     def _fill_elevations(self):
         """Sample the DEM for rows that have a position but no elevation."""
@@ -794,117 +538,6 @@ class ModelTabMixin:
             message,
             level=Qgis.Warning if failed else Qgis.Success,
         )
-
-    def _set_dip_choices(self, current):
-        choices = dip_direction_choices(
-            self.pl_strike_angle.value(), self.pl_strike_side.currentText()
-        )
-        self.pl_dip_dir.blockSignals(True)
-        self.pl_dip_dir.clear()
-        self.pl_dip_dir.addItems(choices)
-        self.pl_dip_dir.setCurrentIndex(max(0, self.pl_dip_dir.findText(current)))
-        self.pl_dip_dir.blockSignals(False)
-
-    def _show_japanese_strike(self, *_):
-        """Reflect the RHR value in the pull-downs."""
-        if self._syncing_strike:
-            return
-        angle, side, direction = parts_from_rhr(self.pl_strike.value())
-        for widget in (self.pl_strike_angle, self.pl_strike_side):
-            widget.blockSignals(True)
-        self.pl_strike_angle.setValue(angle)
-        self.pl_strike_side.setCurrentText(side)
-        for widget in (self.pl_strike_angle, self.pl_strike_side):
-            widget.blockSignals(False)
-        self._set_dip_choices(direction)
-
-    def _apply_japanese_parts(self, *_):
-        """Set the RHR value from the pull-downs."""
-        previous = self.pl_dip_dir.currentText()
-        if self.sender() is not self.pl_dip_dir:
-            self._set_dip_choices(previous)
-        self._syncing_strike = True
-        try:
-            self.pl_strike.setValue(
-                rhr_from_parts(
-                    self.pl_strike_angle.value(),
-                    self.pl_strike_side.currentText(),
-                    self.pl_dip_dir.currentText(),
-                )
-            )
-        finally:
-            self._syncing_strike = False
-
-    # -- planar outcrop from a point layer -------------------------------
-    def _build_planar_import(self, page):
-        box = QgsCollapsibleGroupBox("点レイヤから読込", page)
-        box.setSaveCollapsedState(False)
-        form = QFormLayout(box)
-        self.pl_import_layer = QgsMapLayerComboBox(box)
-        self.pl_import_layer.setFilters(QgsMapLayerProxyModel.PointLayer)
-        form.addRow("点レイヤ:", self.pl_import_layer)
-        self.pl_convention = QComboBox(box)
-        for text, key in (
-            ("右手則の方位角（度）", CONVENTION_RHR),
-            ("日本式（N30E 50W）", CONVENTION_JAPANESE),
-            ("正負の傾斜（asset 式）", CONVENTION_SIGNED),
-        ):
-            self.pl_convention.addItem(text, key)
-        _shrinkable(self.pl_convention)
-        form.addRow("属性の表記:", self.pl_convention)
-        button = QPushButton("この点の走向・傾斜を読み込む", box)
-        button.setToolTip("点が複数あるときは、一覧から 1 点を選びます。")
-        button.clicked.connect(self._on_import_planar)
-        form.addRow(button)
-        return box
-
-    def _choose_feature(self, layer, features):
-        """Ask which of several points is the reference outcrop."""
-        field = next(
-            (f.name() for f in layer.fields() if f.name().lower() in ("name", "名前")), None
-        )
-        labels = [
-            f"{feature.id()}: {feature[field]}" if field else f"地物 {feature.id()}"
-            for feature in features
-        ]
-        label, accepted = QInputDialog.getItem(
-            self, "露頭の選択", "基準にする露頭:", labels, 0, False
-        )
-        return [features[labels.index(label)]] if accepted else []
-
-    def _apply_planar_notation(self):
-        text = self.pl_attitude.text().strip()
-        if not text:
-            return
-        try:
-            strike, dip = parse_japanese_attitude(text)
-        except ValueError as exc:
-            notify_user(self.iface, "GeolRouteMapper", str(exc), level=Qgis.Warning)
-            return
-        # Keep the typed text while the two values are applied one by one.
-        self._applying_notation = True
-        try:
-            self.pl_strike.setValue(strike)
-            self.pl_dip.setValue(dip)
-        finally:
-            self._applying_notation = False
-
-    def _planar_fields_unset(self):
-        if self._coord_mode == COORD_LATLON:
-            return not (self.pl_lat.text().strip() or self.pl_lon.text().strip())
-        return (
-            self.pl_x0.value() == 0.0
-            and self.pl_y0.value() == 0.0
-            and self.pl_z0.value() == 0.0
-        )
-
-    def _planar_from_table(self):
-        """Return (x0, y0, z0, strike, dip) from the first enabled row with an attitude, or None."""
-        _, _, records = self._read_table_records(require_attitudes=False)
-        for rec in records:
-            if rec["strike"] is not None and rec["dip"] is not None:
-                return rec["x"], rec["y"], rec["z"], rec["strike"], rec["dip"]
-        return None
 
     def _compute_stratum(self, mode, params, dem_path, stratum_path, work_dir, group_name, interval):
         """Build the stratum surface and its contours in a worker thread, with a progress bar."""
@@ -1080,14 +713,12 @@ class ModelTabMixin:
             model_name = self.st_model_name.currentText().strip() or "hypothesis"
             c_interval = self.st_contour_interval.value()
             if self.st_radio_planar.isChecked():
-                from_table = self._planar_from_table() if self._planar_fields_unset() else None
-                if from_table is not None:
-                    x0, y0, z0, strike_deg, dip_deg = from_table
-                else:
-                    x0, y0 = self._planar_origin()
-                    z0 = self.pl_z0.value()
-                    strike_deg = self.pl_strike.value()
-                    dip_deg = self.pl_dip.value()
+                reference = self._planar_reference()
+                if reference is None:
+                    raise ValueError(
+                        "平面の基準にする露頭がありません。表に走向・傾斜のある行を入れてください。"
+                    )
+                x0, y0, z0, strike_deg, dip_deg = reference
                 trial_data = {
                     "model_name": model_name,
                     "mode": "planar",
@@ -1188,7 +819,8 @@ class ModelTabMixin:
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             trial_data = load_trial_json(json_path)
-            self._apply_trial_data_to_ui(trial_data)
+            if not self._apply_trial_data_to_ui(trial_data):
+                return
             group_name = self._execute_structure_trial(dem, trial_data, save_json=False)
             notify_user(
                 self.iface,
@@ -1210,32 +842,25 @@ class ModelTabMixin:
         finally:
             QApplication.restoreOverrideCursor()
 
-    def _apply_trial_data_to_ui(self, trial_data):
-        self.st_model_name.setCurrentText(str(trial_data.get("model_name", "hypothesis")))
-        self.st_contour_interval.setValue(float(trial_data.get("contour_interval", 10.0)))
+    def _apply_trial_data_to_ui(self, trial_data, table_policy="ask"):
+        """Put a trial's settings back into the inputs; False when the person cancelled.
+
+        A plane becomes one table row: ``table_policy`` is ``"ask"`` (UI) or ``"append"``
+        (API, never a dialog) and only matters when the table already has several rows.
+        """
         p = trial_data.get("params", {})
-
-        self.st_declination.setValue(float(trial_data.get("declination_west_deg", 0.0)))
         crs = trial_data.get("crs", "")
-
         if trial_data.get("mode") == "planar":
-            self.st_radio_planar.setChecked(True)
-            x0, y0 = float(p.get("x0", 0.0)), float(p.get("y0", 0.0))
             source = QgsCoordinateReferenceSystem(crs)
             if not source.isValid():
                 source = self._require_model_crs()
-            if self._coord_mode == COORD_LATLON:
-                lat, lon = self._coord_texts(x0, y0, source)
-                self.pl_lat.setText(lat)
-                self.pl_lon.setText(lon)
-            else:
-                x_text, y_text = self._coord_texts(x0, y0, source)
-                self.pl_x0.setValue(float(x_text))
-                self.pl_y0.setValue(float(y_text))
-            self.pl_z0.setValue(float(p.get("z0", 0.0)))
-            self.pl_strike.setValue(float(p.get("strike_deg", 0.0)))
-            self.pl_dip.setValue(float(p.get("dip_deg", 30.0)))
-        else:
+            if not self._show_planar_trial(p, source, table_policy):
+                return False
+            self.st_radio_planar.setChecked(True)
+        self.st_model_name.setCurrentText(str(trial_data.get("model_name", "hypothesis")))
+        self.st_contour_interval.setValue(float(trial_data.get("contour_interval", 10.0)))
+        self.st_declination.setValue(float(trial_data.get("declination_west_deg", 0.0)))
+        if trial_data.get("mode") != "planar":
             self.st_radio_curved.setChecked(True)
             self._fill_table(_table_rows(p), QgsCoordinateReferenceSystem(crs))
             if trial_data.get("mode") == "boundary":
@@ -1245,6 +870,7 @@ class ModelTabMixin:
                     p.get("smoothness"),
                     p.get("suppress_outliers", True),
                 )
+        return True
 
     def _summarise(self, trial_data):
         """One line describing a trial in the list."""

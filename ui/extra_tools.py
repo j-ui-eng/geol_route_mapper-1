@@ -11,15 +11,8 @@ import threading
 from qgis.PyQt.QtCore import QEventLoop, Qt, QTimer
 from qgis.PyQt.QtGui import QColor
 from qgis.PyQt.QtWidgets import (
-    QDialog,
-    QDialogButtonBox,
     QInputDialog,
-    QLabel,
-    QListWidget,
     QProgressDialog,
-    QTableWidget,
-    QTableWidgetItem,
-    QVBoxLayout,
 )
 from qgis.core import (
     Qgis,
@@ -44,7 +37,7 @@ ERROR_FIELD_STYLE = "border: 1px solid #D32F2F;"
 _ERROR_FIELD_STYLE = ERROR_FIELD_STYLE
 _ERROR_WIDGET_RULES = (
     (re.compile(r"入力DEMを選択"), ("dem_combo",)),
-    (re.compile(r"基準露頭の緯度・経度"), ("pl_lat", "pl_lon")),
+    (re.compile(r"平面の基準にする露頭"), ("pl_reference",)),
     (
         re.compile(
             r"露頭を入力|露頭が 1 点以上|3 点以上の位置|走向・傾斜のある露頭をちょうど 2 点|2 露頭の位置が同じ"
@@ -139,11 +132,11 @@ class ExtraToolsMixin:
     def _entered_outcrops(self):
         """``(x, y, z, strike, dip)`` from the inputs, with grid strikes."""
         if self.st_radio_planar.isChecked():
-            x, y = self._planar_origin()
-            mode, params = "planar", {
-                "x0": x, "y0": y, "z0": self.pl_z0.value(),
-                "strike_deg": self.pl_strike.value(), "dip_deg": self.pl_dip.value(),
-            }
+            reference = self._planar_reference()
+            if reference is None:
+                raise ValueError("平面の基準にする露頭がありません。表に走向・傾斜のある行を入れてください。")
+            x, y, z0, strike, dip = reference
+            mode, params = "planar", {"x0": x, "y0": y, "z0": z0, "strike_deg": strike, "dip_deg": dip}
         else:
             points, attitudes = self._read_curved_rows()
             if not points:
@@ -154,42 +147,6 @@ class ExtraToolsMixin:
         return trial_outcrops({"mode": mode, "params": corrected_params(mode, params, correction)})
 
     # -- best-fit plane and stereonet --------------------------------------
-
-    # -- preview before import ---------------------------------------------
-    def _confirm_import(self, outcrops, skipped, source_crs, fields):
-        """Show the converted values; True to fill the table with them."""
-        dialog = QDialog(self)
-        dialog.setWindowTitle("読み込みの確認")
-        dialog.resize(560, 420)
-        column = QVBoxLayout(dialog)
-        used = "、".join(
-            f"{label}={fields[key]}"
-            for key, label in (("elevation", "標高"), ("strike", "走向"), ("dip", "傾斜"), ("attitude", "姿勢"))
-            if fields.get(key)
-        )
-        note = QLabel(
-            f"使うフィールド: {used or 'なし'}（標高が空なら DEM から取得）\n"
-            f"読み込む {len(outcrops)} 点、除外 {len(skipped)} 点。走向は右手則に変換した値です。",
-            dialog,
-        )
-        note.setWordWrap(True)
-        column.addWidget(note)
-        table = QTableWidget(len(outcrops), 5, dialog)
-        table.setHorizontalHeaderLabels(["X", "Y", "標高", "走向", "傾斜"])
-        for r, row in enumerate(outcrops):
-            for c, value in enumerate(row[:5]):
-                text = "" if value is None else f"{value:.1f}"  # a boundary may have no attitude
-                table.setItem(r, c, QTableWidgetItem(text))
-        column.addWidget(table)
-        if skipped:
-            listing = QListWidget(dialog)
-            listing.addItems(skipped)
-            column.addWidget(listing)
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, dialog)
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        column.addWidget(buttons)
-        return dialog.exec_() == QDialog.Accepted
 
     # -- hypothesis comparison ---------------------------------------------
     def _selected_trials(self):
@@ -318,11 +275,6 @@ class ExtraToolsMixin:
             if pattern.search(text):
                 self._mark_error_widgets(*(getattr(self, a, None) for a in attrs))
                 return
-        if re.search(r"解釈できません|走向|傾斜", text):
-            radio = getattr(self, "st_radio_planar", None)
-            attitude = getattr(self, "pl_attitude", None)
-            if radio is not None and radio.isChecked() and attitude is not None and attitude.text().strip():
-                self._mark_error_widgets(attitude)
 
     # -- lines and rectangles kept on the map ------------------------------
     def _band(self, attribute, geometry_type, color):

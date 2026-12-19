@@ -62,6 +62,7 @@ class GeolRouteMapperPlugin:
         """Remove plugin menu items, toolbar icons, and dock widget."""
         try:
             if self.dock_widget is not None:
+                self.dock_widget._end_pick()
                 self.dock_widget._clear_markers()
                 self.iface.removeDockWidget(self.dock_widget)
                 self.dock_widget.deleteLater()

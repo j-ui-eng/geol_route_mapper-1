@@ -49,6 +49,20 @@ class OutcropTableMixin:
         self.cv_table.insertRow(row)
         self._set_row_enabled(row, True)
 
+    def _append_row(self, cells):
+        """Write ``{column: text}`` into the first empty row (or a new one); return its index."""
+        table = self.cv_table
+        row = next(
+            (r for r in range(table.rowCount()) if not any(self._cell(r, c) for c in range(5))),
+            table.rowCount(),
+        )
+        if row == table.rowCount():
+            table.insertRow(row)
+        self._set_row_enabled(row, True)
+        for column, text in cells.items():
+            table.setItem(row, column, QTableWidgetItem(text))
+        return row
+
     def _row_enabled(self, row):
         item = self.cv_table.item(row, 5)
         if item is None:

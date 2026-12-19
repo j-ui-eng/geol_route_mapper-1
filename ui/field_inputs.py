@@ -5,7 +5,7 @@ import json
 
 from qgis.core import QgsProject, QgsRectangle
 from qgis.gui import QgsMapCanvas, QgsVertexMarker
-from qgis.PyQt.QtCore import QEvent, Qt
+from qgis.PyQt.QtCore import QEvent
 from qgis.PyQt.QtGui import QColor, QKeySequence
 from qgis.PyQt.QtWidgets import (
     QApplication,
@@ -23,7 +23,6 @@ from ..core.attitude import (
     dip_direction_choices,
     format_japanese,
     parse_attitude,
-    parse_japanese_attitude,
     parts_from_rhr,
     rhr_from_parts,
 )
@@ -31,6 +30,10 @@ from ..core.coordinates import parse_latlon
 
 SCOPE, KEY = "geol_route_mapper", "inputs"
 from .outcrop_table import PASTE_COLUMNS
+from ..core.boundary_rows import KIND_ATTITUDE, KIND_BOUNDARY, infer_kind
+
+# Map markers follow the colours of the Attitudes_ layer: boundary blue, attitude dark grey.
+MARKER_COLOURS = {KIND_BOUNDARY: "#1E5AA8", KIND_ATTITUDE: "#333333"}
 
 MIN_ROWS = 3
 LARGE_DEM_CELLS = 25_000_000
@@ -76,8 +79,6 @@ class FieldInputMixin:
         self._restoring = False
         self._applying_notation = False
         self._markers = []
-        self.pl_strike.valueChanged.connect(self._sync_attitude_text)
-        self.pl_dip.valueChanged.connect(self._sync_attitude_text)
         project = QgsProject.instance()
         project.writeProject.connect(self._save_inputs)
         project.readProject.connect(self._on_project_read)
@@ -97,13 +98,6 @@ class FieldInputMixin:
         self.cv_table.installEventFilter(self)
         for signal in (
             self.cv_table.itemChanged,
-            self.pl_lat.textChanged,
-            self.pl_lon.textChanged,
-            self.pl_x0.valueChanged,
-            self.pl_y0.valueChanged,
-            self.pl_z0.valueChanged,
-            self.pl_strike.valueChanged,
-            self.pl_dip.valueChanged,
             self.st_radio_planar.toggled,
             self.st_coord_mode.currentIndexChanged,
             self.st_declination.valueChanged,
@@ -180,11 +174,6 @@ class FieldInputMixin:
             "interval": self.st_contour_interval.value(),
             "coord_mode": self._coord_mode,
             "planar": self.st_radio_planar.isChecked(),
-            "texts": [self.pl_attitude.text(), self.pl_lat.text(), self.pl_lon.text()],
-            "numbers": [
-                spin.value()
-                for spin in (self.pl_x0, self.pl_y0, self.pl_z0, self.pl_strike, self.pl_dip)
-            ],
             "declination_west": self.st_declination.value(),
             "road_source": self.bm_road_source.currentData(),
             "widgets": self._widget_values(SAVED_WIDGETS),
@@ -229,11 +218,6 @@ class FieldInputMixin:
         self._clear_bands()
         self._restoring = True
         try:
-            for edit in (self.pl_attitude, self.pl_lat, self.pl_lon):
-                edit.clear()
-            for spin in (self.pl_x0, self.pl_y0, self.pl_z0, self.pl_strike):
-                spin.setValue(0.0)
-            self.pl_dip.setValue(30.0)
             self._set_widget_values(self._defaults)
             for selector in self._selectors():
                 selector.set_extent(None)
@@ -247,6 +231,7 @@ class FieldInputMixin:
         finally:
             self._restoring = False
         self._refresh_markers()
+        self._refresh_reference()
         self._update_run_status()
 
     def _restore_inputs(self):
@@ -270,11 +255,6 @@ class FieldInputMixin:
             self._coord_mode = state["coord_mode"]
             self._update_coord_widgets()
             (self.st_radio_planar if state["planar"] else self.st_radio_curved).setChecked(True)
-            for edit, text in zip((self.pl_attitude, self.pl_lat, self.pl_lon), state["texts"]):
-                edit.setText(text)
-            spins = (self.pl_x0, self.pl_y0, self.pl_z0, self.pl_strike, self.pl_dip)
-            for spin, value in zip(spins, state["numbers"]):
-                spin.setValue(value)
             self.st_declination.setValue(state["declination_west"])
             self._set_widget_values(state.get("widgets", {}))
             if "ranges" in state:
@@ -303,6 +283,7 @@ class FieldInputMixin:
         finally:
             self._restoring = False
         self._refresh_markers()
+        self._refresh_reference()
         self._update_run_status()
 
     # -- strike and dip of one table row ----------------------------------
@@ -385,19 +366,6 @@ class FieldInputMixin:
         self.tbl_dip.setValue(dip)
 
     # -- choices that depend on the input ---------------------------------
-    def _sync_attitude_text(self, *_):
-        """Never leave a typed attitude that differs from the values in use."""
-        text = self.pl_attitude.text().strip()
-        if not text or self._applying_notation or self._restoring:
-            return
-        current = (self.pl_strike.value(), self.pl_dip.value())
-        try:
-            typed = parse_japanese_attitude(text)
-        except ValueError:
-            typed = None
-        if typed is None or any(abs(a - b) > 0.05 for a, b in zip(typed, current)):
-            self.pl_attitude.setText(" ".join(format_japanese(*current)))
-
     def _follow_mode_name(self, planar):
         if not self._restoring and self.st_model_name.currentText() in MODE_NAMES:
             self.st_model_name.setCurrentText(MODE_NAMES[0 if planar else 1])
@@ -441,34 +409,24 @@ class FieldInputMixin:
 
     # -- show the outcrops being entered ----------------------------------
     def _entered_points(self):
-        """``(x, y)`` in the model CRS for every enabled outcrop that can be read."""
+        """``(x, y, kind)`` in the model CRS for every enabled row whose position can be read."""
         crs = self._model_crs()
         if crs is None:
             return []
-        if self.st_radio_planar.isChecked():
-            pairs = [
-                (self.pl_lat.text(), self.pl_lon.text())
-                if self._coord_mode == "latlon"
-                else (self.pl_x0.value() or "", self.pl_y0.value() or "")
-            ]
-        else:
-            pairs = [
-                (self._cell(r, 0), self._cell(r, 1))
-                for r in range(self.cv_table.rowCount())
-                if self._row_enabled(r)
-            ]
         points = []
-        for first, second in pairs:
-            if not (str(first).strip() and str(second).strip()):
+        for row in range(self.cv_table.rowCount()):
+            first, second = self._cell(row, 0), self._cell(row, 1)
+            if not (self._row_enabled(row) and first and second):
                 continue
             try:
                 if self._coord_mode == "latlon":
                     x, y = self._latlon_to_xy(*parse_latlon(first, second), crs)
-                    points.append((x, y))
                 else:
-                    points.append((float(first), float(second)))
+                    x, y = float(first), float(second)
+                kind = infer_kind(self._cell(row, 6), self._cell(row, 7))
             except ValueError:
                 continue  # half-typed values are not an error here
+            points.append((x, y, kind))
         return points
 
     def _clear_markers(self):
@@ -493,11 +451,11 @@ class FieldInputMixin:
         transform = QgsCoordinateTransform(
             crs, canvas.mapSettings().destinationCrs(), QgsProject.instance()
         )
-        for x, y in points:
+        for x, y, kind in points:
             marker = QgsVertexMarker(canvas)
             marker.setCenter(transform.transform(QgsPointXY(x, y)))
             marker.setIconType(QgsVertexMarker.ICON_CIRCLE)
-            marker.setColor(QColor(Qt.black))
+            marker.setColor(QColor(MARKER_COLOURS.get(kind, MARKER_COLOURS[KIND_ATTITUDE])))
             marker.setIconSize(10)
             marker.setPenWidth(2)
             self._markers.append(marker)
@@ -512,10 +470,6 @@ class FieldInputMixin:
             cells = dem.width() * dem.height()
             if cells > LARGE_DEM_CELLS:
                 parts.append(f"{cells / 1e6:.0f} 百万セル。必要な範囲に切り抜いた DEM を選ぶと速くなります")
-        points = self._entered_points() if self.st_radio_planar.isChecked() else []
-        if self.st_radio_planar.isChecked():
-            if self._coord_mode == "latlon" and points:
-                parts.insert(0, f"露頭: {self.pl_lat.text()}, {self.pl_lon.text()}")
-            elif not points:
-                parts.insert(0, "露頭: 未入力")
+        if self.st_radio_planar.isChecked() and not self._reference_candidates():
+            parts.insert(0, "基準露頭: 走向・傾斜のある行がありません")
         self.st_status.setText(" / ".join(parts))
