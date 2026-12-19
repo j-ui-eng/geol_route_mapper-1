@@ -213,7 +213,7 @@ class RobustTest(unittest.TestCase):
 
     def report(self, readings, smoothness="standard", suppress=True):
         fit = af.robust_fit(readings, smoothness, suppress)
-        refs = [(n, "A", r[0], r[1]) for n, r in enumerate(readings, start=1)]
+        refs = [(n, "A", r[0], r[1], "attitude") for n, r in enumerate(readings, start=1)]
         return fit, af.outlier_report(fit, refs)
 
     def test_uniform_readings_keep_weight_one_and_the_exact_plane(self):
@@ -280,6 +280,40 @@ class RobustTest(unittest.TestCase):
     def test_flat_dot_products_are_clipped(self):
         # Two identical normals can give a dot product of 1 + 1e-16.
         self.assertEqual(af._angles(np.array([0.0, 0.0, 1.0]), np.array([0.0, 0.0, 1.0 + 1e-15])), (0.0, 0.0))
+
+
+class BoundaryWeightTest(unittest.TestCase):
+    def test_the_boundary_reading_wins_at_equal_distance_and_the_plane_stays_exact(self):
+        boundary = af.strike_dip_to_normal(0.0, 30.0)
+        for weights, closer in (([1.0, 1.0], False), ([2.0, 1.0], True)):
+            field = af.AttitudeField([(-100, 0, 0, 30), (100, 0, 60, 30)], "standard", weights)
+            mid = field.unit_normal([0.0], [0.0])[0]
+            angle = float(np.degrees(np.arccos(np.clip(mid @ boundary, -1, 1))))
+            if closer:
+                self.assertLess(angle, even)
+            else:
+                even = angle
+        model = get_model("boundary")
+        rows = [
+            [100, 100, 150, 30, 20, "boundary", "A/B"], [300, 100, 160, 30, 20, "boundary", "A/B"],
+            [150, 100, 175, 30, 20, "attitude", "A"], [50, 100, 130, 30, 20, "attitude", "B"],
+            [200, 300, 190, 30, 20, "attitude", "A"], [80, 250, 140, 30, 20, "attitude", "B"],
+        ]
+        xs, ys = [250.0, 40.0, 900.0], [10.0, 400.0, -300.0]
+        truth = plane_z(30, 20, 100, 100, 150.0)
+        for row in rows:  # every elevation on the same plane, so the anchors agree
+            row[2] = float(truth(row[0], row[1]))
+        for weight in (0.5, 1.0, 2.0, 7.0):
+            params = {"outcrops": rows, "target_boundary": "A/B", "boundary_weight": weight}
+            np.testing.assert_allclose(
+                model.surface_at(params, list(zip(xs, ys))), [truth(x, y) for x, y in zip(xs, ys)], atol=1e-6)
+
+    def test_weight_must_be_positive_and_finite(self):
+        for bad in (0, -1, float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                get_model("boundary").validate({
+                    "outcrops": [[0, 0, 1, None, None, "boundary", "A/B"], [1, 1, 1, 0, 10, "attitude", "A"]],
+                    "target_boundary": "A/B", "boundary_weight": bad})
 
 
 class SideCheckTest(unittest.TestCase):
@@ -488,6 +522,44 @@ class SampleDataTest(unittest.TestCase):
             model.validate({"outcrops": rows, "target_boundary": "A/B"})
         self.assertIn("5 行目", caught.exception.message)
 
+    def test_boundary_rows_carry_attitudes_except_in_the_blank_file(self):
+        full = self.load("outcrops_abc_sample.csv")
+        blank = self.load("outcrops_abc_blank_boundary_sample.csv")
+        self.assertTrue(all(r[3] is not None for r in full if r[5] == "boundary"))
+        self.assertTrue(all(r[3] is None for r in blank if r[5] == "boundary"))
+        model = get_model("boundary")
+        for rows in (full, blank):
+            params = {"outcrops": rows, "target_boundary": "A/B"}
+            model.validate(params)
+        self.assertEqual(model.diagnose({"outcrops": full, "target_boundary": "A/B"})["outlier_checks"]["readings"], 10)
+        self.assertEqual(model.diagnose({"outcrops": blank, "target_boundary": "A/B"})["outlier_checks"]["readings"], 8)
+
+    def test_every_sample_has_its_csvt(self):
+        for name in sorted(os.listdir(TESTDATA)):
+            if name.startswith("outcrops_abc_") and name.endswith(".csv"):
+                self.assertTrue(os.path.exists(os.path.join(TESTDATA, name + "t")), name)
+
+    def test_discordant_boundary_reading_gets_the_boundary_warning(self):
+        rows = self.load("outcrops_abc_discordant_boundary_sample.csv")
+        model = get_model("boundary")
+        on = model.diagnose({"outcrops": rows, "target_boundary": "A/B", "suppress_outliers": True})
+        off = model.diagnose({"outcrops": rows, "target_boundary": "A/B", "suppress_outliers": False})
+        flagged = [i for i in on["outlier_checks"]["items"] if i["flag"]]
+        self.assertEqual([(i["no"], i["kind"], i["flag"]) for i in flagged], [(12, "boundary", "outlier")])
+        self.assertEqual(flagged[0]["type_weight"], 2.0)
+        self.assertLess(flagged[0]["weight"], 2.0)
+        self.assertEqual([i["weight"] for i in off["outlier_checks"]["items"] if i["no"] == 12], [2.0])
+        text = " ".join(on["warnings"])
+        self.assertIn("12 行目（A/B・境界露頭）", text)
+        self.assertIn("不整合", text)
+        self.assertIn("OFF", text)
+        # the two weights give clearly different surfaces
+        pts = [(-43500.0 + 150 * i, 27300.0 + 150 * i) for i in range(8)]
+        low, high = (
+            np.array(model.surface_at({"outcrops": rows, "target_boundary": "A/B", "boundary_weight": w}, pts))
+            for w in (1.0, 2.0))
+        self.assertGreater(float(np.abs(low - high).max()), 5.0)
+
     def test_few_file_is_reported_but_not_damped(self):
         rows = self.load("outcrops_abc_few_sample.csv")
         diagnosis = get_model("boundary").diagnose({"outcrops": rows, "target_boundary": "A/B"})
@@ -569,6 +641,35 @@ class BoundaryApiTest(ApiTestCase):
         self.assertEqual(self.api.reload_trial(json_path=off["json_path"])["ok"], True)
         self.assertFalse(self.plugin.dock_widget.bd_suppress.isChecked())
 
+    def test_attitude_layer_has_attributes_three_styles_and_labels(self):
+        rows = [
+            [100, 100, 150, 0, 20, "boundary", "A/B"], [100, 140, 152, None, None, "boundary", "A/B"],
+            [150, 100, 175, 0, 20, "attitude", "A"], [150, 140, 178, 0, 20, "attitude", "A"],
+            [150, 60, 172, 0, 20, "attitude", "A"], [50, 100, 130, 0, 20, "attitude", "B"],
+            [50, 140, 133, 0, 20, "attitude", "B"], [30, 60, 128, 120, 55, "attitude", "B"],
+        ]
+        result = self.assert_ok(self.api.run_boundary_model(
+            dem="TestDEM", outcrops=rows, contour_interval=20.0, model_name="Look", boundary_weight=3.0))
+        self.assertEqual(result["boundary_weight"], 3.0)
+        layer = [l for l in QgsProject.instance().mapLayers().values() if l.name().startswith("Attitudes_")][0]
+        names = layer.fields().names()
+        for field in ("kind", "weight", "type_weight", "theta_loo_deg", "flag"):
+            self.assertIn(field, names)
+        by_no = {f["no"]: f for f in layer.getFeatures()}
+        self.assertEqual(by_no[1]["kind"], "境界")
+        self.assertEqual(by_no[1]["type_weight"], 3.0)
+        self.assertEqual(by_no[8]["flag"], "outlier")
+        self.assertEqual(by_no[3]["flag"], "正常")
+        self.assertEqual(by_no[1]["label"], "A/B 20°")
+        rules = layer.renderer().rootRule().children()
+        self.assertEqual(len(rules), 3)
+        self.assertEqual([r.symbol().color().name().upper() for r in rules], ["#D95F02", "#1E5AA8", "#333333"])
+        self.assertTrue(layer.labelsEnabled())
+        self.assertEqual(layer.labeling().settings().format().size(), 8)
+        self.assertEqual(load_trial_json(result["json_path"])["params"]["boundary_weight"], 3.0)
+        self.assert_failed(self.api.run_boundary_model(
+            dem="TestDEM", outcrops=rows, contour_interval=20.0, boundary_weight=0), "invalid_argument")
+
     def test_a_trial_draws_the_followed_attitudes_as_strike_dip_marks(self):
         result = self.assert_ok(self.run_model(model_name="Marks"))
         layers = [l for l in QgsProject.instance().mapLayers().values() if l.name().startswith("Attitudes_")]
@@ -581,7 +682,7 @@ class BoundaryApiTest(ApiTestCase):
         self.assertEqual(result["ok"], True)
         data = {"mode": "boundary", "params": {"outcrops": self.ROWS, "target_boundary": "A/B", "attitude_labels": ["A"]}}
         marks = trial_attitudes(data)
-        self.assertTrue(marks and all(m[5] == "A" for m in marks))
+        self.assertTrue(marks and all(m["unit"] == "A" for m in marks))
         self.assertEqual(trial_attitudes({"mode": "planar", "params": {}}), [])
 
     def test_smoothness_is_stored_validated_and_restored(self):

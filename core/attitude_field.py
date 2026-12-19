@@ -20,7 +20,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .boundary_rows import KIND, KIND_ATTITUDE, LABEL, TABLE_ROW, X, Y, Z, split_label
+from .boundary_rows import KIND, KIND_ATTITUDE, KIND_BOUNDARY, LABEL, TABLE_ROW, X, Y, Z, split_label
 from .errors import ModelInputError
 from .structure_modeler import strike_dip_to_normal
 
@@ -187,9 +187,13 @@ def loo_angles(readings, smoothness, weights):
 
 @dataclass
 class RobustFit:
-    """Weights per reading and the leave-one-out angles they came from."""
+    """Weights per reading and the leave-one-out angles they came from.
+
+    ``weights`` = ``base_weights`` (prior, by kind of reading) x the Huber weight.
+    """
 
     weights: np.ndarray
+    base_weights: np.ndarray
     vector_deg: object  # None when there is a single reading
     axis_deg: object
     sigma_deg: float
@@ -210,39 +214,45 @@ def _scales(vector_deg):
     return sigma, HUBER_K * sigma, max(FLAG_SIGMA * sigma, FLAG_FLOOR_DEG)
 
 
-def robust_fit(readings, smoothness=DEFAULT_SMOOTHNESS, suppress=True):
-    """Huber weights (IRLS) from leave-one-out angles; weights are 1 when there are < 4 readings."""
+def robust_fit(readings, smoothness=DEFAULT_SMOOTHNESS, suppress=True, base_weights=None):
+    """Huber weights (IRLS) from leave-one-out angles; the Huber part is 1 for < 4 readings.
+
+    ``base_weights`` is the prior weight per reading (1 when omitted); the weights used
+    by the field are ``base_weights * huber``.
+    """
     count = len(readings)
-    weights = np.ones(count)
-    AttitudeField(readings, smoothness, weights)  # the readings must not cancel out
+    base = np.ones(count) if base_weights is None else np.asarray(base_weights, dtype=np.float64)
+    huber = np.ones(count)
+    AttitudeField(readings, smoothness, base)  # the readings must not cancel out
     if count < 2:
-        return RobustFit(weights, None, None, SIGMA_FLOOR_DEG, HUBER_K * SIGMA_FLOOR_DEG,
+        return RobustFit(base * huber, base, None, None, SIGMA_FLOOR_DEG, HUBER_K * SIGMA_FLOOR_DEG,
                          FLAG_FLOOR_DEG, suppress, False, 0)
     damped = suppress and count >= MIN_READINGS_FOR_DAMPING
     iterations = 0
     for _ in range(MAX_IRLS if damped else 0):
-        vector = loo_angles(readings, smoothness, weights)[:, 0]
+        vector = loo_angles(readings, smoothness, base * huber)[:, 0]
         _, k, _ = _scales(vector)
         updated = np.where(vector <= k, 1.0, k / np.maximum(vector, 1e-9))
         iterations += 1
-        done = float(np.abs(updated - weights).max()) < WEIGHT_TOLERANCE
-        weights = updated
-        AttitudeField(readings, smoothness, weights)  # checked again with each weighting
+        done = float(np.abs(updated - huber).max()) < WEIGHT_TOLERANCE
+        huber = updated
+        AttitudeField(readings, smoothness, base * huber)  # checked again with each weighting
         if done:
             break
+    weights = base * huber
     angles = loo_angles(readings, smoothness, weights)
     sigma, k, flag = _scales(angles[:, 0])
-    return RobustFit(weights, angles[:, 0], angles[:, 1], sigma, k, flag, suppress, damped, iterations)
+    return RobustFit(weights, base, angles[:, 0], angles[:, 1], sigma, k, flag, suppress, damped, iterations)
 
 
 def outlier_report(fit, references):
-    """JSON-ready ``outlier_checks``; ``references`` are ``(no, label, x, y)`` per reading.
+    """JSON-ready ``outlier_checks``; ``references`` are ``(no, label, x, y, kind)`` per reading.
 
     ``flag`` is ``"outlier"`` (far from the surrounding readings), ``"direction"`` (far as
     a vector but nearly the same plane: E/W or dip direction probably reversed) or None.
     """
     items = []
-    for k, (no, label, x, y) in enumerate(references):
+    for k, (no, label, x, y, kind) in enumerate(references):
         vector = axis = None
         flag = None
         if fit.vector_deg is not None:
@@ -255,10 +265,12 @@ def outlier_report(fit, references):
             {
                 "no": no,
                 "label": label,
+                "kind": kind,
                 "x": x,
                 "y": y,
                 "theta_loo_deg": None if vector is None else round(vector, 1),
                 "theta_axis_deg": None if axis is None else round(axis, 1),
+                "type_weight": round(float(fit.base_weights[k]), 3),
                 "weight": round(float(fit.weights[k]), 3),
                 "flag": flag,
             }
@@ -280,7 +292,8 @@ def outlier_warnings(report):
     flagged = [item for item in report["items"] if item["flag"]]
     lines = []
     for item in flagged:
-        where = f"{item['no']} 行目（{item['label']}）"
+        is_boundary = item.get("kind") == KIND_BOUNDARY
+        where = f"{item['no']} 行目（{item['label']}{'・境界露頭' if is_boundary else ''}）"
         if item["flag"] == "direction":
             lines.append(
                 f"{where}の姿勢は、傾斜の向き（E/W など）の記載ミスの可能性があります"
@@ -288,6 +301,11 @@ def outlier_warnings(report):
             )
         else:
             lines.append(f"{where}の姿勢は、周囲の姿勢から {item['theta_loo_deg']:.0f}° ずれています。")
+        if is_boundary:
+            lines.append(
+                "境界露頭の姿勢のずれは、不整合・侵食面の局所的な凹凸・測定ミスの可能性があります。"
+                "境界の向きを優先する場合は「外れ値を抑える」を OFF にして確認できます。"
+            )
     if flagged:
         if report["damped"]:
             lines.append("該当の姿勢は重みを下げて計算しました。残すか「使用」を外すかを確認してください。")

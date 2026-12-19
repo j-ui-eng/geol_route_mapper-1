@@ -8,10 +8,13 @@
     attitude_labels: labels whose readings the surface follows; None picks the units
         on both sides of the target.
     smoothness: ``local`` / ``standard`` (default) / ``smooth`` / ``almost_planar``.
+    boundary_weight: prior weight of a target-boundary row that carries an attitude
+        (default 2.0; ordinary attitudes weigh 1).
     suppress_outliers: lower the weight of readings far from their surroundings
         (default True); they are reported either way.
 """
 
+import math
 from types import SimpleNamespace
 
 import numpy as np
@@ -33,6 +36,7 @@ from ..boundary_rows import (
     DIP,
     KIND,
     KIND_ATTITUDE,
+    KIND_BOUNDARY,
     LABEL,
     STRIKE,
     TABLE_ROW,
@@ -56,6 +60,24 @@ from ..utils import log_info
 from .base import StructureModel
 
 MAX_COARSE = 256
+
+
+DEFAULT_BOUNDARY_WEIGHT = 2.0
+
+
+def boundary_weight(params):
+    """Prior weight of a target-boundary reading (positive, finite; default 2.0)."""
+    value = params.get("boundary_weight")
+    if value is None:
+        return DEFAULT_BOUNDARY_WEIGHT
+    value = float(value)
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"boundary_weight は 0 より大きい有限の数です（入力値: {value}）。")
+    return value
+
+
+def _is_target_boundary(row, target):
+    return row[KIND] == KIND_BOUNDARY and row[LABEL] == target
 
 
 def _rows_and_choice(params):
@@ -95,6 +117,7 @@ class BoundaryAttitudeModel(StructureModel):
             if has_attitude(row):
                 strike_dip_to_normal(row[STRIKE], row[DIP])  # raises on bad angles
         check_smoothness(params.get("smoothness") or DEFAULT_SMOOTHNESS)
+        boundary_weight(params)
         if not target:
             raise ModelInputError("対象境界が選ばれていません。", "境界の行（例: A/B）を入力し、対象境界を選んでください。")
         anchors = target_rows(rows, target)
@@ -120,13 +143,14 @@ class BoundaryAttitudeModel(StructureModel):
             if has_attitude(row) and row[LABEL] in labels
         ]
         readings = [(row[X], row[Y], row[STRIKE], row[DIP]) for _, row in references]
-        fit = robust_fit(readings, smoothness, bool(params.get("suppress_outliers", True)))
+        base = [boundary_weight(params) if _is_target_boundary(row, target) else 1.0 for _, row in references]
+        fit = robust_fit(readings, smoothness, bool(params.get("suppress_outliers", True)), base)
         return SimpleNamespace(
             rows=rows,
             target=target,
             labels=labels,
             fit=fit,
-            references=[(no, row[LABEL], row[X], row[Y]) for no, row in references],
+            references=[(no, row[LABEL], row[X], row[Y], row[KIND]) for no, row in references],
             field=AttitudeField(readings, smoothness, fit.weights),
             anchors=[r[:3] for r in target_rows(rows, target)],
         )

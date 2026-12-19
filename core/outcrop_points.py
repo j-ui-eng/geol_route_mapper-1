@@ -2,8 +2,13 @@
 """The outcrops a trial was built from, with their misfit to the modeled surface."""
 
 import numpy as np
+from qgis.PyQt.QtGui import QColor
 from osgeo import gdal
 from qgis.core import (
+    Qgis,
+    QgsRuleBasedRenderer,
+    QgsTextBufferSettings,
+    QgsTextFormat,
     QgsCoordinateReferenceSystem,
     QgsFeature,
     QgsGeometry,
@@ -18,7 +23,10 @@ from qgis.core import (
     QgsVectorLayerSimpleLabeling,
 )
 
-from .boundary_rows import default_attitude_labels, normalise_rows, reference_rows, target_rows
+from .boundary_rows import (
+    DIP, KIND, KIND_BOUNDARY, LABEL, STRIKE, TABLE_ROW, X, Y, Z,
+    default_attitude_labels, normalise_rows, reference_rows, target_rows,
+)
 from .structure_modeler import _bilinear_sample
 
 
@@ -46,7 +54,7 @@ def trial_outcrops(trial_data):
 
 
 def trial_attitudes(trial_data, grid_params=None):
-    """``(x, y, z, strike, dip, label, grid_strike)`` of the readings a boundary trial followed.
+    """Readings a boundary trial followed, as dicts (``no`` is the table row).
 
     ``grid_params`` are the params after the azimuth correction (they turn the symbols);
     without them the stored strikes are used. Other modes have no such readings.
@@ -59,9 +67,16 @@ def trial_attitudes(trial_data, grid_params=None):
     labels = params.get("attitude_labels")
     if labels is None:
         labels = default_attitude_labels(rows, target)
-    kept = [i for i, row in enumerate(rows) if row in reference_rows(rows, labels)]
-    grid_rows = normalise_rows((grid_params or params).get("outcrops") or [])
-    return [(*rows[i][:5], rows[i][6], grid_rows[i][3]) for i in kept]
+    used = reference_rows(rows, labels)
+    grid_rows = {r[TABLE_ROW]: r for r in normalise_rows((grid_params or params).get("outcrops") or [])}
+    return [
+        {
+            "no": row[TABLE_ROW], "x": row[X], "y": row[Y], "z": row[Z], "strike": row[STRIKE],
+            "dip": row[DIP], "unit": row[LABEL], "kind": row[KIND],
+            "grid_strike": grid_rows[row[TABLE_ROW]][STRIKE],
+        }
+        for row in used
+    ]
 
 
 def surface_elevations(raster_path, points):
@@ -79,14 +94,20 @@ def surface_elevations(raster_path, points):
     )
 
 
-def _attitude_symbol():
+# Colours of the attitude marks: ordinary reading, boundary reading, flagged reading.
+COLOUR_UNIT, COLOUR_BOUNDARY, COLOUR_FLAGGED = "#333333", "#1E5AA8", "#D95F02"
+KIND_TEXT = {"boundary": "境界", "attitude": "姿勢"}
+FLAG_OK = "正常"
+
+
+def _attitude_symbol(colour="#000000", width=0.5):
     """Dot with a strike bar and a dip tick, turned by ``symbol_strike``."""
     symbol = QgsMarkerSymbol.createSimple(
-        {"name": "circle", "color": "#000000", "outline_color": "#FFFFFF", "size": "2"}
+        {"name": "circle", "color": colour, "outline_color": "#FFFFFF", "size": "2"}
     )
     for size, turn, offset in ((7.0, 0, "0,0"), (2.5, 90, "0,-1.25")):
         tick = QgsSimpleMarkerSymbolLayer.create(
-            {"name": "line", "outline_color": "#000000", "outline_width": "0.5",
+            {"name": "line", "outline_color": colour, "outline_width": str(width),
              "size": str(size), "offset": offset}
         )
         # An unknown attitude draws no bar (size 0).
@@ -102,27 +123,68 @@ def _attitude_symbol():
     return symbol
 
 
-def create_attitude_layer(marks, crs, name):
-    """Point layer with a strike bar and dip tick per reading (see ``trial_attitudes``)."""
+def _attitude_renderer():
+    """Three rules: flagged (orange) first, then boundary readings (blue, thicker), then the rest."""
+    root = QgsRuleBasedRenderer.Rule(None)
+    for label, expression, colour, width in (
+        ("外れ値・向きミス疑い", f'"flag" <> \'{FLAG_OK}\'', COLOUR_FLAGGED, 0.8),
+        ("境界露頭の姿勢", f'"kind" = \'{KIND_TEXT["boundary"]}\'', COLOUR_BOUNDARY, 0.8),
+        ("層内の姿勢", "ELSE", COLOUR_UNIT, 0.5),
+    ):
+        root.appendChild(QgsRuleBasedRenderer.Rule(_attitude_symbol(colour, width), 0, 0, expression, label))
+    return QgsRuleBasedRenderer(root)
+
+
+def _attitude_labeling():
+    """Small labels with a halo, put around the point where there is room."""
+    settings = QgsPalLayerSettings()
+    settings.fieldName = "label"
+    settings.dist = 1.5
+    settings.placement = getattr(
+        getattr(Qgis, "LabelPlacement", None), "AroundPoint", None
+    ) or QgsPalLayerSettings.AroundPoint
+    text = QgsTextFormat()
+    text.setSize(8)
+    buffer = QgsTextBufferSettings()
+    buffer.setEnabled(True)
+    buffer.setSize(0.8)
+    buffer.setColor(QColor("#FFFFFF"))
+    text.setBuffer(buffer)
+    settings.setFormat(text)
+    return QgsVectorLayerSimpleLabeling(settings)
+
+
+def create_attitude_layer(marks, crs, name, outlier_checks=None):
+    """Point layer with a strike bar and dip tick per reading (see ``trial_attitudes``).
+
+    ``outlier_checks`` (from the model) adds ``weight``, ``type_weight``, ``theta_loo_deg``
+    and ``flag`` to each point, found by table row.
+    """
     layer = QgsVectorLayer(
         "Point?field=no:integer&field=elev_m:double&field=strike:double&field=dip:double"
-        "&field=unit:string(32)&field=label:string(48)&field=symbol_strike:double",
+        "&field=unit:string(32)&field=kind:string(8)&field=weight:double&field=type_weight:double"
+        "&field=theta_loo_deg:double&field=flag:string(16)&field=label:string(48)"
+        "&field=symbol_strike:double",
         name,
         "memory",
     )
     layer.setCrs(QgsCoordinateReferenceSystem(crs))
+    checks = {i["no"]: i for i in (outlier_checks or {}).get("items", [])}
     features = []
-    for number, (x, y, z, strike, dip, unit, grid) in enumerate(marks, start=1):
+    for mark in marks:
+        check = checks.get(mark["no"], {})
         feature = QgsFeature(layer.fields())
-        feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(x, y)))
-        feature.setAttributes([number, z, strike, dip, unit, f"{unit} {dip:.0f}°", grid])
+        feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(mark["x"], mark["y"])))
+        feature.setAttributes([
+            mark["no"], mark["z"], mark["strike"], mark["dip"], mark["unit"], KIND_TEXT[mark["kind"]],
+            check.get("weight"), check.get("type_weight"), check.get("theta_loo_deg"),
+            check.get("flag") or FLAG_OK, f"{mark['unit']} {mark['dip']:.0f}°", mark["grid_strike"],
+        ])
         features.append(feature)
     layer.dataProvider().addFeatures(features)
     layer.updateExtents()
-    layer.setRenderer(QgsSingleSymbolRenderer(_attitude_symbol()))
-    settings = QgsPalLayerSettings()
-    settings.fieldName = "label"
-    layer.setLabeling(QgsVectorLayerSimpleLabeling(settings))
+    layer.setRenderer(_attitude_renderer())
+    layer.setLabeling(_attitude_labeling())
     layer.setLabelsEnabled(True)
     return layer
 

@@ -1006,10 +1006,14 @@ class ModelTabMixin:
                 modeled=model.surface_at(p, outcrops),
             )
             extra_layers.insert(0, outcrop_layer)
+        checks = model.diagnose(p)
         attitudes = trial_attitudes(trial_data, p)
         if attitudes:
             extra_layers.insert(
-                0, create_attitude_layer(attitudes, proj_dem.crs(), f"Attitudes_{group_name}")
+                0,
+                create_attitude_layer(
+                    attitudes, proj_dem.crs(), f"Attitudes_{group_name}", checks.get("outlier_checks")
+                ),
             )
         saved = {
             layer.name(): layer
@@ -1051,7 +1055,6 @@ class ModelTabMixin:
                 trials_dir=self._trials_dir(),
                 trial_index=trial_index,
             )
-        checks = model.diagnose(p)
         self._last_trial = {
             "worst_misfit_m": worst_misfit,
             "json_path": json_path,
