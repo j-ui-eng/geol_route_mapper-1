@@ -126,10 +126,13 @@ class DockToolsTest(unittest.TestCase):
         self.assertEqual(self.dock._export_layers(), [])
         project.clear()
 
-    def test_tab1_shortcut_jumps_to_export_tab(self):
-        self.dock.tabs.setCurrentIndex(0)
-        self.dock.bm_to_export_btn.click()
-        self.assertEqual(self.dock.tabs.currentIndex(), 2)
+    def test_tab1_has_no_export_shortcut_and_a_small_help_button(self):
+        self.assertFalse(hasattr(self.dock, "bm_to_export_btn"))
+        button = self.dock.bm_guide_btn
+        self.assertEqual(button.text(), "?")
+        self.assertEqual((button.width(), button.height()), (28, 28))
+        self.assertEqual(button.toolTip(), "使い方 / DEM の追加手順")
+        self.assertEqual(button.accessibleName(), "使い方 / DEM の追加手順")
 
         self.dock.bm_contour_interval.setValue(25.0)
         self.dock.st_sync_interval_btn.click()

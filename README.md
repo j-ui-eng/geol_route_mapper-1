@@ -40,7 +40,7 @@ The plugin has three tabs: `1. ベースマップ`, `2. 地層モデル`, `3. �
 
 ## Usage
 
-The same steps are shown in the panel through the **"DEM の追加手順"** button on tab 1.
+The same steps are shown in the panel through the **"?"** button at the top right of tab 1.
 
 1. **Get a DEM**: GSI "Fundamental Geospatial Data – DEM" (Japan, 5 m / 10 m; convert JPGIS (GML) to GeoTIFF), or JAXA ALOS AW3D30 / Copernicus DEM (GeoTIFF). To join several tiles, use *Raster → Miscellaneous → Build Virtual Raster* and select the resulting `.vrt`.
 2. **Add it to QGIS** (**Layer → Add Layer → Add Raster Layer**) and check the CRS and value range.

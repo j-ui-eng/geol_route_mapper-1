@@ -14,6 +14,7 @@ from qgis.PyQt.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QGroupBox,
+    QHBoxLayout,
     QPushButton,
     QSpinBox,
     QVBoxLayout,
@@ -45,6 +46,7 @@ from ..core.utils import (
 )
 from .guide import DemGuideDialog
 from .common import _shrinkable
+from .theme import mark_help
 
 
 class BasemapTabMixin:
@@ -55,6 +57,14 @@ class BasemapTabMixin:
         tab = QWidget()
         vbox = QVBoxLayout(tab)
         vbox.setSpacing(8)
+
+        help_row = QHBoxLayout()
+        help_row.addStretch(1)
+        self.bm_guide_btn = QPushButton(tab)
+        mark_help(self.bm_guide_btn, "使い方 / DEM の追加手順")
+        self.bm_guide_btn.clicked.connect(self._show_dem_guide)
+        help_row.addWidget(self.bm_guide_btn)
+        vbox.addLayout(help_row)
 
         # Step 1: Primary data & extent
         src_box = QGroupBox("1. 対象範囲・データ取得", tab)
@@ -127,26 +137,9 @@ class BasemapTabMixin:
 
         vbox.addWidget(param_box)
 
-        # Step 3: Next step shortcut
-        next_box = QGroupBox("3. エクスポート", tab)
-        next_layout = QVBoxLayout(next_box)
-        self.bm_to_export_btn = QPushButton("出力タブへ移動", next_box)
-        self.bm_to_export_btn.setToolTip("調査前の最短出力として、タブ 3 の出力セクションへ移動します。")
-        self.bm_to_export_btn.clicked.connect(self._go_to_export_tab)
-        next_layout.addWidget(self.bm_to_export_btn)
-        self.bm_guide_btn = QPushButton("DEM の追加手順", tab)
-        self.bm_guide_btn.setToolTip("DEM の入手から、QGIS への追加、生成までの手順を表示します。")
-        self.bm_guide_btn.clicked.connect(self._show_dem_guide)
-        next_layout.addWidget(self.bm_guide_btn)
-        vbox.addWidget(next_box)
         vbox.addStretch(1)
 
         return tab
-
-    def _go_to_export_tab(self):
-        """Switch to Tab 3 and focus the export section."""
-        self.tabs.setCurrentIndex(2)
-        self.ex_geojson_btn.setFocus()
 
     def _use_basemap_extent(self, selector):
         stored, found = QgsProject.instance().readEntry(

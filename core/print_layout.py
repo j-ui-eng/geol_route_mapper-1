@@ -58,7 +58,11 @@ def page_extents(
 ):
     """Ground rectangle of every page, row by row from the top left.
 
-    The pages are centred on ``extent`` ``(xmin, ymin, xmax, ymax)`` (metres).
+    The first page has its top left corner on the top left corner of ``extent``
+    ``(xmin, ymin, xmax, ymax)`` (metres). Later pages follow to the right and downward,
+    overlapping by the margin strip; whatever is left over falls beyond the right and
+    bottom edges of the last column and row. The scale never changes. An area that
+    fits on one page is placed the same way (top left, not centred).
 
     Returns:
         list: ``[(row, col, (xmin, ymin, xmax, ymax)), ...]`` with 1-based row/col.
@@ -68,15 +72,11 @@ def page_extents(
     map_w, map_h = map_size_mm(paper, landscape, margin)
     tile_w, tile_h = map_w / 1000.0 * scale, map_h / 1000.0 * scale
     step_w, step_h = tile_w - overlap / 1000.0 * scale, tile_h - overlap / 1000.0 * scale
-    covered_w = tile_w + (cols - 1) * step_w
-    covered_h = tile_h + (rows - 1) * step_h
-    left = xmin - (covered_w - (xmax - xmin)) / 2.0
-    top = ymax + (covered_h - (ymax - ymin)) / 2.0
     pages = []
     for row in range(rows):
         for col in range(cols):
-            x0 = left + col * step_w
-            y1 = top - row * step_h
+            x0 = xmin + col * step_w
+            y1 = ymax - row * step_h
             pages.append((row + 1, col + 1, (x0, y1 - tile_h, x0 + tile_w, y1)))
     return pages
 

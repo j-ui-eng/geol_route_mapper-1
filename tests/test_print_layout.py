@@ -57,11 +57,30 @@ class PlanPagesTest(unittest.TestCase):
         first, second = pages[0][2], pages[1][2]
         self.assertAlmostEqual(first[2] - first[0], 950.0)  # ground width of one page
         self.assertAlmostEqual(first[2] - second[0], 50.0)  # shared strip
-        self.assertLessEqual(first[0], 0.0)
         self.assertGreaterEqual(second[2], 1850.0)
         # Rows run from the top: the first row has the larger y.
         rows = pl.page_extents((0, 0, 900, 2700), 5000, "A4", False)
         self.assertGreater(rows[0][2][3], rows[1][2][3])
+
+    def test_first_page_sits_on_the_top_left_of_the_area(self):
+        extent = (100.0, 200.0, 2100.0, 1500.0)
+        pages = pl.page_extents(extent, 5000, "A4", False)
+        first = pages[0][2]
+        self.assertAlmostEqual(first[0], 100.0)  # xmin
+        self.assertAlmostEqual(first[3], 1500.0)  # ymax
+        self.assertAlmostEqual(first[2] - first[0], 950.0)  # the scale is kept
+        # The surplus goes past the right and bottom edges, onto the last pages.
+        last = pages[-1][2]
+        self.assertGreaterEqual(last[2], 2100.0)
+        self.assertLessEqual(last[1], 200.0)
+        for _, _, rect in pages:
+            self.assertAlmostEqual(rect[2] - rect[0], 950.0)
+            self.assertAlmostEqual(rect[3] - rect[1], 1385.0)
+
+    def test_a_single_page_is_top_left_too(self):
+        (_, _, rect), = pl.page_extents((10.0, 20.0, 110.0, 70.0), 5000, "A4", False)
+        self.assertAlmostEqual(rect[0], 10.0)
+        self.assertAlmostEqual(rect[3], 70.0)
 
     def test_label_text_and_confirmation(self):
         self.assertEqual(pl.page_label(1, 4, 1, 1), "1/4 (R1-C1)")
