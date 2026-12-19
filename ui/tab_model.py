@@ -173,7 +173,7 @@ class ModelTabMixin:
 
         mode_row = QVBoxLayout()
         mode_row.setSpacing(4)
-        self.st_radio_planar = QRadioButton("単一露頭・走向線（平面）", data_box)
+        self.st_radio_planar = QRadioButton("単一露頭（平面）", data_box)
         self.st_radio_curved = QRadioButton("複数露頭テーブル（曲面）", data_box)
         self.st_radio_planar.setChecked(True)
         mode_row.addWidget(self.st_radio_planar)
@@ -194,7 +194,7 @@ class ModelTabMixin:
         method_box = QGroupBox("2. 解析手法", tab)
         method_layout = QVBoxLayout(method_box)
         self.pl_method_note = QLabel(
-            "単斜平面（または選択走向線）で解析", method_box
+            "1 点の走向・傾斜から、単斜の平面で解析", method_box
         )
         self.pl_method_note.setWordWrap(True)
         method_layout.addWidget(self.pl_method_note)
@@ -305,7 +305,7 @@ class ModelTabMixin:
         self.st_model_name.addItems(trial_groups.MODEL_PRESETS)
         self.st_model_name.setToolTip(
             "仮説をまとめるグループ名（例: Monoclinic, Fold, FmA_Base）です。\n"
-            "レイヤパネルの Model_<名前> フォルダ分けや仮説の整理に使います。"
+            "レイヤパネルの試行グループ名「Trial_NN_<名前>」になります。"
         )
         out_form.addRow("モデル名 (グループ):", self.st_model_name)
 

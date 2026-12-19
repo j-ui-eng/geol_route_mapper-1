@@ -1,62 +1,63 @@
 # GeolRouteMapper
 
-**GeolRouteMapper** is a QGIS 3.28+ plugin for geological field survey preparation, structural boundary modeling ($\Delta Z = 0$), hypothesis comparison, and offline mobile map export.
+**GeolRouteMapper** is a QGIS 3.28+ plugin for geological field survey preparation. It builds a survey basemap from a DEM, models a stratum surface from strike and dip, draws the geological boundary ($\Delta Z = 0$), and exports the result for mobile mapping apps.
 
 [日本語版 README (README.ja.md)](README.ja.md)
 
-Road source: by default GSI vector tiles (experimental, Japan only) are tried first, then OpenStreetMap. You can reverse the order. Credit the source when sharing maps.
+The plugin has three tabs: `1. ベースマップ`, `2. 地層モデル`, `3. 出力`.
 
 ## Network access and privacy
 
-- **Roads** (on by default): the plugin downloads them from GSI (`cyberjapandata.gsi.go.jp`) or the Overpass API (`overpass-api.de`, `overpass.kumi.systems`). These services learn the area you are mapping (tile numbers or the latitude/longitude box) and your IP address. Untick "道路を取得する" to send nothing.
+- **Roads** (on by default): the plugin downloads them from GSI (`cyberjapandata.gsi.go.jp`, Japan only) or the Overpass API (`overpass-api.de`, `overpass.kumi.systems`). These services learn the area you are mapping (tile numbers or the latitude/longitude box) and your IP address. Untick "道路を取得する" to send nothing. Credit the road source when you share a map.
 - Nothing else is sent, and nothing is sent to the developer.
-- **Review records** contain screenshots, inputs, file paths, and layer names. Passwords in layer sources are masked, but check the folder before sharing it.
 
 ## Before using a model in the field
 
-- **Magnetic declination**: if strikes were read against magnetic north, enter the declination (west positive). Leave 0 if the clinometer is already corrected. Grid convergence of the DEM CRS is corrected automatically.
+- **Magnetic declination**: one field, west positive. Enter it when strikes were read against magnetic north. Enter 0 when the clinometer is already corrected. The grid convergence of the DEM CRS is always corrected automatically.
 - **Misfit**: `misfit_m` in each trial's `Outcrops_*` layer is outcrop elevation minus modeled surface elevation.
-- **Input**: outcrop input is stored in the QGIS project; save the project before closing.
-- **Outputs**: written to `<project>_geol/`, including one stratum raster per trial.
+- **Input**: outcrop input is stored in the QGIS project. Save the project before closing.
+- **Outputs**: written to `<project>_geol/` beside the project (a plugin folder for an unsaved project). Earlier files are never overwritten.
 
 ## Features
 
-1. **Automated Survey Basemap Generation (`core/basemap_generator.py`)**
-   - Automatically reprojects geographic-CRS DEMs to the local WGS 84 UTM zone (`ensure_projected_dem()`).
-   - Generates styled contours (`gdal:contour` + `QgsRuleBasedRenderer` for 50 m index / 10 m intermediate contours), hillshade (`gdal:hillshade`, 40% opacity), GRASS stream networks (`r.fill.dir` → `r.watershed` → `r.to.vect` with sink-filled DEM caching), and OSM roads via Overpass API (retries a mirror on failure, then falls back to a local GeoJSON / GML / GeoPackage / Shapefile / FlatGeobuf file, clipped to the DEM extent and converted to the DEM CRS). Streams can skip flat plains (slope threshold, default 2°), and contours carry periodic elevation labels (index only / all / none).
-   - Adds one `Basemap` group (roads, streams, contours, hillshade from top); the contour colour (ten presets, black by default, applied to the elevation labels too) and the stream and road colours and opacity can be changed afterwards.
+1. **Basemap (`core/basemap_generator.py`, `core/dem.py`)**
+   - Optional **NoData fill** (`gdal.FillNodata`, off by default, maximum search distance 1–100 pixels). It runs first, before the UTM reprojection, and adds the result as `<name>_filled`. It suits small inland gaps. It also fills coasts and data edges as far as the search distance, so a sea can take land elevations.
+   - Reprojects a geographic-CRS DEM to the UTM zone of the area (`ensure_projected_dem()`).
+   - Contours (main and index intervals, elevation labels: index only / all / none), hillshade (optional), streams (GRASS; catchment-area threshold and a flat-terrain slope threshold), and roads. Roads come from GSI vector tiles or OpenStreetMap (your choice of order). If both fail, you can pick a local road file (GeoJSON, GML, GeoPackage, Shapefile, FlatGeobuf). If you cancel the picker, the basemap is made without roads.
+   - A range can be limited by dragging, typing, or the current map view. Named ranges can be saved and reused.
+   - Adds one `Basemap` group (roads, streams, contours, hillshade from top). Colours and opacity are fixed to one default style.
 
-2. **Geological Structure Modeling & Hypothesis Comparison (`core/structure_modeler.py`)**
-   - **Planar (monoclinal) model**: Computes stratum elevation $Z_{\text{stratum}}(x, y)$ from a reference outcrop $(x_0, y_0, z_0)$ and Right-Hand Rule (RHR) strike (`0–360°`) & dip (`0–90°`), guarding against horizontal/vertical singularities.
-   - **Curved (folded) model**: Dip-constrained blending of each outcrop's bedding plane (`create_dip_constrained_stratum_raster`). There is no elevation-only interpolation.
-   - Extracts stratum contours and geological boundaries ($\Delta Z = Z_{\text{terrain}} - Z_{\text{stratum}} = 0$), plus 2-point cross-section profiles (`extract_cross_section_profile()`).
-   - Shows a **cross-section profile** (terrain, stratum surface and ΔZ = 0 crossings) for the selected hypothesis from a two-point section line (typed or clicked on the map) with Matplotlib, and saves it as CSV.
-   - Registers each run as `Trial_NN_<model_name>` with exclusive visibility toggling and automatic parameter persistence to `geol_trials/trial_NN.json` (with UI reload & redraw).
+2. **Structure modeling (`core/structure_modeler.py`, `core/models/`)**
+   - **Planar model** (`planar`): one outcrop $(x_0, y_0, z_0)$ with strike (`0–360°`, Right-Hand Rule) and dip (`0–90°`, vertical beds are refused).
+   - **Dip-constrained model** (`curved`): several outcrops, each with strike and dip. Each outcrop's bedding plane is blended by $1/d^2$. Every outcrop needs a strike and a dip.
+   - Outcrops can be typed (latitude/longitude or DEM coordinates), picked on the map, imported from selected points of a point layer or CSV layer, or read from a GeoTrail package (ZIP). A missing elevation is read from the DEM. Strike and dip also accept Japanese notation such as `N30E 50W`.
+   - Extracts stratum contours and the geological boundary ($\Delta Z = Z_{\text{terrain}} - Z_{\text{stratum}} = 0$).
+   - Registers each run as a flat `Trial_NN_<model_name>` group. Only the selected trial is visible; several can be overlaid for comparison. Every run is saved to `trial_NN.json` (schema v3; in `<project>_geol/trials/`, or `geol_trials/` for an unsaved project) and can be redrawn from it. Older v1/v2 files are read; files that use a removed model are refused with a message.
 
-3. **Two-Stage Mobile App Export (`core/exporter.py`)**
-   - **Vector export**: Batch-exports visible vector layers to `EPSG:4326` UTF-8 **GeoJSON** or **FlatGeobuf** via `QgsVectorFileWriter.writeAsVectorFormatV3`, attaching `stroke_color`, `stroke_width`, and `stratum_name` attributes.
-   - **Offline MBTiles export**: Packages visible map layers into a single `.mbtiles` file (default Z12–Z20) via `native:tilesxyzmbtiles` / `qgis:tilesxyzmbtiles`.
+3. **Export (`core/exporter.py`)**
+   - **Vector export**: you tick the layers to export. Nothing is exported by default. Output is `EPSG:4326` UTF-8 **GeoJSON** or **FlatGeobuf** with `stroke_color`, `stroke_width`, and `stratum_name` attributes.
+   - **Offline MBTiles**: packages the visible map layers into one `.mbtiles` file (default Z12–Z20) for a chosen range.
 
-## Usage: from adding a DEM to generating the basemap
+## Usage
 
-The same steps are shown in the panel via the **"使い方 / DEM の追加方法"** button on tab `1. ベースマップ`.
+The same steps are shown in the panel through the **"DEM の追加手順"** button on tab 1.
 
-1. **Get a DEM**: GSI "Fundamental Geospatial Data – DEM" (Japan, 5 m / 10 m; JPGIS (GML) must be converted to GeoTIFF), or JAXA ALOS AW3D30 / Copernicus DEM (GeoTIFF). Combine several tiles with *Build Virtual Raster*.
-2. **Add it to QGIS**: **Layer → Add Layer → Add Raster Layer** (`Ctrl+Shift+R`), then check the CRS and value range in the layer properties.
-3. **CRS**: a geographic-CRS (degrees) DEM is reprojected to UTM automatically; no preparation is needed.
-4. **Generate**: pick the DEM under "入力DEM", set the intervals, stream threshold, flat-terrain slope threshold, elevation labels and contour colour, then press "ベースマップを生成".
+1. **Get a DEM**: GSI "Fundamental Geospatial Data – DEM" (Japan, 5 m / 10 m; convert JPGIS (GML) to GeoTIFF), or JAXA ALOS AW3D30 / Copernicus DEM (GeoTIFF). To join several tiles, use *Raster → Miscellaneous → Build Virtual Raster* and select the resulting `.vrt`.
+2. **Add it to QGIS** (**Layer → Add Layer → Add Raster Layer**) and check the CRS and value range.
+3. **Tab 1**: pick the DEM, set the options, and press "ベースマップを生成".
+4. **Tab 2**: enter outcrops and the declination, then press "地層等高線・境界線を作図". After a survey, import the new points from a point layer or CSV and run again.
+5. **Tab 3**: tick the layers, choose GeoJSON or FlatGeobuf, and export. Make the MBTiles file if needed.
 
-A detailed field workflow with Mermaid diagrams is in the [Japanese README](README.ja.md#地質調査のワークフロー).
+A field workflow with diagrams is in the [Japanese README](README.ja.md#地質調査のワークフロー).
 
 ## Requirements
 
-- **QGIS**: 3.28 LTR or later (tested on QGIS 3.44.15 LTR with PyQt5, GDAL, GRASS, NumPy, SciPy).
+- **QGIS**: 3.28 LTR or later (tested on QGIS 3.44.15 LTR with PyQt5, GDAL, GRASS, NumPy).
+- No other Python packages are needed.
 
 ## Installation
 
-### Quick Install & Test (Windows)
-
-Run `reinstall.bat` (or `reinstall.ps1`):
+### Quick install and test (Windows)
 
 ```powershell
 .\reinstall.ps1
@@ -65,9 +66,9 @@ Run `reinstall.bat` (or `reinstall.ps1`):
 .\reinstall.ps1 -SkipTests
 ```
 
-This runs unit tests (`tests/test_structure_modeler.py`), deploys the plugin to `%APPDATA%\QGIS\QGIS3\profiles\<Profile>\python\plugins\geol_route_mapper`, and packages `dist/geol_route_mapper.zip`.
+This runs the unit tests, deploys the plugin to `%APPDATA%\QGIS\QGIS3\profiles\<Profile>\python\plugins\geol_route_mapper`, and packages `dist/geol_route_mapper.zip`. Tests, notes, and agent files are left out of the ZIP.
 
-### Install from ZIP (All Platforms)
+### Install from ZIP (all platforms)
 
 1. In QGIS, open **Plugins → Manage and Install Plugins… → Install from ZIP**.
 2. Select `dist/geol_route_mapper.zip`.
@@ -79,37 +80,21 @@ This runs unit tests (`tests/test_structure_modeler.py`), deploys the plugin to 
 & "C:\Program Files\QGIS 3.44.15\bin\python-qgis-ltr.bat" -m unittest discover -s tests -v
 ```
 
-## Project Structure
+## Project structure
 
-- `__init__.py`, `plugin_main.py` — QGIS plugin entry point and dock lifecycle
-- `core/basemap_generator.py` — Contours, hillshade, GRASS streams, Overpass/local roads, layer group setup
-- `core/structure_modeler.py` — RHR normal conversion, planar & dip-constrained/RBF models, $\Delta Z = 0$ extraction, cross-section profile, trial JSON persistence
-- `core/exporter.py` — Styled GeoJSON / FlatGeobuf (`writeAsVectorFormatV3`) and MBTiles export
-- `core/utils.py` — Logging, message bar notifications, Processing algorithm resolver, UTM auto-reprojection
-- `ui/profile_dialog.py`, `core/profile_plot.py` — Cross-section profile dialog and CSV export
-- `ui/guide.py` — DEM setup guide dialog
-- `icons/icon.svg` — Plugin icon
-- `ui/main_dock.py` — 3-tab DockWidget UI (`1. ベースマップ`, `2. 地層モデル`, `3. 出力`)
-- `tests/` — Unit tests (`test_stream_mask.py`: flat-terrain stream masking, `test_contour_labels.py`: elevation labels, `test_roads.py`: road fetching and fallback, `test_exporter_fields.py`: field creation)
-- `tests/test_structure_modeler.py` — Unit tests (Rule of Vs, dip-constrained profile, UTM reprojection, vector/MBTiles export, JSON round-trip)
-- `reinstall.bat`, `reinstall.ps1` — Test, deploy, and ZIP packaging scripts
+- `__init__.py`, `plugin_main.py`: QGIS plugin entry point and dock lifecycle.
+- `core/dem.py`: NoData fill and DEM check.
+- `core/basemap_generator.py`: contours, hillshade, streams, roads, `generate_basemap()`.
+- `core/structure_modeler.py`: RHR normal conversion, planar and dip-constrained rasters, $\Delta Z = 0$ extraction.
+- `core/models/`: model registry (`planar`, `curved`) and the `StructureModel` contract.
+- `core/trials.py`: trial numbering and JSON (v3) load/save. `core/trial_groups.py`: layer-tree groups.
+- `core/azimuth.py`: declination and grid convergence. `core/attitude.py`: strike/dip notation.
+- `core/outcrop_import.py`, `core/geotrail_import.py`: point and GeoTrail import.
+- `core/exporter.py`: GeoJSON / FlatGeobuf / MBTiles. `core/areas.py`: named ranges.
+- `core/api.py`: scripting API. `core/utils.py`: logging, notices, Processing resolver, UTM reprojection.
+- `ui/main_dock.py`: dock shell. `ui/tab_basemap.py`, `ui/tab_model.py`, `ui/tab_export.py`: the three tabs. `ui/common.py`: shared constants. `ui/guide.py`: DEM guide.
+- `tests/`: unit tests. `reinstall.bat`, `reinstall.ps1`: test, deploy, and ZIP scripts.
 
 ## License
 
 MIT License. See [LICENSE](LICENSE).
-
-## Additional structure modeling features
-
-- Strike/dip also accepts Japanese quadrant notation such as `N30E 50W` (enter declination-corrected values).
-- Basemap, modeling and MBTiles export can be limited to a dragged, typed or current-view rectangle. Streams are accumulated inside the rectangle only, so they differ near its edges.
-- Import outcrops from selected point features; missing elevations are read from the DEM.
-- Outcrops can also be picked on the map, with the DEM cell value as elevation.
-- Basemap layers, modeling results and trial JSON are stored in `<project>_geol/` beside the project (a plugin folder for unsaved projects). Earlier files are never overwritten and remain after layers are removed.
-- The input DEM is chosen once at the top of the panel; hillshades, images and tile maps are not offered.
-- "Review record" saves screenshots, panel inputs, layers and recent messages to `<project>_geol/review/<time>/`. Screenshots include the map and file names.
-- Contours are black, streams blue and roads red (streams and roads 10% transparent).
-- Pick the model from a dropdown. Trials are nested in `Model_<name>` groups; beyond the per-model limit (default 5, 0 = unlimited) the oldest are removed from the map, except pinned ones. Trial JSON files are kept.
-- Enter outcrop positions as latitude/longitude (decimal or DMS; a pasted "lat, lon" pair is split), or switch to DEM coordinates in metres.
-- Two-point local interpolation with adjustable bending, and a gradient-constrained RBF.
-- Use a drawn line as a structure contour.
-- Optional rectangle range, elevation limits, and intersection points with terrain contours.
