@@ -11,7 +11,7 @@ KIND_BOUNDARY = "boundary"
 KIND_ATTITUDE = "attitude"
 KIND_TEXT = {KIND_BOUNDARY: "境界", KIND_ATTITUDE: "姿勢"}
 
-X, Y, Z, STRIKE, DIP, KIND, LABEL = range(7)
+X, Y, Z, STRIKE, DIP, KIND, LABEL, TABLE_ROW = range(8)
 
 _KIND_NAMES = {
     "boundary": KIND_BOUNDARY,
@@ -92,15 +92,19 @@ def default_attitude_labels(rows, target):
 
 
 def normalise_rows(rows):
-    """Rows as ``[x, y, z, strike|None, dip|None, kind, label]`` lists (kind inferred)."""
+    """Rows as ``[x, y, z, strike|None, dip|None, kind, label, table_row]`` lists (kind inferred).
+
+    ``table_row`` is the 1-based row of the person's table (rows switched off are skipped
+    before this point); without it the position in ``rows`` is used.
+    """
     result = []
     for number, row in enumerate(rows, start=1):
         if len(row) < 3:
             raise ValueError(f"{number} 行目に X, Y, Z がありません。")
-        row = list(row) + [None] * (7 - len(row))
+        row = list(row) + [None] * (8 - len(row))
         label = str(row[LABEL] or "").strip()
         kind = infer_kind(row[KIND] or "", label)
         strike = None if row[STRIKE] in (None, "") else float(row[STRIKE])
         dip = None if row[DIP] in (None, "") else float(row[DIP])
-        result.append([float(row[X]), float(row[Y]), float(row[Z]), strike, dip, kind, label])
+        result.append([float(row[X]), float(row[Y]), float(row[Z]), strike, dip, kind, label, int(row[TABLE_ROW] or number)])
     return result

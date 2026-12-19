@@ -35,6 +35,7 @@ from ..boundary_rows import (
     KIND_ATTITUDE,
     LABEL,
     STRIKE,
+    TABLE_ROW,
     X,
     Y,
     boundary_labels,
@@ -76,7 +77,8 @@ class BoundaryAttitudeModel(StructureModel):
         rows, target, labels = _rows_and_choice(params)
         if not rows:
             raise ModelInputError("露頭がありません。", "露頭の表に境界と姿勢を入力してください。")
-        for number, row in enumerate(rows, start=1):
+        for row in rows:
+            number = row[TABLE_ROW]
             if not row[KIND]:
                 raise ModelInputError(
                     f"露頭 {number} 行目の種別と区分が空です。", "種別（境界／姿勢）か区分（A/B や A）を入力してください。"
@@ -113,8 +115,8 @@ class BoundaryAttitudeModel(StructureModel):
         rows, target, labels = _rows_and_choice(params)
         smoothness = params.get("smoothness") or DEFAULT_SMOOTHNESS
         references = [
-            (number, row)
-            for number, row in enumerate(rows, start=1)
+            (row[TABLE_ROW], row)
+            for row in rows
             if has_attitude(row) and row[LABEL] in labels
         ]
         readings = [(row[X], row[Y], row[STRIKE], row[DIP]) for _, row in references]

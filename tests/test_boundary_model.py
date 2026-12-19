@@ -455,6 +455,52 @@ class SampleDataTest(unittest.TestCase):
             self.assertEqual(check["reversed"], [], (target, check))
             self.assertEqual(check["upper"], expected_upper)
 
+    def test_curved_file_flags_the_odd_reading_and_the_presets_differ(self):
+        rows = self.load("outcrops_abc_curved_sample.csv")
+        model = get_model("boundary")
+        report = model.diagnose({"outcrops": rows, "target_boundary": "A/B"})["outlier_checks"]
+        self.assertEqual([(i["no"], i["flag"]) for i in report["items"] if i["flag"]], [(6, "outlier")])
+        points = [(r[0], r[1]) for r in rows]
+        local, planar = (
+            np.array(model.surface_at({"outcrops": rows, "target_boundary": "A/B", "smoothness": s}, points))
+            for s in ("local", "almost_planar")
+        )
+        self.assertGreater(float(np.abs(local - planar).max()), 5.0)
+
+    def test_row_numbers_follow_the_table_when_a_row_is_switched_off(self):
+        # Table rows 1 and 2 are switched off; the first kept row is table row 3.
+        rows = [
+            [100, 100, 150, None, None, "boundary", "A/B", 3],
+            [150, 100, 175, 0, 20, "attitude", "A", 4],
+            [50, 100, 130, 0, 20, "attitude", "B", 5],
+            [80, 40, 120, 0, 20, "attitude", "B", 6],  # below the contact: fine
+            [60, 80, 50, 0, 20, "attitude", "A", 8],  # an A reading far below the contact: reversed
+            [140, 60, 172, 0, 20, "attitude", "A", 9],
+        ]
+        model = get_model("boundary")
+        check = model.diagnose({"outcrops": rows, "target_boundary": "A/B"})
+        self.assertEqual([r["no"] for r in check["side_check"]["reversed"]], [8])
+        self.assertEqual([i["no"] for i in check["outlier_checks"]["items"]], [4, 5, 6, 8, 9])
+        rows[2][3] = 10.0  # table row 5: a strike without a dip
+        rows[2][4] = None
+        with self.assertRaises(ModelInputError) as caught:
+            model.validate({"outcrops": rows, "target_boundary": "A/B"})
+        self.assertIn("5 行目", caught.exception.message)
+
+    def test_few_file_is_reported_but_not_damped(self):
+        rows = self.load("outcrops_abc_few_sample.csv")
+        diagnosis = get_model("boundary").diagnose({"outcrops": rows, "target_boundary": "A/B"})
+        report = diagnosis["outlier_checks"]
+        self.assertFalse(report["damped"])
+        self.assertTrue(any(i["flag"] for i in report["items"]))
+        self.assertIn("3 点以下", " ".join(diagnosis["warnings"]))
+
+    def test_error_file_names_the_row(self):
+        rows = self.load("outcrops_abc_error_sample.csv")
+        with self.assertRaises(ModelInputError) as caught:
+            get_model("boundary").validate({"outcrops": rows, "target_boundary": "A/B"})
+        self.assertIn("5 行目", caught.exception.message)
+
     def test_reversed_file_warns(self):
         rows = self.load("outcrops_abc_reversed.csv")
         diagnosis = get_model("boundary").diagnose({"outcrops": rows, "target_boundary": "A/B"})

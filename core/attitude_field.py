@@ -20,7 +20,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .boundary_rows import KIND, KIND_ATTITUDE, LABEL, X, Y, Z, split_label
+from .boundary_rows import KIND, KIND_ATTITUDE, LABEL, TABLE_ROW, X, Y, Z, split_label
 from .errors import ModelInputError
 from .structure_modeler import strike_dip_to_normal
 
@@ -387,8 +387,8 @@ def side_check(rows, target, labels, elevation_at):
         result["reason"] = "対象境界が「X/Y」の形でないため、両側の判定をしません。"
         return result
     points = [
-        (number, row)
-        for number, row in enumerate(rows, start=1)
+        (row[TABLE_ROW], row)
+        for row in rows
         if row[KIND] == KIND_ATTITUDE and row[LABEL] in units and row[LABEL] in labels
     ]
     depth = {}

@@ -189,7 +189,7 @@ class OutcropTableMixin:
                     "入力するか、この行の「使用」を外してください。"
                 )
             rows.append(
-                [record["x"], record["y"], record["z"], record["strike"], record["dip"], kind, record["label"]]
+                [record["x"], record["y"], record["z"], record["strike"], record["dip"], kind, record["label"], number]
             )
         return rows
 
