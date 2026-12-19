@@ -28,7 +28,7 @@ Road source: by default GSI vector tiles (experimental, Japan only) are tried fi
 
 2. **Geological Structure Modeling & Hypothesis Comparison (`core/structure_modeler.py`)**
    - **Planar (monoclinal) model**: Computes stratum elevation $Z_{\text{stratum}}(x, y)$ from a reference outcrop $(x_0, y_0, z_0)$ and Right-Hand Rule (RHR) strike (`0–360°`) & dip (`0–90°`), guarding against horizontal/vertical singularities.
-   - **Curved (folded) model**: Supports dip-constrained inverse-distance weighted least-squares tangent-plane blending (`create_dip_constrained_stratum_raster`) as well as coordinate-based `scipy.interpolate.Rbf` (`thin_plate`, `multiquadric`, `cubic`, `linear`).
+   - **Curved (folded) model**: Dip-constrained blending of each outcrop's bedding plane (`create_dip_constrained_stratum_raster`). There is no elevation-only interpolation.
    - Extracts stratum contours and geological boundaries ($\Delta Z = Z_{\text{terrain}} - Z_{\text{stratum}} = 0$), plus 2-point cross-section profiles (`extract_cross_section_profile()`).
    - Shows a **cross-section profile** (terrain, stratum surface and ΔZ = 0 crossings) for the selected hypothesis from a two-point section line (typed or clicked on the map) with Matplotlib, and saves it as CSV.
    - Registers each run as `Trial_NN_<model_name>` with exclusive visibility toggling and automatic parameter persistence to `geol_trials/trial_NN.json` (with UI reload & redraw).

@@ -161,12 +161,9 @@ class TestPanelState(unittest.TestCase):
 
     def _change(self):
         dock = self.dock
-        dock.rg_min_check.setChecked(True)
-        dock.rg_min.setValue(900)
         dock.bm_contour_interval.setValue(2)
         dock.bm_stream_threshold.setValue(3)
         dock.rg_range.set_extent((QgsRectangle(0, 0, 100, 100), "EPSG:6676"))
-        dock._set_line([[0, 0], [10, 10]], "EPSG:6676")
 
     def test_nothing_carries_into_a_new_project(self):
         self._change()
@@ -174,11 +171,9 @@ class TestPanelState(unittest.TestCase):
         self.dock._active_trial = "Trial_01_x"
         QgsProject.instance().clear()
         dock = self.dock
-        self.assertFalse(dock.rg_min_check.isChecked())
         self.assertEqual(dock.bm_contour_interval.value(), 10.0)
         self.assertEqual(dock.bm_stream_threshold.value(), 25.0)
         self.assertIsNone(dock.rg_range.extent)
-        self.assertIsNone(dock._line_xy)
         self.assertEqual(dock._trial_rasters, {})
         self.assertIsNone(dock._active_trial)
 
@@ -189,19 +184,16 @@ class TestPanelState(unittest.TestCase):
         QgsProject.instance().clear()
         QgsProject.instance().read(path)
         dock = self.dock
-        self.assertTrue(dock.rg_min_check.isChecked())
-        self.assertEqual(dock.rg_min.value(), 900)
         self.assertEqual(dock.bm_contour_interval.value(), 2)
         self.assertEqual(dock.bm_stream_threshold.value(), 3)
         self.assertEqual(dock.rg_range.extent[0].xMaximum(), 100)
-        self.assertEqual(dock._line_xy, [[0, 0], [10, 10]])
 
     def test_reload_keeps_outcrops_without_attitude(self):
         dock = self.dock
         dock._model_crs = lambda: QgsCoordinateReferenceSystem("EPSG:6676")
         dock.st_coord_mode.setCurrentIndex(1)
         dock._apply_trial_data_to_ui({"mode": "curved", "crs": "EPSG:6676", "params": {
-            "interpolation": "thin_plate",
+            "interpolation": "dip_constrained",
             "control_points": [[0, 0, 1], [10, 0, 2], [0, 10, 3], [10, 10, 4]],
             "outcrop_attitudes": [[0, 0, 1, 30, 20]]}})
         points, attitudes = dock._read_curved_rows()

@@ -1,0 +1,100 @@
+# -*- coding: utf-8 -*-
+"""DEM preparation steps: NoData fill.
+
+Order used by the basemap: fill NoData, then reproject, then clip. Filling after the
+reprojection would also fill the empty corners the warp creates outside the source.
+"""
+
+import os
+import re
+import uuid
+
+from osgeo import gdal
+from qgis.core import Qgis, QgsRasterLayer
+
+from .utils import LOG_TAG, log_error, log_info, notify_user
+
+FILL_DISTANCE_DEFAULT = 10  # pixels
+FILL_DISTANCE_MAX = 100
+
+
+def nodata_value(dem_layer):
+    """The NoData value of band 1, or None when the file defines none."""
+    dataset = gdal.Open(dem_layer.source())
+    if dataset is None:
+        raise ValueError("DEM を開けません。")
+    try:
+        return dataset.GetRasterBand(1).GetNoDataValue()
+    finally:
+        dataset = None
+
+
+def fill_nodata(dem_layer, distance=FILL_DISTANCE_DEFAULT, output_dir=None, iface=None):
+    """Return a DEM layer whose NoData holes are interpolated (``gdal.FillNodata``).
+
+    A DEM without a NoData value is returned unchanged (and the user is told).
+    Raises ValueError for an unreadable DEM or a bad distance, RuntimeError when the
+    fill fails.
+    """
+    if dem_layer is None or not dem_layer.isValid():
+        raise ValueError("有効な DEM を選択してください。")
+    distance = int(distance)
+    if not 1 <= distance <= FILL_DISTANCE_MAX:
+        raise ValueError(f"検索距離は 1〜{FILL_DISTANCE_MAX} 画素で指定してください。")
+    if nodata_value(dem_layer) is None:
+        notify_user(
+            iface,
+            LOG_TAG,
+            "この DEM には NoData 値が設定されていないため、空白埋めは行いません。",
+            level=Qgis.Info,
+        )
+        return dem_layer
+
+    folder = output_dir or os.path.dirname(dem_layer.source()) or "."
+    if output_dir:
+        os.makedirs(folder, exist_ok=True)
+    stem = re.sub(r"[^A-Za-z0-9_-]+", "_", dem_layer.name()).strip("_") or "dem"
+    output = os.path.join(folder, f"{stem}_filled_{uuid.uuid4().hex[:6]}.tif")
+    source = None
+    target = None
+    try:
+        source = gdal.Open(dem_layer.source())
+        driver = gdal.GetDriverByName("GTiff")
+        target = driver.CreateCopy(output, source, options=["COMPRESS=LZW"])
+        if target is None:
+            raise RuntimeError(f"出力を作成できません: {output}")
+        band = target.GetRasterBand(1)
+        if gdal.FillNodata(band, None, distance, 0) != 0:
+            raise RuntimeError("gdal.FillNodata がエラーを返しました。")
+        band.FlushCache()
+        target.FlushCache()
+    except Exception as exc:
+        target = source = None
+        if os.path.exists(output):
+            os.remove(output)
+        log_error("DEM NoData fill failed", exc)
+        raise RuntimeError(f"DEM の空白（NoData）埋めに失敗しました: {exc}") from exc
+    finally:
+        target = source = None
+    layer = QgsRasterLayer(output, f"{dem_layer.name()}_filled")
+    if not layer.isValid():
+        raise RuntimeError(f"埋めた DEM を読み込めません: {output}")
+    log_info(f"Filled DEM NoData (distance={distance}px): {output}")
+    return layer
+
+
+def check_dem(dem_layer):
+    """Raise ValueError (Japanese, with the next action) when the DEM cannot be used."""
+    if dem_layer is None:
+        raise ValueError("DEM が選択されていません。有効な DEM を選択してください。")
+    if not dem_layer.isValid():
+        raise ValueError(
+            f"DEM「{dem_layer.name()}」を読み込めません。ファイルが移動・破損していないか確認し、"
+            "別の DEM を選択してください。"
+        )
+    dataset = gdal.Open(dem_layer.source())
+    if dataset is None:
+        raise ValueError(
+            f"DEM「{dem_layer.name()}」のファイルを開けません。ファイルの場所を確認してください。"
+        )
+    dataset = None

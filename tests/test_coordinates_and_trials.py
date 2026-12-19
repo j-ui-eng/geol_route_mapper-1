@@ -9,12 +9,14 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from ui_patch import patch_ui  # noqa: E402
 import test_asset_features as base  # noqa: E402  (starts QGIS, sets sys.path)
 
 from osgeo import gdal, osr  # noqa: E402
 from qgis.core import QgsProject, QgsRasterLayer  # noqa: E402
 
 from geol_route_mapper.core import structure_modeler as sm  # noqa: E402
+from geol_route_mapper.core import trials as trials_mod  # noqa: E402
 from geol_route_mapper.core.coordinates import (  # noqa: E402
     parse_angle,
     parse_latlon,
@@ -47,10 +49,10 @@ class TestTrialNumber(unittest.TestCase):
     def test_continues_after_files_and_groups(self):
         folder = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, folder)
-        self.assertEqual(sm.next_trial_index(os.path.join(folder, "missing")), 1)
+        self.assertEqual(trials_mod.next_trial_index(os.path.join(folder, "missing")), 1)
         open(os.path.join(folder, "trial_03.json"), "w").close()
-        self.assertEqual(sm.next_trial_index(folder), 4)
-        self.assertEqual(sm.next_trial_index(folder, ["Trial_07_a", "Basemap"]), 8)
+        self.assertEqual(trials_mod.next_trial_index(folder), 4)
+        self.assertEqual(trials_mod.next_trial_index(folder, ["Trial_07_a", "Basemap"]), 8)
 
 
 class TestDockLatLon(unittest.TestCase):
@@ -87,9 +89,8 @@ class TestDockLatLon(unittest.TestCase):
         open(os.path.join(trials, "trial_05.json"), "w").close()
         messages = []
 
-        with patch.object(
-            main_dock, "notify_user", lambda *a, **k: messages.append(a[2])
-        ), patch.object(main_dock, "default_trials_dir", lambda: trials):
+        with patch_ui("notify_user", lambda *a, **k: messages.append(a[2])
+        ), patch_ui("default_trials_dir", lambda: trials):
             lat, lon = dock._xy_to_latlon(-43500, 28000, self.dem.crs())
             # A run without coordinates fails and must not consume a number.
             dock._on_run_structure_model()
@@ -100,7 +101,7 @@ class TestDockLatLon(unittest.TestCase):
             dock.pl_z0.setValue(950)
             dock._on_run_structure_model()
             self.assertIn("Trial_06_", messages[-1])
-            data = sm.load_trial_json(os.path.join(trials, "trial_06.json"))
+            data = trials_mod.load_trial_json(os.path.join(trials, "trial_06.json"))
             self.assertAlmostEqual(data["params"]["x0"], -43500, delta=0.05)
             self.assertAlmostEqual(data["params"]["y0"], 28000, delta=0.05)
             self.assertAlmostEqual(data["params"]["origin_latlon"][0], lat, places=6)

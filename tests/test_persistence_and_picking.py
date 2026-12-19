@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from ui_patch import patch_ui  # noqa: E402
 import test_coordinates_and_trials as coords  # noqa: E402  (starts QGIS)
 
 from qgis.core import (  # noqa: E402
@@ -18,6 +19,7 @@ from qgis.core import (  # noqa: E402
 )
 from qgis.PyQt.QtCore import QCoreApplication, Qt  # noqa: E402
 
+from geol_route_mapper.core import basemap_generator  # noqa: E402
 from geol_route_mapper.core.outcrop_import import read_outcrops, sample_dem  # noqa: E402
 
 
@@ -60,7 +62,7 @@ class TestPersistenceAndPicking(unittest.TestCase):
 
     def test_picking_fills_planar_and_table(self):
         main_dock, dock = self._dock()
-        with patch.object(main_dock, "notify_user"):
+        with patch_ui("notify_user"):
             dock._start_point_pick("planar")
             dock._on_point_clicked(QgsPointXY(-43495, 28000))
             self.assertIsNone(dock._point_tool)
@@ -86,16 +88,14 @@ class TestPersistenceAndPicking(unittest.TestCase):
         main_dock, dock = self._dock()
         trials = os.path.join(self.tmp, "trials")
         messages = []
-        with patch.object(
-            main_dock, "notify_user", lambda *a, **k: messages.append(a[2])
-        ), patch.object(main_dock, "default_trials_dir", lambda: trials):
+        with patch_ui("notify_user", lambda *a, **k: messages.append(a[2])
+        ), patch_ui("default_trials_dir", lambda: trials):
             # Docks left by other tests may have saved their mode into this project.
             dock.st_radio_planar.setChecked(True)
             dock.st_coord_mode.setCurrentIndex(1)
             dock.pl_x0.setValue(-43500)
             dock.pl_y0.setValue(28000)
             dock.pl_z0.setValue(950)
-            dock.rg_points.setChecked(True)
             dock._on_run_structure_model()
         self.assertIn("作成・保存", messages[-1])
         self.assertTrue(project.write())
@@ -103,7 +103,7 @@ class TestPersistenceAndPicking(unittest.TestCase):
         self.assertTrue(project.read(project_path))
         group = project.layerTreeRoot().findGroup("Trial_01_Monoclinic")
         layers = [node.layer() for node in group.findLayers()]
-        self.assertEqual(len(layers), 4)
+        self.assertEqual(len(layers), 3)
         folder = os.path.join(self.tmp, "survey_geol")
         for layer in layers:
             self.assertTrue(layer.isValid(), layer.name())
@@ -122,9 +122,8 @@ class TestPersistenceAndPicking(unittest.TestCase):
         dock.bm_dem_combo.setLayer(self.dem)
         dock.bm_fetch_roads.setChecked(False)
         messages = []
-        with patch.object(
-            main_dock, "notify_user", lambda *a, **k: messages.append(a[2])
-        ), patch.object(main_dock, "extract_streams", lambda *a, **k: None):
+        with patch_ui("notify_user", lambda *a, **k: messages.append(a[2])
+        ), patch.object(basemap_generator, "extract_streams", lambda *a, **k: None):
             dock.bm_add_hillshade.setChecked(True)  # off by default
             dock._on_generate_basemap()
             dock._on_generate_basemap()  # regeneration must not overwrite files

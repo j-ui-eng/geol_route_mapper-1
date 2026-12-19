@@ -100,7 +100,7 @@ class TestGeolRouteMapperAPI(unittest.TestCase):
         group_name = res["group_name"]
         self.assertTrue(group_name.startswith("Trial_"))
         trials = self.api.list_trials()
-        self.assertIn(group_name, trials["models"]["ApiTest"])
+        self.assertIn(group_name, trials["trials"])
 
         self.assertEqual(self.api.select_trial(group_name), group_name)
 
@@ -109,12 +109,12 @@ class TestGeolRouteMapperAPI(unittest.TestCase):
         # Ensure at least one visible vector layer exists for export
         vlyr = QgsVectorLayer("LineString?crs=EPSG:6676", "sample_line", "memory")
         self.project.addMapLayer(vlyr)
-        paths = self.api.export_vector(out_dir, driver="GeoJSON")
+        paths = self.api.export_vector(out_dir, [vlyr], driver="GeoJSON")
         self.assertTrue(len(paths) >= 1)
 
         self.assertEqual(self.api.delete_trial(group_name), group_name)
         trials_after = self.api.list_trials()
-        self.assertNotIn("ApiTest", trials_after["models"])
+        self.assertNotIn(group_name, trials_after["trials"])
 
 
 if __name__ == "__main__":

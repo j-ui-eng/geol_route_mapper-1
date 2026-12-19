@@ -24,7 +24,6 @@ from geol_route_mapper.core.road_credit import (
     set_credit,
     write_mbtiles_attribution,
 )
-from geol_route_mapper.ui.field_inputs import method_problem
 from geol_route_mapper.ui.main_dock import GeolRouteMapperDockWidget
 
 
@@ -34,19 +33,7 @@ class TestTableInput(unittest.TestCase):
         self.dock = GeolRouteMapperDockWidget(MagicMock())
         self.addCleanup(sip.delete, self.dock)
 
-    def enabled(self, method):
-        combo = self.dock.cv_method_combo
-        return combo.model().item(combo.findData(method)).isEnabled()
 
-    def test_methods_follow_the_number_of_outcrops(self):
-        self.dock.st_radio_curved.setChecked(True)
-        self.assertTrue(self.enabled("thin_plate"))  # nothing entered yet
-        self.dock._paste_rows("36.25\t138.01\t924\n36.26\t138.02\t930")
-        self.assertTrue(self.enabled("two_point_hermite"))
-        self.assertFalse(self.enabled("thin_plate"))
-        self.dock._paste_rows("36.25\t138.01\t924\n" * 3)
-        self.assertFalse(self.enabled("two_point_hermite"))
-        self.assertTrue(method_problem("two_point_hermite", 3))
 
     def test_default_model_name_follows_the_mode(self):
         self.dock.st_model_name.setCurrentText("Monoclinic")

@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from ui_patch import patch_ui  # noqa: E402
 import test_coordinates_and_trials as coords  # noqa: E402  (starts QGIS)
 
 from qgis.core import QgsProject, QgsRectangle  # noqa: E402
@@ -59,16 +60,16 @@ class TestRange(unittest.TestCase):
         self.assertIsNone(dock.rg_range.extent)
 
     def test_basemap_is_limited_to_the_range(self):
+        from geol_route_mapper.core import basemap_generator
+
         main_dock, dock = self._dock()
         dock.bm_fetch_roads.setChecked(False)
         dock.bm_range.set_extent(
             (QgsRectangle(-43800, 27700, -43500, 28000), "EPSG:6676")
         )
         messages = []
-        with patch.object(
-            main_dock, "notify_user", lambda *a, **k: messages.append(a[2])
-        ), patch.object(main_dock, "extract_streams", lambda *a, **k: None), patch.object(
-            main_dock, "default_trials_dir", lambda: os.path.join(self.tmp, "trials")
+        with patch_ui("notify_user", lambda *a, **k: messages.append(a[2])
+        ), patch.object(basemap_generator, "extract_streams", lambda *a, **k: None), patch_ui("default_trials_dir", lambda: os.path.join(self.tmp, "trials")
         ):
             dock._on_generate_basemap()
         self.assertIn("生成しました", messages[-1])

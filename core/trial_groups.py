@@ -1,17 +1,17 @@
 # -*- coding: utf-8 -*-
-"""Layer tree layout of hypotheses: ``Model_<name>`` / ``Trial_NN_<name>``.
+"""Layer tree layout of hypotheses: flat ``Trial_NN_<model name>`` groups.
 
-Top-level ``Trial_*`` / ``試行_*`` groups from older projects are still listed,
-but are never removed automatically.
+Projects from older versions kept trials inside ``Model_<name>`` groups, or used
+``試行_NN_<name>``. Those are still listed and can be removed, but nothing creates
+them any more and nothing is removed automatically.
 """
 
 import re
 
 from qgis.core import QgsLayerTreeGroup, QgsProject
 
-MODEL_PREFIX = "Model_"
-MODEL_PRESETS = ("Monoclinic", "Anticline", "Syncline", "Fold", "Unconformity")
-PINNED_KEY = "geolroutemapper/pinned"
+LEGACY_MODEL_PREFIX = "Model_"
+MODEL_PRESETS = ("Monoclinic", "Fold")
 SUMMARY_KEY = "geolroutemapper/summary"
 _TRIAL = re.compile(r"^(?:Trial|試行)_(\d+)_(.*)$")
 
@@ -28,34 +28,29 @@ def is_trial(node):
     return isinstance(node, QgsLayerTreeGroup) and _TRIAL.match(node.name()) is not None
 
 
+def model_name_of(group):
+    """The model name part of a trial group's name."""
+    return _TRIAL.match(group.name()).group(2)
+
+
 def list_trials(root):
-    """Return ``{model name: [trial groups, oldest first]}``."""
-    models = {}
+    """Trial groups, oldest first (top level, plus those inside legacy ``Model_*``)."""
+    trials = []
     for child in _child_groups(root):
-        if child.name().startswith(MODEL_PREFIX):
-            trials = [g for g in _child_groups(child) if is_trial(g)]
-            if trials:
-                models.setdefault(child.name()[len(MODEL_PREFIX):], []).extend(trials)
+        if child.name().startswith(LEGACY_MODEL_PREFIX):
+            trials += [g for g in _child_groups(child) if is_trial(g)]
         elif is_trial(child):
-            models.setdefault(_TRIAL.match(child.name()).group(2), []).append(child)
-    for trials in models.values():
-        trials.sort(key=_number)
-    return models
+            trials.append(child)
+    return sorted(trials, key=_number)
 
 
 def all_group_names(root):
     """Names of every top-level group and every trial group (for numbering)."""
-    names = [g.name() for g in _child_groups(root)]
-    return names + [g.name() for trials in list_trials(root).values() for g in trials]
+    return [g.name() for g in _child_groups(root)] + [g.name() for g in list_trials(root)]
 
 
-def model_group(root, model_name):
-    """Return the parent group of a model, creating it if needed."""
-    name = MODEL_PREFIX + model_name
-    for child in _child_groups(root):
-        if child.name() == name:
-            return child
-    # Keep models above the basemap, in the order they were created.
+def add_trial_group(root, name):
+    """A new top-level group, placed above the basemap."""
     names = [child.name() for child in root.children()]
     if "Basemap" in names:
         return root.insertGroup(names.index("Basemap"), name)
@@ -63,38 +58,11 @@ def model_group(root, model_name):
 
 
 def remove_trial(group, project=None):
-    """Remove a trial group and its layers, and its model group if now empty."""
+    """Remove a trial group and its layers (and an emptied legacy ``Model_*`` group)."""
     proj = project or QgsProject.instance()
     parent = group.parent()
     layer_ids = [node.layerId() for node in group.findLayers()]
     parent.removeChildNode(group)
     proj.removeMapLayers(layer_ids)
-    if parent.name().startswith(MODEL_PREFIX) and not parent.children():
+    if parent.name().startswith(LEGACY_MODEL_PREFIX) and not parent.children():
         parent.parent().removeChildNode(parent)
-
-
-def prune(model_name, keep, project=None):
-    """Keep the newest ``keep`` unpinned trials of a model (0 = no limit).
-
-    Returns:
-        list[str]: Names of the removed trial groups.
-    """
-    proj = project or QgsProject.instance()
-    if keep <= 0:
-        return []
-    parent_name = MODEL_PREFIX + model_name
-    candidates = [
-        group
-        for group in list_trials(proj.layerTreeRoot()).get(model_name, [])
-        if group.parent().name() == parent_name
-        and not group.customProperty(PINNED_KEY, False) in (True, "true", 1)
-    ]
-    removed = []
-    for group in candidates[: max(0, len(candidates) - keep)]:
-        removed.append(group.name())
-        remove_trial(group, proj)
-    return removed
-
-
-def is_pinned(group):
-    return group.customProperty(PINNED_KEY, False) in (True, "true", 1)

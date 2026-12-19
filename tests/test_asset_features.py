@@ -5,6 +5,7 @@ import math
 import os
 import tempfile
 import unittest
+from ui_patch import patch_ui  # noqa: E402
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -104,72 +105,12 @@ class TestInterpolation(unittest.TestCase):
                 ip.check_not_collinear(pts)
         ip.check_not_collinear([(0, 0), (1, 0), (0, 1)])
 
-    def test_two_point_keeps_both_attitudes_for_every_alpha(self):
-        for alpha in (0.1, 1.0 / 3.0, 0.6):
-            fn = lambda x, y: ip.two_point_surface(x, y, [A, B], alpha)
-            for o in (A, B):
-                self.assertAlmostEqual(float(fn(o[0], o[1])), o[2], places=6)
-                np.testing.assert_allclose(
-                    _numeric_gradient(fn, o[0], o[1], 1e-4), ip.gradient(o[3], o[4]), atol=1e-2
-                )
-        x, y = np.linspace(0, 700, 50), np.linspace(100, 600, 50)
-        np.testing.assert_allclose(
-            ip.two_point_surface(x, y, [A, B]), ip.two_point_surface(x, y, [B, A])
-        )
-        self.assertGreater(
-            np.abs(
-                ip.two_point_surface(x, y, [A, B], 0.1) - ip.two_point_surface(x, y, [A, B], 0.6)
-            ).max(),
-            1.0,
-        )
 
-    def test_two_point_default_alpha_equals_cubic_hermite(self):
-        # Anticline along X: midpoint height is (m0 - m1) / 8.
-        west = (0.0, 0.0, 0.0, 180.0, 30.0)
-        east = (100.0, 0.0, 0.0, 0.0, 30.0)
-        mid = float(ip.two_point_surface(50.0, 0.0, [west, east]))
-        self.assertAlmostEqual(mid, 200.0 * math.tan(math.radians(30)) / 8.0, places=6)
 
-    def test_two_point_requires_two(self):
-        with self.assertRaises(ValueError):
-            ip.two_point_surface(0.0, 0.0, [A])
 
-    def _planar_outcrops(self, positions, strike=40.0, dip=25.0):
-        gx, gy = ip.gradient(strike, dip)
-        return [(x, y, 500.0 + gx * x + gy * y, strike, dip) for x, y in positions]
 
-    def test_rbf_matches_data_for_each_sigma(self):
-        outcrops = [A, B, (300.0, 700.0, 310.0, 100.0, 15.0), (800.0, 100.0, 280.0, 300.0, 40.0)]
-        for sigma in (0.3, 1.0, 1.5):
-            with self.subTest(sigma=sigma):
-                fn = ip.fit_hermite_rbf(outcrops, sigma)
-                for o in outcrops:
-                    self.assertAlmostEqual(float(fn(o[0], o[1])), o[2], delta=0.1)
-                    np.testing.assert_allclose(
-                        _numeric_gradient(fn, o[0], o[1]), ip.gradient(o[3], o[4]), atol=1e-2
-                    )
 
-    def test_rbf_reproduces_a_plane_far_away_and_shifts_with_elevation(self):
-        for positions in ([(0, 0)], [(0, 0), (100, 100), (200, 200)]):
-            outcrops = self._planar_outcrops(positions)
-            fn = ip.fit_hermite_rbf(outcrops)
-            gx, gy = ip.gradient(40.0, 25.0)
-            self.assertAlmostEqual(
-                float(fn(5000.0, -3000.0)), 500.0 + gx * 5000 - gy * 3000, delta=0.5
-            )
-        fn = ip.fit_hermite_rbf([A, B])
-        raised = ip.fit_hermite_rbf([(o[0], o[1], o[2] + 1000, o[3], o[4]) for o in (A, B)])
-        self.assertAlmostEqual(float(raised(333.0, 444.0)), float(fn(333.0, 444.0)) + 1000, places=4)
 
-    def test_line_surface(self):
-        # Straight N-S line, strike 0 (dips East) at 45 deg: 1 m down per metre east.
-        line = [(0.0, 0.0), (0.0, 100.0)]
-        z = ip.line_surface(np.array([10.0, -10.0, 0.0]), np.array([50.0, 50.0, 500.0]),
-                            line, 100.0, 0.0, 45.0)
-        np.testing.assert_allclose(z[:2], [90.0, 110.0])
-        self.assertTrue(np.isnan(z[2]))
-        with self.assertRaises(ValueError):
-            ip.line_surface(0.0, 0.0, [(0, 0), (0, 10), (1, 5)], 0.0, 0.0, 45.0)
 
 
 class TestImportAndDock(unittest.TestCase):
@@ -214,7 +155,7 @@ class TestImportAndDock(unittest.TestCase):
     def test_dock_runs_every_new_option_and_reloads(self):
         from qgis.gui import QgsMapCanvas
 
-        from geol_route_mapper.core import structure_modeler as sm
+        from geol_route_mapper.core import trials as trials_mod
         from geol_route_mapper.ui import main_dock
 
         project = QgsProject.instance()
@@ -238,14 +179,13 @@ class TestImportAndDock(unittest.TestCase):
             dock._on_run_structure_model()
             self.assertTrue(errors and "作成・保存" in errors[-1][1], errors)
             name = sorted(os.listdir(trials))[-1]
-            return sm.load_trial_json(os.path.join(trials, name))
+            return trials_mod.load_trial_json(os.path.join(trials, name))
 
         def layers_of(data):
             group = project.layerTreeRoot().findGroup(data["group_name"])
             return {n.layer().name().split("_Trial")[0]: n.layer() for n in group.findLayers()}
 
-        with patch.object(main_dock, "notify_user", record), patch.object(
-            main_dock, "default_trials_dir", lambda: trials
+        with patch_ui("notify_user", record), patch_ui("default_trials_dir", lambda: trials
         ):
             # Planar model with range, elevation limits and intersection points.
             dock.pl_attitude.setText("EW 20S")
@@ -255,39 +195,21 @@ class TestImportAndDock(unittest.TestCase):
             dock.pl_y0.setValue(500)
             dock.pl_z0.setValue(280)
             dock._set_extent((QgsRectangle(200, 200, 800, 800), "EPSG:32654"))
-            dock.rg_min_check.setChecked(True)
-            dock.rg_min.setValue(250)
-            dock.rg_max_check.setChecked(True)
-            dock.rg_max.setValue(350)
-            dock.rg_points.setChecked(True)
             data = run()
             layers = layers_of(data)
-            self.assertEqual(len(layers), 4, layers)
+            self.assertEqual(len(layers), 3, layers)
             for name, layer in layers.items():
                 self.assertGreater(layer.featureCount(), 0, name)
                 extent = layer.extent()
                 self.assertGreaterEqual(extent.xMinimum(), 199.9, name)
                 self.assertLessEqual(extent.xMaximum(), 800.1, name)
-            contours = next(v for k, v in layers.items() if k.startswith("Stratum"))
-            levels = [f["STRAT_ELEV"] for f in contours.getFeatures()]
-            self.assertTrue(levels and 250 <= min(levels) and max(levels) <= 350, levels)
 
             # Reload restores the settings.
             dock._set_extent(None)
-            dock.rg_points.setChecked(False)
             dock._apply_trial_data_to_ui(data)
             self.assertIsNotNone(dock._extent)
-            self.assertTrue(dock.rg_points.isChecked())
             dock._execute_structure_trial(dem, data, save_json=False)
             dock._set_extent(None)
-            for check in (dock.rg_min_check, dock.rg_max_check, dock.rg_points):
-                check.setChecked(False)
-
-            # Drawn line.
-            dock._set_line([[100.0, 500.0], [500.0, 540.0], [900.0, 500.0]], "EPSG:32654")
-            data = run()
-            self.assertEqual(len(data["params"]["line_xy"]), 3)
-            dock._set_line(None, None)
 
             # Import from points, then both new curved methods.
             points = self._point_layer(
@@ -301,17 +223,10 @@ class TestImportAndDock(unittest.TestCase):
                 dock._on_import_outcrops()
             self.assertEqual(dock._read_curved_rows(True)[1][1][3:], (90.0, 30.0))
             dock.st_radio_curved.setChecked(True)
-            for method, key, value in (
-                ("two_point_hermite", "alpha", 0.5),
-                ("hermite_rbf", "rbf_sigma", 1.5),
-            ):
-                index = dock.cv_method_combo.findData(method)
-                dock.cv_method_combo.setCurrentIndex(index)
-                (dock.cv_alpha if key == "alpha" else dock.cv_sigma).setValue(value)
-                data = run()
-                self.assertEqual(data["params"][key], value)
-                dock._apply_trial_data_to_ui(data)
-                dock._execute_structure_trial(dem, data, save_json=False)
+            data = run()
+            self.assertEqual(data["params"]["interpolation"], "dip_constrained")
+            dock._apply_trial_data_to_ui(data)
+            dock._execute_structure_trial(dem, data, save_json=False)
 
             # A combined notation typed into the strike column only.
             from qgis.PyQt.QtWidgets import QTableWidgetItem

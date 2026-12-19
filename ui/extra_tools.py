@@ -39,9 +39,7 @@ from qgis.gui import QgsMapCanvas, QgsRubberBand
 
 from ..core import trial_groups
 from ..core.azimuth import azimuth_correction, corrected_params
-from ..core.gempy_export import write_gempy_csv
 from ..core.outcrop_points import trial_outcrops
-from ..core.plane_fit import draw_stereonet, fit_plane
 from ..core.utils import log_error, notify_user
 
 TRIAL_KEY = "geol_route_mapper/trial"
@@ -54,7 +52,6 @@ _ERROR_FIELD_STYLE = ERROR_FIELD_STYLE
 _ERROR_WIDGET_RULES = (
     (re.compile(r"入力DEMを選択"), ("dem_combo",)),
     (re.compile(r"基準露頭の緯度・経度"), ("pl_lat", "pl_lon")),
-    (re.compile(r"下限が上限を超えています"), ("rg_min", "rg_max")),
     (
         re.compile(
             r"露頭を入力|露頭が 1 点以上|3 点以上の位置|走向・傾斜のある露頭をちょうど 2 点|2 露頭の位置が同じ"
@@ -142,41 +139,8 @@ class ExtraToolsMixin:
     """Methods mixed into the dock widget."""
 
     # -- export layer choice ----------------------------------------------
-    def _export_candidates(self):
-        root = QgsProject.instance().layerTreeRoot()
-        return [
-            node.layer()
-            for node in root.findLayers()
-            if node.isVisible() and isinstance(node.layer(), QgsVectorLayer)
-        ]
 
-    def _export_layers(self):
-        """Visible vector layers that were not unticked."""
-        return [layer for layer in self._export_candidates() if layer.id() not in self._export_skip]
 
-    def _choose_export_layers(self):
-        layers = self._export_candidates()
-        dialog = QDialog(self)
-        dialog.setWindowTitle("出力するレイヤ")
-        column = QVBoxLayout(dialog)
-        column.addWidget(QLabel("表示中のベクタレイヤから、出力するものを選びます。", dialog))
-        listing = QListWidget(dialog)
-        for layer in layers:
-            item = QListWidgetItem(layer.name(), listing)
-            item.setData(Qt.UserRole, layer.id())
-            item.setCheckState(Qt.Unchecked if layer.id() in self._export_skip else Qt.Checked)
-        column.addWidget(listing)
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, dialog)
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        column.addWidget(buttons)
-        if dialog.exec_() != QDialog.Accepted:
-            return
-        self._export_skip = {
-            listing.item(i).data(Qt.UserRole)
-            for i in range(listing.count())
-            if listing.item(i).checkState() != Qt.Checked
-        }
 
     # -- GemPy export ------------------------------------------------------
     def _entered_outcrops(self):
@@ -196,87 +160,7 @@ class ExtraToolsMixin:
         correction = azimuth_correction(self.st_declination.value(), x, y, self._require_model_crs())
         return trial_outcrops({"mode": mode, "params": corrected_params(mode, params, correction)})
 
-    def _on_export_gempy(self):
-        folder = self.ex_geojson_dir.text().strip()
-        if not folder:
-            notify_user(self.iface, "GeolRouteMapper", "出力先フォルダを指定してください。")
-            return
-        name, ok = QInputDialog.getText(
-            self, "GemPy 用の出力", "地層名:", text=self.st_model_name.currentText()
-        )
-        if not ok:
-            return
-        try:
-            crs = self._require_model_crs()
-            stem = re.sub(r"[^\w\-]+", "_", name.strip()) or "gempy"
-            _, _, measured = write_gempy_csv(self._entered_outcrops(), folder, name, stem)
-        except FileExistsError:
-            notify_user(
-                self.iface, "GeolRouteMapper",
-                "同じ地層名のファイルがあります。地層名か出力先を変えてください。", level=Qgis.Warning,
-            )
-            return
-        except (ValueError, OSError) as exc:
-            notify_user(self.iface, "GeolRouteMapper", f"GemPy 出力: {exc}", level=Qgis.Warning)
-            return
-        notify_user(
-            self.iface, "GeolRouteMapper",
-            f"GemPy 用の CSV を出力しました（方位は座標北基準の傾斜方向、{crs.authid() or 'DEM の座標系'}、"
-            f"姿勢 {measured} 件）。逆転層の polarity は手で直してください。",
-            level=Qgis.Success, duration=8,
-        )
-
     # -- best-fit plane and stereonet --------------------------------------
-    def _on_fit_plane(self):
-        try:
-            points, attitudes = self._read_curved_rows()
-            result = fit_plane(points) if len(points) >= 3 else None
-            if result is None and not attitudes:
-                raise ValueError("3 点以上の位置と標高か、走向・傾斜を入力してください。")
-        except ValueError as exc:
-            notify_user(self.iface, "GeolRouteMapper", f"面の計算: {exc}", level=Qgis.Warning)
-            return
-        dialog = QDialog(self)
-        dialog.setWindowTitle("点から面を求める / ステレオネット")
-        dialog.resize(520, 560)
-        column = QVBoxLayout(dialog)
-        text = "3 点未満のため、面は計算していません。"
-        if result is not None:
-            text = (
-                f"{len(points)} 点に合う面: 走向 {result['strike']:.1f}°（座標北、右手則）、"
-                f"傾斜 {result['dip']:.1f}°、面からのずれ RMS {result['rms']:.1f} m。"
-            )
-            if result["planarity"] < 0.1:
-                text += " 点が直線に近いため、傾きは信頼できません。"
-            text += " 同じ地層面の上の点であることが前提です。"
-        label = QLabel(text, dialog)
-        label.setWordWrap(True)
-        label.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        column.addWidget(label)
-        try:
-            from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
-            from matplotlib.figure import Figure
-
-            # Entered strikes are shown on grid north, like the fitted plane.
-            x, y = points[0][:2]
-            correction = azimuth_correction(
-                self.st_declination.value(), x, y, self._require_model_crs()
-            )
-            figure = Figure(figsize=(4.5, 4.5), tight_layout=True)
-            draw_stereonet(
-                figure.add_subplot(111),
-                [((a[3] + correction) % 360.0, a[4]) for a in attitudes],
-                None if result is None else (result["strike"], result["dip"]),
-            )
-            column.addWidget(FigureCanvasQTAgg(figure), 1)
-            column.addWidget(QLabel("等面積、下半球。黒: 入力した姿勢と極。赤の破線: 点から求めた面。", dialog))
-        except Exception as exc:  # matplotlib missing or broken
-            log_error("Stereonet failed", exc)
-        buttons = QDialogButtonBox(QDialogButtonBox.Close, dialog)
-        buttons.rejected.connect(dialog.reject)
-        column.addWidget(buttons)
-        dialog.show()
-        self._fit_dialog = dialog
 
     # -- preview before import ---------------------------------------------
     def _confirm_import(self, outcrops, skipped, source_crs, fields):
@@ -357,17 +241,16 @@ class ExtraToolsMixin:
         self._restore_boundary_colors()
         legend = []
         root = QgsProject.instance().layerTreeRoot()
-        for trials in trial_groups.list_trials(root).values():
-            for group in trials:
-                shown = group.name() in names
-                group.setItemVisibilityChecked(shown)
-                if shown:
-                    color = COMPARE_COLORS[len(legend) % len(COMPARE_COLORS)]
-                    self._paint_boundary(group, color)
-                    self._painted.add(group.name())
-                    legend.append(f'<span style="color:{color}">■</span> {group.name()}')
-                    if group.parent() is not None:
-                        group.parent().setItemVisibilityChecked(True)
+        for group in trial_groups.list_trials(root):
+            shown = group.name() in names
+            group.setItemVisibilityChecked(shown)
+            if shown:
+                color = COMPARE_COLORS[len(legend) % len(COMPARE_COLORS)]
+                self._paint_boundary(group, color)
+                self._painted.add(group.name())
+                legend.append(f'<span style="color:{color}">■</span> {group.name()}')
+                if group.parent() is not None:
+                    group.parent().setItemVisibilityChecked(True)
         self.st_compare_legend.setText("<br>".join(legend))
 
     def _end_comparison(self):
@@ -469,14 +352,6 @@ class ExtraToolsMixin:
             QgsProject.instance(),
         )
 
-    def _show_section_line(self, vertices, authid):
-        band = self._band("_section_band", QgsWkbTypes.LineGeometry, "#000000")
-        if band is None or not vertices or not authid:
-            return
-        transform = self._to_canvas(authid)
-        for x, y in vertices:
-            band.addPoint(transform.transform(QgsPointXY(x, y)))
-
     def _show_range_band(self, *_):
         band = self._band("_range_band", QgsWkbTypes.PolygonGeometry, "#7B1FA2")
         if band is None or self._extent is None or not self.isVisible():
@@ -491,7 +366,6 @@ class ExtraToolsMixin:
 
     def _clear_bands(self):
         for attribute, geometry_type in (
-            ("_section_band", QgsWkbTypes.LineGeometry),
             ("_range_band", QgsWkbTypes.PolygonGeometry),
         ):
             band = getattr(self, attribute, None)
@@ -499,53 +373,3 @@ class ExtraToolsMixin:
                 band.reset(geometry_type)
 
     # -- preview of the two-outcrop curve ----------------------------------
-    def _on_preview_curve(self):
-        """Section through the two outcrops for the current method and settings."""
-        from ..core.busk import busk_surface
-        from ..core.interpolation import two_point_surface
-
-        method = self.cv_method_combo.currentData()
-        try:
-            outcrops = self._entered_outcrops()
-            if len(outcrops) != 2 or any(o[3] is None for o in outcrops):
-                raise ValueError("走向・傾斜のある露頭をちょうど 2 点入力してください。")
-            a, b = outcrops
-            length = math.hypot(b[0] - a[0], b[1] - a[1])
-            if not length:
-                raise ValueError("2 露頭の位置が同じです。")
-            import numpy as np
-            from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
-            from matplotlib.figure import Figure
-
-            t = np.linspace(-0.25, 1.25, 300)
-            xs, ys = a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])
-            if method == "busk_arc":
-                curves = [("円弧法", busk_surface(xs, ys, outcrops))]
-            elif method == "hermite_rbf":
-                from ..core.interpolation import fit_hermite_rbf
-
-                surface = fit_hermite_rbf(outcrops, self.cv_sigma.value(), 1.0e-8)
-                curves = [(f"σ={self.cv_sigma.value():.2f}", surface(xs, ys))]
-            else:
-                alphas = sorted({0.1, round(self.cv_alpha.value(), 3), 0.6})
-                curves = [
-                    (f"α={alpha:g}", two_point_surface(xs, ys, outcrops, alpha)) for alpha in alphas
-                ]
-        except Exception as exc:
-            notify_user(self.iface, "GeolRouteMapper", f"曲線の確認: {exc}", level=Qgis.Warning)
-            return
-        dialog = QDialog(self)
-        dialog.setWindowTitle("2 露頭を結ぶ断面の形")
-        dialog.resize(640, 420)
-        column = QVBoxLayout(dialog)
-        figure = Figure(figsize=(6.0, 3.6), tight_layout=True)
-        axes = figure.add_subplot(111)
-        for name, values in curves:
-            axes.plot(t * length, values, label=name)
-        axes.plot([0, length], [a[2], b[2]], "ko")
-        axes.set_xlabel("distance from outcrop 1 (m)")
-        axes.set_ylabel("elevation (m)")
-        axes.legend()
-        column.addWidget(FigureCanvasQTAgg(figure))
-        dialog.show()
-        self._preview_dialog = dialog

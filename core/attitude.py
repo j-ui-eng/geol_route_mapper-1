@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 """Attitude notations: Japanese quadrant style, signed-dip style, and RHR.
 
-Magnetic declination is not applied; input values must already be corrected.
+These functions only convert notation. Magnetic declination and grid convergence are
+applied later by `azimuth.azimuth_correction` (declination box in the panel; 0 for a
+corrected clinometer).
 """
 
 import math

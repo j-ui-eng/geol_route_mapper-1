@@ -19,7 +19,7 @@
 
 2. **地質構造モデリング・仮説比較（`core/structure_modeler.py`）**
    - **平面モデル（単斜構造）**: 基準露頭 $(x_0, y_0, z_0)$ と右手法則（RHR：傾斜方向を右手に見て北 0° 時計回り `0–360°`、傾斜角 `0–90°`）の走向・傾斜から地層標高ラスタ $Z_{\text{stratum}}$ を生成します（水平・垂直層のガード付き）。
-   - **曲面モデル（褶曲・複数露頭）**: 各露頭の走向・傾斜（法線ベクトル勾配）を制約に組み込んだ**傾斜制約付き加重最小二乗補間**（`create_dip_constrained_stratum_raster`）と、座標ベースの `scipy.interpolate.Rbf`（`thin_plate`, `multiquadric`, `cubic`, `linear`）を選択できます。
+   - **曲面モデル（褶曲・複数露頭）**: 各露頭の走向・傾斜（法線ベクトル勾配）を制約に組み込んだ**傾斜制約付き補間**（`create_dip_constrained_stratum_raster`）です。標高だけで補間する手法はありません。
    - 地層等高線および地質境界線（$\Delta Z = Z_{\text{terrain}} - Z_{\text{stratum}} = 0$）を作図し、2 点測線に沿った断面データ抽出関数（`extract_cross_section_profile()`）も備えています。
    - 選択中の仮説の**断面プロファイル**（地表・地層面・ΔZ=0 の交点）を、測線の 2 点（座標入力または地図上クリック）から Matplotlib で表示し、CSV に保存できます。
    - 実行ごとに `Trial_NN_<model name>` グループを作成し、ラジオボタンによる排他的表示切替と `geol_trials/trial_NN.json` への自動保存・再読込（再描画）を行います。

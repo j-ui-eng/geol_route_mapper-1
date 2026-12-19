@@ -6,6 +6,7 @@ import json
 import math
 import os
 import tempfile
+from dataclasses import dataclass
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -31,7 +32,9 @@ from qgis.PyQt.QtGui import QColor
 
 from .contour_input import with_exact_range
 from .gsi_roads import fetch_gsi_roads
+from .persistence import persist_layers, unused_path
 from .road_credit import set_credit
+from .timing import StepClock
 from .utils import log_error, log_info, notify_user, resolve_algorithm_id
 
 OVERPASS_ENDPOINTS = (
@@ -50,29 +53,8 @@ LEGACY_BASEMAP_GROUP_NAMES = (
     "ベースマップ_沢・道入り",
 )
 
-# name -> (stream colour, road colour)
-LINE_PRESETS = {
-    "標準（青・赤）": ("#0050FF", "#E60000"),
-    "淡色": ("#5B9BD5", "#E57373"),
-    "濃色（青・橙）": ("#0030A0", "#E06C00"),
-    "色覚に配慮": ("#0072B2", "#D55E00"),
-}
 DEFAULT_LINE_OPACITY = 0.4  # 60 % transparent
 
-# name -> contour colour; the first one is the default. All stay readable as
-# label text on a white buffer.
-CONTOUR_COLOURS = {
-    "黒": "#000000",
-    "濃灰": "#404040",
-    "灰": "#808080",
-    "茶": "#8B5A2B",
-    "焦茶": "#5C3A1E",
-    "黄土": "#B8732E",
-    "赤茶": "#A0392E",
-    "緑": "#2E7D32",
-    "紺": "#1F3A68",
-    "紫": "#6A3D9A",
-}
 
 LOCAL_ROAD_FILE_FILTER = (
     "Vector Files (*.geojson *.json *.gml *.gpkg *.shp *.fgb);;All Files (*)"
@@ -831,52 +813,87 @@ def create_basemap_groups(
     return group
 
 
-def apply_line_style(preset, opacity, project=None):
-    """Recolour the basemap's streams and roads in place; returns the layer count."""
-    stream_colour, road_colour = LINE_PRESETS[preset]
-    group = (project or QgsProject.instance()).layerTreeRoot().findGroup(BASEMAP_GROUP_NAME)
-    if group is None:
-        return 0
-    changed = 0
-    for node in group.findLayers():
-        layer = node.layer()
-        if layer is None:
-            continue
-        if layer.name().startswith("Streams"):
-            colour = stream_colour
-        elif layer.name().startswith("Roads"):
-            colour = road_colour
-        else:
-            continue
-        renderer = layer.renderer().clone()
-        renderer.symbol().setColor(QColor(colour))
-        layer.setRenderer(renderer)
-        layer.setOpacity(opacity)
-        layer.triggerRepaint()
-        changed += 1
-    return changed
+@dataclass
+class BasemapOptions:
+    """What the basemap contains. Everything else uses the default style."""
+
+    contour_interval: float = 10.0
+    index_interval: float = 50.0
+    label_mode: str = LABEL_INDEX
+    extract_streams: bool = True
+    stream_area_ha: float = 25.0
+    stream_min_slope: float = 2.0
+    hillshade: bool = False
+    fetch_roads: bool = True
+    prefer_gsi: bool = True
 
 
-def apply_contour_colour(name, project=None):
-    """Recolour the basemap's contour lines and elevation labels in place."""
-    colour = QColor(CONTOUR_COLOURS[name])
-    group = (project or QgsProject.instance()).layerTreeRoot().findGroup(BASEMAP_GROUP_NAME)
-    if group is None:
-        return
-    for node in group.findLayers():
-        layer = node.layer()
-        if layer is None or not layer.name().startswith("Contours"):
-            continue
-        renderer = layer.renderer().clone()
-        for rule in renderer.rootRule().children():
-            rule.symbol().setColor(colour)
-        layer.setRenderer(renderer)
-        if layer.labeling() is not None:
-            labeling = layer.labeling().clone()
-            for rule in labeling.rootRule().children():
-                settings = rule.settings()
-                text_format = settings.format()
-                text_format.setColor(colour)
-                settings.setFormat(text_format)
-            layer.setLabeling(labeling)
-        layer.triggerRepaint()
+@dataclass
+class BasemapResult:
+    roads_missing: bool = False
+    stream_error: str = ""
+    timing: str = ""
+
+
+def generate_basemap(proj_dem, options, folder, iface=None, road_picker=None):
+    """Make the basemap layers for a metre-based DEM and register the ``Basemap`` group.
+
+    ``road_picker`` returns a local road file path ("" when the user cancels, which
+    only skips the roads). Streams and roads may fail without losing the rest.
+    """
+    clock = StepClock()
+    os.makedirs(folder, exist_ok=True)
+    contours = generate_contours(
+        proj_dem,
+        interval=options.contour_interval,
+        index_interval=options.index_interval,
+        label_mode=options.label_mode,
+    )
+    clock.lap("等高線")
+    streams, stream_error = None, ""
+    if options.extract_streams:
+        try:
+            streams = extract_streams(
+                proj_dem,
+                threshold=area_ha_to_cells(proj_dem, options.stream_area_ha),
+                min_slope=options.stream_min_slope,
+            )
+        except Exception as exc:  # the rest of the basemap is still useful
+            log_error("Stream extraction failed", exc)
+            stream_error = f"沢は抽出できませんでした: {exc} "
+    clock.lap("沢")
+    hillshade = (
+        generate_hillshade(
+            proj_dem, opacity=0.40, output_path=unused_path(folder, "hillshade", ".tif")
+        )
+        if options.hillshade
+        else None
+    )
+    clock.lap("陰影起伏")
+    roads = None
+    if options.fetch_roads:
+        roads = fetch_osm_roads(
+            proj_dem,
+            timeout=15,
+            iface=iface,
+            fallback_file_picker=road_picker,
+            gsi_fallback=True,
+            prefer_gsi=options.prefer_gsi,
+        )
+    clock.lap("道路")
+    saved = {
+        layer.name(): layer for layer in persist_layers([contours, streams, roads], folder, "basemap")
+    }
+    contours, streams, roads = (
+        None if layer is None else saved.get(layer.name()) for layer in (contours, streams, roads)
+    )
+    create_basemap_groups(
+        contours, stream_layer=streams, road_layer=roads, hillshade_layer=hillshade
+    )
+    clock.lap("保存と表示")
+    log_info(f"Basemap timing: {clock.text()}")
+    return BasemapResult(
+        roads_missing=options.fetch_roads and roads is None,
+        stream_error=stream_error,
+        timing=clock.text(),
+    )

@@ -14,13 +14,10 @@ from qgis.core import (
 )
 
 from . import trial_groups
-from .alpha_overlay import OVERLAY_ALPHAS
 from .exporter import export_layers_to_vector, export_to_mbtiles
 from .persistence import outputs_dir
-from .profile_plot import write_profile_csv
-from .review import save_review as _save_review
 from .road_credit import credits_of, write_mbtiles_attribution
-from .structure_modeler import default_trials_dir, extract_path_profile, load_trial_json
+from .trials import default_trials_dir, load_trial_json
 from .utils import ensure_projected_dem
 
 
@@ -103,16 +100,18 @@ class GeolRouteMapperAPI:
         """Return existing model groups, trial names, and the active trial name."""
         dock = self._dock()
         root = QgsProject.instance().layerTreeRoot()
-        models = {
-            model: [group.name() for group in groups]
-            for model, groups in trial_groups.list_trials(root).items()
-        }
-        return {"active_trial": dock._active_trial, "models": models}
+        trials = [group.name() for group in trial_groups.list_trials(root)]
+        return {"active_trial": dock._active_trial, "trials": trials}
 
     def get_state(self):
         """Return current GeolRouteMapper panel state, available DEMs, and trials."""
         dock = self._dock()
-        state = dock._review_state()
+        layer = dock.dem_combo.currentLayer()
+        state = {
+            "tab": dock.tabs.tabText(dock.tabs.currentIndex()),
+            "dem": None if layer is None else layer.name(),
+            "active_trial": dock._active_trial,
+        }
         dems = [
             {"id": l.id(), "name": l.name(), "crs": l.crs().authid()}
             for l in QgsProject.instance().mapLayers().values()
@@ -134,14 +133,12 @@ class GeolRouteMapperAPI:
             "generate_basemap(...)": "Generate contours, hillshade, streams, and roads",
             "run_planar_model(...)": "Run planar stratum model (x0/y0 or lat/lon, z0, strike_deg, dip_deg)",
             "run_curved_model(...)": "Run curved stratum model (thin_plate, dip_constrained, two_point_hermite, busk_arc, hermite_rbf, etc.)",
-            "list_trials()": "List Model_* groups, Trial_* names, and active_trial",
+            "list_trials()": "List Trial_* names and the active trial",
             "select_trial(trial_name)": "Exclusively show a trial group on the map",
             "delete_trial(trial_name)": "Remove a trial group from the map (keeps JSON)",
             "load_trial_json(json_path, dem=None)": "Load and redraw a saved trial JSON",
-            "extract_profile(x1, y1, x2, y2, ...)": "Extract cross-section profile and optionally save CSV",
-            "export_vector(output_dir, driver='GeoJSON')": "Export visible vector layers to GeoJSON or FlatGeobuf",
+            "export_vector(output_dir, layers, driver='GeoJSON')": "Export the named vector layers to GeoJSON or FlatGeobuf",
             "export_mbtiles(output_path, ...)": "Export visible layers to offline MBTiles",
-            "save_review(comment='')": "Save a review record snapshot under <project>_geol/review/",
         }
 
     def generate_basemap(
@@ -204,9 +201,6 @@ class GeolRouteMapperAPI:
         dem_layer,
         contour_interval=None,
         declination_west_deg=None,
-        elev_min=None,
-        elev_max=None,
-        intersections=None,
         extent=None,
         crs=None,
     ):
@@ -214,14 +208,6 @@ class GeolRouteMapperAPI:
             dock.st_contour_interval.setValue(float(contour_interval))
         if declination_west_deg is not None:
             dock.st_declination.setValue(float(declination_west_deg))
-        if elev_min is not None:
-            dock.rg_min_check.setChecked(True)
-            dock.rg_min.setValue(float(elev_min))
-        if elev_max is not None:
-            dock.rg_max_check.setChecked(True)
-            dock.rg_max.setValue(float(elev_max))
-        if intersections is not None:
-            dock.rg_points.setChecked(bool(intersections))
         if extent is not None:
             rect = self._to_rect(extent)
             authid = crs or dem_layer.crs().authid()
@@ -240,9 +226,6 @@ class GeolRouteMapperAPI:
         lon=None,
         contour_interval=None,
         declination_west_deg=None,
-        elev_min=None,
-        elev_max=None,
-        intersections=None,
         extent=None,
         crs=None,
         save_json=True,
@@ -257,9 +240,6 @@ class GeolRouteMapperAPI:
             dem_layer,
             contour_interval=contour_interval,
             declination_west_deg=declination_west_deg,
-            elev_min=elev_min,
-            elev_max=elev_max,
-            intersections=intersections,
             extent=extent,
             crs=crs,
         )
@@ -302,17 +282,10 @@ class GeolRouteMapperAPI:
         self,
         dem=None,
         model_name=None,
-        interpolation="thin_plate",
         control_points=None,
         outcrop_attitudes=None,
         contour_interval=None,
-        alpha=None,
-        rbf_sigma=None,
-        overlay=False,
         declination_west_deg=None,
-        elev_min=None,
-        elev_max=None,
-        intersections=None,
         extent=None,
         crs=None,
         save_json=True,
@@ -326,21 +299,12 @@ class GeolRouteMapperAPI:
             dem_layer,
             contour_interval=contour_interval,
             declination_west_deg=declination_west_deg,
-            elev_min=elev_min,
-            elev_max=elev_max,
-            intersections=intersections,
             extent=extent,
             crs=crs,
         )
 
-        require_att = interpolation in (
-            "dip_constrained",
-            "two_point_hermite",
-            "hermite_rbf",
-            "busk_arc",
-        )
         if control_points is None and outcrop_attitudes is None:
-            pts, attitudes = dock._read_curved_rows(require_attitudes=require_att)
+            pts, attitudes = dock._read_curved_rows(require_attitudes=True)
         else:
             attitudes = [list(a) for a in (outcrop_attitudes or [])]
             if control_points is not None:
@@ -354,16 +318,10 @@ class GeolRouteMapperAPI:
             "mode": "curved",
             "contour_interval": dock.st_contour_interval.value(),
             "params": {
-                "interpolation": interpolation,
+                "interpolation": "dip_constrained",
                 "control_points": pts,
                 "outcrop_attitudes": attitudes,
-                "alpha": float(alpha) if alpha is not None else dock.cv_alpha.value(),
-                "rbf_sigma": float(rbf_sigma) if rbf_sigma is not None else dock.cv_sigma.value(),
-                "regularization": 1.0e-8,
             },
-            "alpha_overlay": list(OVERLAY_ALPHAS)
-            if interpolation == "two_point_hermite" and overlay
-            else [],
             "style": {"boundary_color": "#D32F2F", "contour_color": "#7B1FA2"},
         }
         dock._add_range_settings(trial_data, dem_layer)
@@ -374,7 +332,7 @@ class GeolRouteMapperAPI:
             "group_name": group_name,
             "active_trial": dock._active_trial,
             "mode": "curved",
-            "interpolation": interpolation,
+            "interpolation": "dip_constrained",
         }
 
     def select_trial(self, trial_name):
@@ -408,58 +366,27 @@ class GeolRouteMapperAPI:
         dock._apply_trial_data_to_ui(trial_data)
         return {"group_name": group_name, "mode": trial_data.get("mode")}
 
-    def extract_profile(
-        self,
-        x1,
-        y1,
-        x2,
-        y2,
-        trial_name=None,
-        num_samples=200,
-        crs=None,
-        save_csv_path=None,
-    ):
-        """Extract terrain and stratum elevation profile along a section line."""
+    def export_vector(self, output_dir, layers, driver="GeoJSON"):
+        """Export the named vector layers (layer objects, IDs or names) to GeoJSON or FlatGeobuf."""
+        if not layers:
+            raise ValueError("Name the vector layers to export.")
         dock = self._dock()
-        group = trial_name or dock._active_trial_group()
-        record = dock._profile_source(group)
-        if record is None:
-            raise ValueError(f"No stratum raster available for trial '{group}'.")
-
-        p1 = QgsPointXY(float(x1), float(y1))
-        p2 = QgsPointXY(float(x2), float(y2))
-        if crs:
-            src = QgsCoordinateReferenceSystem(crs)
-            dst = QgsCoordinateReferenceSystem(record["crs"])
-            if src.isValid() and dst.isValid() and src != dst:
-                xform = QgsCoordinateTransform(src, dst, QgsProject.instance())
-                p1 = xform.transform(p1)
-                p2 = xform.transform(p2)
-
-        vertices = [(p1.x(), p1.y()), (p2.x(), p2.y())]
-        profile = extract_path_profile(record["dem"], record["stratum"], vertices, int(num_samples))
-        if save_csv_path:
-            write_profile_csv(save_csv_path, profile)
-        return {
-            "trial": group,
-            "samples": len(profile.get("distance", [])),
-            "crossings": profile.get("crossings", []),
-            "csv_path": save_csv_path,
-        }
-
-    def export_vector(self, output_dir, driver="GeoJSON"):
-        """Export visible vector layers to GeoJSON or FlatGeobuf."""
-        dock = self._dock()
-        visible = dock._export_layers()
-        if not visible:
-            raise ValueError("No visible vector layers to export.")
-        paths = export_layers_to_vector(
-            visible,
+        project = QgsProject.instance()
+        selected = []
+        for item in layers:
+            layer = item if isinstance(item, QgsMapLayer) else project.mapLayer(item)
+            if layer is None:
+                found = project.mapLayersByName(str(item))
+                layer = found[0] if found else None
+            if layer is None:
+                raise ValueError(f"Layer not found: {item}")
+            selected.append(layer)
+        return export_layers_to_vector(
+            selected,
             output_dir,
             driver_name=driver,
-            stratum_names=dock._stratum_names(visible),
+            stratum_names=dock._stratum_names(selected),
         )
-        return paths
 
     def export_mbtiles(self, output_path, dem=None, extent=None, crs=None, min_zoom=None, max_zoom=None):
         """Export visible map layers to an offline MBTiles archive."""
@@ -485,14 +412,3 @@ class GeolRouteMapperAPI:
             credits_of([n.layer() for n in root.findLayers() if n.isVisible() and n.layer()]),
         )
         return output_path
-
-    def save_review(self, comment=""):
-        """Save a review snapshot (inputs, state, images) under <project>_geol/review/."""
-        dock = self._dock()
-        folder = _save_review(
-            os.path.join(outputs_dir(default_trials_dir()), "review"),
-            str(comment or dock.review_comment.text()),
-            dock._review_state(),
-            dock._review_images(),
-        )
-        return folder
