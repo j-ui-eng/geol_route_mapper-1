@@ -31,7 +31,7 @@ from qgis.core import (
 
 from . import trial_groups
 from .interpolation import check_no_duplicates, outcrops_xy
-from .contour_input import with_exact_range
+from .dem import with_exact_range
 from .persistence import safe_stem
 from .utils import log_error, log_info
 

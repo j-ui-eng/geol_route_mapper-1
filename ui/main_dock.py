@@ -13,7 +13,6 @@ from qgis.PyQt.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from osgeo import gdal
 from qgis.core import (
     Qgis,
     QgsMapLayerProxyModel,
@@ -21,13 +20,11 @@ from qgis.core import (
     QgsRasterLayer,
 )
 from qgis.gui import QgsMapLayerComboBox
-from .area_library import AreaLibraryMixin
 from .extra_tools import ExtraToolsMixin
 from .field_inputs import FieldInputMixin
 from .tab_basemap import BasemapTabMixin
 from .tab_export import ExportTabMixin
 from .tab_model import ModelTabMixin
-from .range_selector import RangeSelector
 from .common import _style_primary
 
 
@@ -50,7 +47,6 @@ from .common import _style_primary
 
 
 class GeolRouteMapperDockWidget(
-    AreaLibraryMixin,
     BasemapTabMixin,
     ExportTabMixin,
     ExtraToolsMixin,
@@ -107,7 +103,6 @@ class GeolRouteMapperDockWidget(
         QgsProject.instance().layersAdded.connect(self._exclude_own_points)
         dem_form = QFormLayout()
         dem_form.addRow("入力DEM:", self.dem_combo)
-        dem_form.addRow("調査範囲:", self._build_area_row(container))
         layout.addLayout(dem_form)
         self.bm_dem_combo = self.st_dem_combo = self.ex_mb_dem_combo = self.dem_combo
         self.tabs = QTabWidget(container)
@@ -161,7 +156,6 @@ class GeolRouteMapperDockWidget(
             form.setRowWrapPolicy(QFormLayout.WrapLongRows)
         self.setWidget(container)
         self._exclude_own_points()
-        self._connect_areas()
 
     @staticmethod
     def _is_dem(layer):

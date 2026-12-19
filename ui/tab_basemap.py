@@ -28,10 +28,10 @@ from ..core.basemap_generator import (
     LABEL_MAIN,
     LABEL_INDEX,
     LABEL_NONE,
-    LOCAL_ROAD_FILE_FILTER,
     BasemapOptions,
     generate_basemap,
 )
+from ..core.roads import LOCAL_ROAD_FILE_FILTER
 from ..core.dem import (
     FILL_DISTANCE_DEFAULT,
     FILL_DISTANCE_MAX,
@@ -130,12 +130,6 @@ class BasemapTabMixin:
         self.bm_label_mode.addItem("なし", LABEL_NONE)
         self.bm_label_mode.setToolTip("等高線に標高の数字を一定間隔で表示します。")
         param_form.addRow("標高ラベル:", self.bm_label_mode)
-
-        self.bm_add_hillshade = QCheckBox(
-            "陰影起伏ラスタを追加（薄く表示。不透明度 18%）", param_box
-        )
-        self.bm_add_hillshade.setChecked(False)
-        param_form.addRow(self.bm_add_hillshade)
 
         vbox.addWidget(param_box)
 
@@ -259,7 +253,6 @@ class BasemapTabMixin:
                 aux_interval=self.bm_aux_interval.value(),
                 aux_enabled=self.bm_aux_enabled.isChecked(),
                 label_mode=self.bm_label_mode.currentData(),
-                hillshade=self.bm_add_hillshade.isChecked(),
                 fetch_roads=self.bm_fetch_roads.isChecked(),
                 prefer_gsi=self.bm_road_source.currentData() == "gsi",
             )

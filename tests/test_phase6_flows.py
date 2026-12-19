@@ -14,7 +14,7 @@ import test_persistence_and_picking as base  # noqa: E402  (starts QGIS)
 from qgis.core import QgsFeature, QgsGeometry, QgsPointXY, QgsProject, QgsVectorLayer  # noqa: E402
 from qgis.PyQt.QtCore import Qt  # noqa: E402
 
-from geol_route_mapper.core import basemap_generator  # noqa: E402
+from geol_route_mapper.core import basemap_generator, roads  # noqa: E402
 
 
 class NoDataClickTest(unittest.TestCase):
@@ -60,7 +60,7 @@ class RoadSkipTest(unittest.TestCase):
 
     def _options(self):
         return basemap_generator.BasemapOptions(
-            hillshade=False, fetch_roads=True
+            fetch_roads=True
         )
 
     def test_basemap_continues_without_roads_when_the_file_picker_is_cancelled(self):
@@ -68,9 +68,9 @@ class RoadSkipTest(unittest.TestCase):
         folder = tempfile.mkdtemp(prefix="geol_base_")
         picker = MagicMock(return_value="")
         with patch.object(
-            basemap_generator, "_query_overpass", side_effect=basemap_generator.OverpassError("down")
+            roads, "_query_overpass", side_effect=roads.OverpassError("down")
         ), patch.object(
-            basemap_generator, "fetch_gsi_roads", side_effect=OSError("offline")
+            roads, "fetch_gsi_roads", side_effect=OSError("offline")
         ):
             result = basemap_generator.generate_basemap(
                 self.dem, self._options(), folder, road_picker=picker
@@ -85,8 +85,8 @@ class RoadSkipTest(unittest.TestCase):
         folder = tempfile.mkdtemp(prefix="geol_base_")
         picker = MagicMock(return_value=os.path.join(folder, "missing.geojson"))
         with patch.object(
-            basemap_generator, "_query_overpass", side_effect=basemap_generator.OverpassError("down")
-        ), patch.object(basemap_generator, "fetch_gsi_roads", side_effect=OSError("x")):
+            roads, "_query_overpass", side_effect=roads.OverpassError("down")
+        ), patch.object(roads, "fetch_gsi_roads", side_effect=OSError("x")):
             result = basemap_generator.generate_basemap(
                 self.dem, self._options(), folder, road_picker=picker
             )

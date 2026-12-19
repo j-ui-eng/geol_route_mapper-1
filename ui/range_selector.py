@@ -67,9 +67,9 @@ class RangeSelector(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         row = QHBoxLayout()
         for text, slot in (
-            ("地図で四角く囲む", lambda: self.pickRequested.emit(self)),
-            ("今の表示範囲を使う", self.use_canvas_extent),
-            ("DEM 全体に戻す", lambda: self.set_extent(None)),
+            ("地図で指定", lambda: self.pickRequested.emit(self)),
+            ("今の表示範囲", self.use_canvas_extent),
+            ("全体", lambda: self.set_extent(None)),
         ):
             button = QPushButton(text, self)
             button.clicked.connect(slot)

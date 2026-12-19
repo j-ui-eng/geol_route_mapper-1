@@ -11,8 +11,8 @@ try:
 except ImportError:
     from tests.test_structure_modeler import _create_v_valley_dem  # noqa: F401
 
-from geol_route_mapper.core import basemap_generator
-from geol_route_mapper.core.gsi_roads import fetch_gsi_roads, tile_range
+from geol_route_mapper.core import roads
+from geol_route_mapper.core.roads import fetch_gsi_roads, tile_range
 
 
 class TestGsiRoads(unittest.TestCase):
@@ -39,8 +39,8 @@ class TestGsiRoads(unittest.TestCase):
 
     def test_download_failure_leaves_the_file_fallback(self):
         dem = MagicMock()
-        with patch.object(basemap_generator, "fetch_gsi_roads", side_effect=OSError("offline")):
-            self.assertIsNone(basemap_generator._gsi_substitute(dem, 5, None))
+        with patch.object(roads, "fetch_gsi_roads", side_effect=OSError("offline")):
+            self.assertIsNone(roads._gsi_substitute(dem, 5, None))
 
 
 if __name__ == "__main__":

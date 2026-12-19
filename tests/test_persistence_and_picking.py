@@ -124,16 +124,15 @@ class TestPersistenceAndPicking(unittest.TestCase):
         messages = []
         with patch_ui("notify_user", lambda *a, **k: messages.append(a[2])
         ), patch.object(basemap_generator, "fetch_osm_roads", lambda *a, **k: None):
-            dock.bm_add_hillshade.setChecked(True)  # off by default
             dock._on_generate_basemap()
             dock._on_generate_basemap()  # regeneration must not overwrite files
         self.assertIn("生成しました", messages[-1])
         folder = os.path.join(self.tmp, "survey_geol")
-        for name in ("basemap.gpkg", "basemap_2.gpkg", "hillshade.tif", "hillshade_2.tif"):
+        for name in ("basemap.gpkg", "basemap_2.gpkg"):
             self.assertTrue(os.path.isfile(os.path.join(folder, name)), name)
         QCoreApplication.processEvents()  # removed layers are dropped later
         made = [l for l in project.mapLayers().values() if l.id() != self.dem.id()]
-        self.assertEqual(len(made), 2)  # contours once, and the hillshade
+        self.assertEqual(len(made), 1)  # contours once; the first run's layer is removed
         for layer in made:
             self.assertTrue(layer.isValid(), layer.name())
             self.assertIn("survey_geol", layer.source())

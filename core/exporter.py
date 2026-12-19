@@ -18,7 +18,7 @@ from qgis.core import (
     QgsWkbTypes,
 )
 
-from .road_credit import credit_of
+from .roads import credit_of
 from .utils import log_error, log_info, resolve_algorithm_id
 
 # QGIS 3.38+ expects QMetaType.Type for QgsField; older versions need QVariant.Type.

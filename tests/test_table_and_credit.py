@@ -19,7 +19,7 @@ except ImportError:
 
 from geol_route_mapper.core.attitude import parse_attitude
 from geol_route_mapper.core.exporter import export_layers_to_vector
-from geol_route_mapper.core.road_credit import (
+from geol_route_mapper.core.roads import (
     credits_of,
     set_credit,
     write_mbtiles_attribution,

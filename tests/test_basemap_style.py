@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Pale grey basemap for black-and-white printing: contours, hillshade, roads."""
+"""Pale grey basemap for black-and-white printing: contours and roads."""
 
 import os
 import shutil
@@ -25,6 +25,7 @@ from qgis.core import (  # noqa: E402
 )
 
 from geol_route_mapper.core import basemap_generator as bg  # noqa: E402
+from geol_route_mapper.core import roads  # noqa: E402
 
 
 def _contour_layer(values):
@@ -99,16 +100,14 @@ class ContourClassTest(unittest.TestCase):
 
 
 class RoadStyleTest(unittest.TestCase):
-    def test_white_cored_casing_line(self):
+    def test_thin_single_line(self):
         layer = QgsVectorLayer("LineString?crs=EPSG:6676", "r", "memory")
-        bg._style_roads(layer)
+        roads.style_roads(layer)
         symbol = layer.renderer().symbol()
-        outer, inner = symbol.symbolLayer(0), symbol.symbolLayer(1)
-        self.assertEqual(symbol.symbolLayerCount(), 2)
-        self.assertEqual((outer.color().name(), round(outer.width(), 2)), ("#666666", 0.9))
-        self.assertAlmostEqual(outer.color().alphaF(), 0.8, places=2)
-        self.assertEqual((inner.color().name(), round(inner.width(), 2)), ("#ffffff", 0.45))
-        self.assertEqual(inner.color().alpha(), 255)
+        self.assertEqual(symbol.symbolLayerCount(), 1)
+        line = symbol.symbolLayer(0)
+        self.assertEqual((line.color().name(), round(line.width(), 2)), ("#555555", 0.35))
+        self.assertAlmostEqual(line.color().alphaF(), 0.9, places=2)
         self.assertEqual(layer.opacity(), 1.0)
 
 
@@ -165,26 +164,39 @@ class GeneratedBasemapTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "計曲線"):
             bg.generate_contours(self.dem, interval=10.0, index_interval=5.0)
 
-    def test_hillshade_is_pale_by_default(self):
-        layer = bg.generate_hillshade(self.dem)
-        self.assertAlmostEqual(layer.renderer().opacity(), 0.18, places=3)
-
-    def test_group_order_roads_contours_hillshade_and_no_streams(self):
-        QgsProject.instance().clear()
-        roads = QgsVectorLayer("LineString?crs=EPSG:32654&field=id:integer", "Roads_OSM", "memory")
+    def test_group_is_roads_over_contours_only_and_on_top(self):
+        project = QgsProject.instance()
+        project.clear()
+        root = project.layerTreeRoot()
+        background = QgsVectorLayer("Point?crs=EPSG:6676", "GSI 淡色地図", "memory")
+        project.addMapLayer(background)  # an existing background layer comes first
+        roads_layer = QgsVectorLayer("LineString?crs=EPSG:32654&field=id:integer", "Roads_OSM", "memory")
         folder = os.path.join(self.tmp, "out")
-        options = bg.BasemapOptions(hillshade=True, fetch_roads=True)
-        with patch.object(bg, "fetch_osm_roads", return_value=roads):
-            result = bg.generate_basemap(self.dem, options, folder)
-        group = QgsProject.instance().layerTreeRoot().findGroup("Basemap")
+        with patch.object(bg, "fetch_osm_roads", return_value=roads_layer):
+            first = bg.generate_basemap(self.dem, bg.BasemapOptions(fetch_roads=True), folder)
+            first_ids = {n.layerId() for n in root.findGroup("Basemap").findLayers()}
+            result = bg.generate_basemap(self.dem, bg.BasemapOptions(fetch_roads=True), folder)
+        self.assertEqual(root.children()[0].name(), "Basemap")  # index 0, above the background
+        group = root.findGroup("Basemap")
         names = [n.layer().name() for n in group.findLayers()]
-        self.assertEqual(len(names), 3, names)
+        self.assertEqual(len(names), 2, names)
         self.assertTrue(names[0].startswith("Roads"), names)
         self.assertTrue(names[1].startswith("Contours"), names)
-        self.assertEqual(names[2], "Hillshade")
-        self.assertFalse(result.roads_missing)
-        self.assertFalse(hasattr(bg, "extract_streams"))
-        self.assertFalse(hasattr(result, "stream_error"))
+        self.assertFalse(result.roads_missing or first.roads_missing)
+        # The first run's layers are not left behind in the project.
+        self.assertTrue(first_ids.isdisjoint(project.mapLayers().keys()))
+        self.assertEqual(len(project.mapLayers()), 3)  # background, roads, contours
+        self.assertFalse(hasattr(bg, "generate_hillshade"))
+        self.assertFalse(hasattr(bg.BasemapOptions(), "hillshade"))
+
+    def test_basemap_goes_to_the_top_when_the_background_was_added_later(self):
+        project = QgsProject.instance()
+        project.clear()
+        contours = bg.generate_contours(self.dem, interval=10.0, index_interval=50.0)
+        bg.create_basemap_groups(contours)
+        project.layerTreeRoot().addGroup("地理院地図")  # added below
+        bg.create_basemap_groups(bg.generate_contours(self.dem, interval=10.0))
+        self.assertEqual([c.name() for c in project.layerTreeRoot().children()], ["Basemap", "地理院地図"])
 
 
 class BasemapPanelTest(unittest.TestCase):

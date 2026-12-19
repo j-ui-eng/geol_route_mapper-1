@@ -16,7 +16,7 @@ from qgis.core import (
 from . import trial_groups
 from .exporter import export_layers_to_vector, export_to_mbtiles
 from .persistence import outputs_dir
-from .road_credit import credits_of, write_mbtiles_attribution
+from .roads import credits_of, write_mbtiles_attribution
 from .trials import default_trials_dir, load_trial_json
 from .utils import ensure_projected_dem
 
@@ -130,7 +130,7 @@ class GeolRouteMapperAPI:
             "set_tab(index)": "Switch tab (0=Basemap, 1=Structure, 2=Export)",
             "set_dem(dem)": "Select input DEM by layer, ID, or name",
             "get_state()": "Return panel inputs, available DEMs, and trials",
-            "generate_basemap(...)": "Generate contours, hillshade, and roads",
+            "generate_basemap(...)": "Generate contours and roads",
             "run_planar_model(...)": "Run planar stratum model (x0/y0 or lat/lon, z0, strike_deg, dip_deg)",
             "run_curved_model(...)": "Run curved stratum model (thin_plate, dip_constrained, two_point_hermite, busk_arc, hermite_rbf, etc.)",
             "list_trials()": "List Trial_* names and the active trial",
@@ -148,7 +148,6 @@ class GeolRouteMapperAPI:
         index_interval=None,
         label_mode=None,
         aux_interval=None,
-        add_hillshade=None,
         fetch_roads=None,
         road_source=None,
         extent=None,
@@ -172,8 +171,6 @@ class GeolRouteMapperAPI:
             dock.bm_aux_enabled.setChecked(bool(aux_interval))
             if aux_interval:
                 dock.bm_aux_interval.setValue(float(aux_interval))
-        if add_hillshade is not None:
-            dock.bm_add_hillshade.setChecked(bool(add_hillshade))
         if fetch_roads is not None:
             dock.bm_fetch_roads.setChecked(bool(fetch_roads))
         if road_source is not None:

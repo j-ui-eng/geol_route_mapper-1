@@ -29,7 +29,7 @@ from ..core.exporter import (
     export_layers_to_vector,
     export_to_mbtiles,
 )
-from ..core.road_credit import (
+from ..core.roads import (
     credits_of,
     write_mbtiles_attribution,
 )

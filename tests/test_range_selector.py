@@ -36,7 +36,7 @@ class TestRange(unittest.TestCase):
         _, dock = self._dock()
         box = dock.bm_range
         texts = [b.text() for b in box.findChildren(QPushButton)]
-        self.assertEqual(texts[:3], ["地図で四角く囲む", "今の表示範囲を使う", "DEM 全体に戻す"])
+        self.assertEqual(texts[:3], ["地図で指定", "今の表示範囲", "全体"])
         self.assertEqual(box.findChildren(QLineEdit), [])  # no coordinate boxes
         self.assertEqual(
             box.label.text(), "対象範囲: DEM 全体（広い場合は範囲を絞ると高速です）"

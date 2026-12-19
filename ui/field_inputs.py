@@ -39,7 +39,6 @@ SAVED_WIDGETS = (
     "bm_aux_enabled",
     "bm_aux_interval",
     "bm_label_mode",
-    "bm_add_hillshade",
     "bm_fetch_roads",
 )
 # Saved elsewhere in the state; listed so that a new project starts clean.
@@ -91,7 +90,6 @@ class FieldInputMixin:
         for selector in self._selectors():
             selector.changed.connect(self._on_input_edited)
         self.st_radio_planar.toggled.connect(self._follow_mode_name)
-        self.area_combo.activated.connect(self._on_input_edited)
         self.cv_table.currentCellChanged.connect(self._show_row_attitude)
         self.cv_table.itemChanged.connect(self._show_row_attitude)
         self.cv_table.installEventFilter(self)
@@ -152,6 +150,9 @@ class FieldInputMixin:
             else:
                 widget.setValue(value)
 
+    def _selectors(self):
+        return self.bm_range, self.ex_range
+
     def _range_state(self):
         return [
             None
@@ -167,14 +168,8 @@ class FieldInputMixin:
         ]
 
     def _restore_ranges(self, ranges):
-        self._applying_area = True  # keep the selected area name
-        try:
-            for selector, item in zip(self._selectors(), ranges):
-                selector.set_extent(
-                    None if item is None else (QgsRectangle(*item[:4]), item[4])
-                )
-        finally:
-            self._applying_area = False
+        for selector, item in zip(self._selectors(), ranges):
+            selector.set_extent(None if item is None else (QgsRectangle(*item[:4]), item[4]))
 
     def _input_state(self):
         return {
@@ -189,7 +184,6 @@ class FieldInputMixin:
                 for spin in (self.pl_x0, self.pl_y0, self.pl_z0, self.pl_strike, self.pl_dip)
             ],
             "declination_west": self.st_declination.value(),
-            "area": self.area_combo.currentText(),
             "road_source": self.bm_road_source.currentData(),
             "widgets": self._widget_values(SAVED_WIDGETS),
             "ranges": self._range_state(),
@@ -238,10 +232,9 @@ class FieldInputMixin:
             for spin in (self.pl_x0, self.pl_y0, self.pl_z0, self.pl_strike):
                 spin.setValue(0.0)
             self.pl_dip.setValue(30.0)
-            # Areas belong to the project being opened.
-            self._reload_areas()
-            self._apply_area(0)
             self._set_widget_values(self._defaults)
+            for selector in self._selectors():
+                selector.set_extent(None)
             self._trial_rasters.clear()
             self._active_trial = None
             self.ex_geojson_dir.clear()
@@ -281,7 +274,6 @@ class FieldInputMixin:
             for spin, value in zip(spins, state["numbers"]):
                 spin.setValue(value)
             self.st_declination.setValue(state["declination_west"])
-            self._select_area(state.get("area", ""))
             self._set_widget_values(state.get("widgets", {}))
             if "ranges" in state:
                 self._restore_ranges(state["ranges"])

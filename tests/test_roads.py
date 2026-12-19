@@ -31,7 +31,7 @@ from qgis.core import (  # noqa: E402
 )
 from processing.core.Processing import Processing  # noqa: E402
 
-from geol_route_mapper.core import basemap_generator as bg  # noqa: E402
+from geol_route_mapper.core import roads as bg  # noqa: E402
 
 
 def _urlopen_returning(payload):

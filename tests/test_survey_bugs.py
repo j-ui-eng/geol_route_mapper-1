@@ -27,7 +27,7 @@ try:
 except ImportError:
     from tests.test_structure_modeler import _create_v_valley_dem  # noqa: F401
 
-from geol_route_mapper.core import attitude, basemap_generator, exporter, utils
+from geol_route_mapper.core import attitude, basemap_generator, exporter, roads, utils
 from geol_route_mapper.core.trial_crs import reproject_trial
 from geol_route_mapper.ui.main_dock import GeolRouteMapperDockWidget
 
@@ -113,8 +113,8 @@ class TestSmallFixes(unittest.TestCase):
             b'{"elements": [], "remark": "runtime error: Query timed out"}'
         )
         with patch("urllib.request.urlopen", return_value=answer):
-            with self.assertRaises(basemap_generator.OverpassError):
-                basemap_generator._query_overpass("q", 1)
+            with self.assertRaises(roads.OverpassError):
+                roads._query_overpass("q", 1)
 
     def test_index_contours_with_a_fractional_interval(self):
         layer = QgsVectorLayer("LineString?field=ELEV:double", "c", "memory")
