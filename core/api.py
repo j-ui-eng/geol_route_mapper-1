@@ -41,7 +41,7 @@ from .basemap_generator import (
 from .dem import FILL_DISTANCE_DEFAULT, FILL_DISTANCE_MAX, check_dem, fill_nodata, nodata_value
 from .exporter import export_layers_to_vector, export_to_mbtiles
 from .geotrail_import import check_schema, import_geotrail_package, read_geotrail_outcrops
-from .outcrop_import import guess_fields, read_outcrops, sample_dem
+from .outcrop_import import PointFile, guess_fields, read_outcrops, sample_dem, shift_to_table_basis
 from .persistence import outputs_dir
 from .roads import credits_of, write_mbtiles_attribution
 from .trials import default_trials_dir, load_trial_json
@@ -157,9 +157,13 @@ OPERATIONS = {
         "errors": ["invalid_argument: 間隔・モード", "road_unavailable: on_road_error='error' で道路なし"],
     },
     "import_outcrops": {
-        "summary": "点レイヤから露頭（x, y, z, 走向, 傾斜）を読み、露頭テーブルに入れる。",
+        "summary": "点レイヤまたは点ファイル（CSV / GPKG / GeoJSON / SHP）から露頭（x, y, z, 走向, 傾斜）を読み、露頭テーブルに入れる。layer か path のどちらかを渡す。",
         "args": {
-            "layer": _arg("layer | id | name", None, "点レイヤ"),
+            "layer": _arg("layer | id | name | None", None, "点レイヤ。path を使うときは None"),
+            "path": _arg("str | None", None, "点ファイルのパス。CSV は UTF-8（BOM 可）か Shift_JIS を自動判別"),
+            "crs": _arg("str | None", None, "path の CSV の座標系（例 EPSG:6676）。None は DEM の座標系。GPKG などは自身の座標系"),
+            "x_field": _arg("str | None", None, "CSV の X（経度）の列。None は列名から推測"),
+            "y_field": _arg("str | None", None, "CSV の Y（緯度）の列。None は列名から推測"),
             "dem": _DEM,
             "strike_field": _arg("str | None", None, "走向の列。None は列名から推測"),
             "dip_field": _arg("str | None", None, "傾斜の列"),
@@ -173,7 +177,7 @@ OPERATIONS = {
         "returns": "outcrops（[x, y, z, strike_deg, dip_deg]、区分の列があれば末尾に kind と label。モデル座標系 m）、imported、skipped_count、skipped（理由）、crs。境界の走向・傾斜は空でよい",
     },
     "import_geotrail": {
-        "summary": "GeoTrail の ZIP・フォルダ・読込済みレイヤから露頭を読む。真北基準なので偏角を 0 にする。",
+        "summary": "GeoTrail の ZIP・フォルダ・読込済みレイヤから露頭を読む。真北基準の走向は、設定中の磁気偏角を足した測定値の基準に換算して表に入れる（偏角は変えない）。",
         "args": {
             "source": _arg("path | layer | id | name", None, "GeoTrail の ZIP かフォルダ、または structures レイヤ"),
             "dem": _DEM,
@@ -182,7 +186,7 @@ OPERATIONS = {
         "returns": "import_outcrops と同じ。overturned（逆転層の数）",
     },
     "run_planar_model": {
-        "summary": "平面モデル。1 露頭の走向・傾斜から地層等高線と境界線を作る。",
+        "summary": "平面モデル。1 露頭の走向・傾斜から地層等高線と境界線を作る。x0/y0/z0/strike_deg/dip_deg を省くと、露頭テーブルの基準露頭（走向・傾斜のある行。種別は境界でも姿勢でもよい）を使う。",
         "args": {
             "dem": _DEM,
             "model_name": _arg("str | None", None, "試行の名前"),
@@ -607,7 +611,7 @@ class GeolRouteMapperAPI:
     @_operation
     def import_outcrops(
         self,
-        layer,
+        layer=None,
         dem=None,
         strike_field=None,
         dip_field=None,
@@ -617,21 +621,44 @@ class GeolRouteMapperAPI:
         fill_table=True,
         kind_field=None,
         label_field=None,
+        path=None,
+        crs=None,
+        x_field=None,
+        y_field=None,
     ):
         dock = self._dock()
         if convention not in CONVENTIONS:
             raise ValueError(f"convention は {CONVENTIONS} のどれかです。")
-        points = self._find_layer(layer, QgsVectorLayer)
+        if (layer is None) == (path is None):
+            raise ValueError("layer か path のどちらか一方を渡してください。")
         dem_layer = self._resolve_dem(dem)
         target = working_crs(dem_layer)
+        args = {
+            "strike_field": strike_field,
+            "dip_field": dip_field,
+            "attitude_field": attitude_field,
+            "elevation_field": elevation_field,
+            "kind_field": kind_field,
+            "label_field": label_field,
+            "convention": convention,
+            "fill_table": fill_table,
+        }
+        if path is None:
+            return self._import_points(dock, self._find_layer(layer, QgsVectorLayer), dem_layer, target, args)
+        with PointFile(path, crs or target.authid(), x_field, y_field) as source:
+            return self._import_points(dock, source.layer, dem_layer, target, args)
+
+    def _import_points(self, dock, points, dem_layer, target, args):
+        """Read ``points`` with the field arguments of ``import_outcrops`` and fill the table."""
         guessed = guess_fields([f.name() for f in points.fields()])
+        attitude_field = args["attitude_field"]
         fields = {
-            "elevation": elevation_field or guessed["elevation"],
-            "strike": strike_field or (None if attitude_field else guessed["strike"]),
-            "dip": dip_field or (None if attitude_field else guessed["dip"]),
+            "elevation": args["elevation_field"] or guessed["elevation"],
+            "strike": args["strike_field"] or (None if attitude_field else guessed["strike"]),
+            "dip": args["dip_field"] or (None if attitude_field else guessed["dip"]),
             "attitude": attitude_field or (guessed["attitude"] if not guessed["strike"] else None),
-            "kind": kind_field or guessed["kind"],
-            "label": label_field or guessed["label"],
+            "kind": args["kind_field"] or guessed["kind"],
+            "label": args["label_field"] or guessed["label"],
         }
         if not fields["strike"] and not fields["attitude"]:
             raise ValueError(
@@ -643,10 +670,10 @@ class GeolRouteMapperAPI:
             points.getFeatures(),
             target,
             fields,
-            convention,
+            args["convention"],
             elevation_of=lambda x, y: sample_dem(dem_layer, x, y, target),
         )
-        if fill_table and outcrops:
+        if args["fill_table"] and outcrops:
             dock._fill_table(outcrops, target)
         result = self._outcrop_result(outcrops, skipped, target, fields=fields)
         if not outcrops:
@@ -675,8 +702,13 @@ class GeolRouteMapperAPI:
         )
         warnings = list(schema_warnings)
         if outcrops:
-            dock.st_declination.setValue(0.0)  # rhr_strike is already true north
-            warnings.append("GeoTrail は真北基準のため、磁気偏角を 0 にしました。")
+            west = dock.st_declination.value()
+            if west:
+                outcrops = shift_to_table_basis(outcrops, west)
+                warnings.append(
+                    f"GeoTrail は真北基準です。磁気偏角（西 {west:g}°）が設定されているため、"
+                    f"走向に +{west:g}° を足して測定値の基準で表に入れました（計算時に補正され真北に戻ります）。"
+                )
             if fill_table:
                 dock._fill_table(outcrops, target)
         if overturned:
@@ -739,8 +771,17 @@ class GeolRouteMapperAPI:
             dock.st_declination.setValue(float(declination_west_deg))
         if lat is not None and lon is not None:
             x0, y0 = dock._latlon_to_xy(float(lat), float(lon), working_crs(dem_layer))
-        elif x0 is None or y0 is None:
-            x0, y0 = dock._planar_origin()
+        given = (x0, y0, z0, strike_deg, dip_deg)
+        if any(value is None for value in given):
+            table = dock._planar_reference()
+            if table is None and any(value is not None for value in given):
+                raise ValueError("x0・y0・z0・strike_deg・dip_deg は、すべて渡すか、すべて省いてください。")
+            if table is None:
+                raise ModelInputError(
+                    "平面の基準にする露頭がありません。",
+                    "露頭テーブルに走向・傾斜のある行を入れるか、x0/y0/z0/strike_deg/dip_deg を渡してください。",
+                )
+            x0, y0, z0, strike_deg, dip_deg = table
         trial_data = {
             "model_name": (model_name or dock.st_model_name.currentText() or "hypothesis").strip(),
             "mode": "planar",
@@ -748,9 +789,9 @@ class GeolRouteMapperAPI:
             "params": {
                 "x0": float(x0),
                 "y0": float(y0),
-                "z0": float(z0) if z0 is not None else dock.pl_z0.value(),
-                "strike_deg": float(strike_deg) if strike_deg is not None else dock.pl_strike.value(),
-                "dip_deg": float(dip_deg) if dip_deg is not None else dock.pl_dip.value(),
+                "z0": float(z0),
+                "strike_deg": float(strike_deg),
+                "dip_deg": float(dip_deg),
             },
             "style": {"boundary_color": "#D32F2F", "contour_color": "#7B1FA2"},
         }
@@ -930,7 +971,7 @@ class GeolRouteMapperAPI:
         group_name = dock._execute_structure_trial(
             dem_layer, trial_data, save_json=False, executed_by="api"
         )
-        dock._apply_trial_data_to_ui(trial_data)
+        dock._apply_trial_data_to_ui(trial_data, table_policy="append")
         return {"group_name": group_name, "mode": trial_data.get("mode"), "json_path": json_path}
 
     def load_trial_json(self, json_path, dem=None):

@@ -107,3 +107,137 @@ def read_outcrops(
         except Exception as exc:
             skipped.append(f"地物 {feat.id()}: {exc}")
     return outcrops, skipped
+
+
+# ---------------------------------------------------------------------------
+# Files read without adding a layer to the project
+# ---------------------------------------------------------------------------
+TEXT_SUFFIXES = (".csv", ".txt", ".tsv")
+X_NAMES = ("x", "lon", "lng", "longitude", "easting", "経度", "東距")
+Y_NAMES = ("y", "lat", "latitude", "northing", "緯度", "北距")
+GEOGRAPHIC_NAMES = ("lon", "lng", "longitude", "lat", "latitude", "経度", "緯度")
+
+
+def guess_xy(field_names):
+    """``(x_field, y_field, geographic)``; ``geographic`` when the names say lon/lat."""
+    lower = {name.lower(): name for name in field_names}
+    x = next((lower[c] for c in X_NAMES if c in lower), None)
+    y = next((lower[c] for c in Y_NAMES if c in lower), None)
+    geographic = bool(x and x.lower() in GEOGRAPHIC_NAMES)
+    return x, y, geographic
+
+
+def decode_text(raw):
+    """``(text, encoding)``: UTF-8 (with or without BOM) first, then CP932 (Shift_JIS)."""
+    for encoding in ("utf-8-sig", "cp932"):
+        try:
+            return raw.decode(encoding), encoding
+        except UnicodeDecodeError:
+            continue
+    raise ValueError("文字コードを判別できません（UTF-8 か Shift_JIS で保存してください）。")
+
+
+def _delimiter(text):
+    head = text.splitlines()[0] if text else ""
+    return max((",", "\t", ";"), key=head.count)
+
+
+class PointFile:
+    """A point file opened as a layer that is not in the project.
+
+    Use as a context manager: the temporary UTF-8 copy of a text file is removed on exit.
+    ``layer`` is a ``QgsVectorLayer``; ``encoding`` is what the text file was decoded as.
+    """
+
+    def __init__(self, path, crs=None, x_field=None, y_field=None):
+        self.path = path
+        self.encoding = None
+        self._folder = None
+        self.layer = self._open(path, crs, x_field, y_field)
+
+    def _open(self, path, crs, x_field, y_field):
+        import os
+
+        from qgis.core import QgsVectorLayer
+
+        if not os.path.isfile(path):
+            raise ValueError(f"ファイルがありません: {path}")
+        if not path.lower().endswith(TEXT_SUFFIXES):
+            layer = QgsVectorLayer(path, os.path.basename(path), "ogr")
+        else:
+            layer = QgsVectorLayer(self._text_uri(path, crs, x_field, y_field), "csv", "delimitedtext")
+        if not layer.isValid():
+            raise ValueError(f"点ファイルとして開けません: {os.path.basename(path)}")
+        return layer
+
+    def _text_uri(self, path, crs, x_field, y_field):
+        import os
+        import tempfile
+
+        from qgis.PyQt.QtCore import QUrl
+
+        with open(path, "rb") as handle:
+            text, self.encoding = decode_text(handle.read())
+        self._folder = tempfile.mkdtemp(prefix="geol_csv_")
+        copy = os.path.join(self._folder, "points.csv")  # plain UTF-8, ASCII path
+        with open(copy, "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+        names = [n.strip().strip('"') for n in text.splitlines()[0].split(_delimiter(text))] if text else []
+        guessed_x, guessed_y, _ = guess_xy(names)
+        x_field, y_field = x_field or guessed_x, y_field or guessed_y
+        if not (x_field and y_field):
+            raise ValueError(f"X・Y の列を決められません。列: {names}")
+        query = {
+            "type": "csv",
+            "delimiter": _delimiter(text),
+            "xField": x_field,
+            "yField": y_field,
+            "detectTypes": "no",  # keep labels like "A" and "1" as written
+            "crs": crs or "EPSG:4326",
+        }
+        # The provider wants delimiter and crs as written; only field names are encoded.
+        for key in ("xField", "yField"):
+            query[key] = QUrl.toPercentEncoding(query[key]).data().decode("ascii")
+        query["delimiter"] = "%09" if query["delimiter"] == "\t" else query["delimiter"]
+        encoded = query
+        return QUrl.fromLocalFile(copy).toString() + "?" + "&".join(f"{k}={v}" for k, v in encoded.items())
+
+    def close(self):
+        import shutil
+
+        self.layer = None
+        if self._folder:
+            shutil.rmtree(self._folder, ignore_errors=True)
+            self._folder = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+def shift_to_table_basis(outcrops, declination_west):
+    """True-north strikes (GeoTrail) as the table stores them: measured, before correction.
+
+    The table holds measured strikes and the run subtracts the western declination, so a
+    true-north strike ``s`` is stored as ``s + declination_west``. Returns new tuples.
+    """
+    if not declination_west:
+        return list(outcrops)
+    shifted = []
+    for row in outcrops:
+        strike = row[3]
+        if strike is not None:
+            strike = (strike + declination_west) % 360.0
+        shifted.append((*row[:3], strike, *row[4:]))
+    return shifted
+
+
+def locate_on_dem(dem_layer, x, y, crs):
+    """``(status, z)``: ``"ok"`` with the cell value, ``"outside"`` the DEM, or ``"nodata"``."""
+    point = QgsCoordinateTransform(crs, dem_layer.crs(), QgsProject.instance()).transform(QgsPointXY(x, y))
+    if not dem_layer.extent().contains(point):
+        return "outside", None
+    z = sample_dem(dem_layer, x, y, crs)
+    return ("ok", z) if z is not None else ("nodata", None)
