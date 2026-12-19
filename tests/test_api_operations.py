@@ -299,6 +299,14 @@ class ModelAndTrialApiTest(ApiTestCase):
         self.assertEqual(saved["schema_version"], 3)
         self.assertIn("created_at", saved)
 
+    def test_old_trial_files_default_to_ui(self):
+        from geol_route_mapper.core.trials import normalize_trial_data
+
+        old = {"mode": "planar", "params": {}, "created_at": "2026-01-01T00:00:00"}
+        self.assertEqual(normalize_trial_data(old)["executed_by"], "ui")
+        self.assertEqual(normalize_trial_data({**old, "executed_by": "api"})["executed_by"], "api")
+        self.assertEqual(normalize_trial_data(old)["created_at"], "2026-01-01T00:00:00")
+
     def test_the_panel_records_ui(self):
         dock = self.plugin.dock_widget
         trial = {

@@ -52,6 +52,8 @@ def normalize_trial_data(trial_data):
     if "mode" in payload and params:
         get_model(payload["mode"]).validate(params)
     payload.setdefault("trial_id", payload.get("group_name", ""))
+    # Files written before the field existed were made in the panel.
+    payload.setdefault("executed_by", "ui")
     return payload
 
 
