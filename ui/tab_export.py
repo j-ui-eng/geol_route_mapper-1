@@ -5,6 +5,7 @@ from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtWidgets import (
     QApplication,
     QComboBox,
+    QMessageBox,
     QFileDialog,
     QFormLayout,
     QGroupBox,
@@ -21,10 +22,11 @@ from qgis.PyQt.QtWidgets import (
 from qgis.core import (
     Qgis,
     QgsCoordinateReferenceSystem,
+    QgsCoordinateTransform,
     QgsProject,
     QgsVectorLayer,
 )
-from ..core import trial_groups
+from ..core import print_layout, trial_groups
 from ..core.exporter import (
     export_layers_to_vector,
     export_to_mbtiles,
@@ -34,8 +36,10 @@ from ..core.roads import (
     write_mbtiles_attribution,
 )
 from ..core.utils import (
+    compute_utm_crs,
     log_error,
     notify_user,
+    working_crs,
 )
 from .common import _style_primary
 
@@ -186,6 +190,39 @@ class ExportTabMixin:
         mb_form.addRow(self.ex_mbtiles_btn)
 
         vbox.addWidget(mb_box)
+
+        # Step 4: print layout
+        pr_box = QGroupBox("3. 印刷レイアウト", tab)
+        pr_box.setToolTip("白黒で印刷して現地で書き込むための、QGIS の印刷レイアウトを作ります。")
+        pr_form = QFormLayout(pr_box)
+        self.pr_paper = QComboBox(pr_box)
+        self.pr_paper.addItems(list(print_layout.PAPERS))
+        pr_form.addRow("用紙サイズ:", self.pr_paper)
+        self.pr_orientation = QComboBox(pr_box)
+        self.pr_orientation.addItem("縦", False)
+        self.pr_orientation.addItem("横", True)
+        pr_form.addRow("向き:", self.pr_orientation)
+        self.pr_scale = QComboBox(pr_box)
+        self.pr_scale.setEditable(True)
+        for value in print_layout.SCALES:
+            self.pr_scale.addItem(f"1:{value:,}", value)
+        self.pr_scale.setCurrentIndex(1)  # 1:5,000
+        pr_form.addRow("縮尺:", self.pr_scale)
+        self.pr_count_label = QLabel(pr_box)
+        pr_form.addRow(self.pr_count_label)
+        self.pr_create_btn = QPushButton("印刷レイアウトを作成", pr_box)
+        _style_primary(self.pr_create_btn)
+        self.pr_create_btn.clicked.connect(self._on_create_print_layout)
+        pr_form.addRow(self.pr_create_btn)
+        vbox.addWidget(pr_box)
+        for combo in (self.pr_paper, self.pr_orientation):
+            combo.currentIndexChanged.connect(self._update_print_count)
+        self.pr_scale.currentTextChanged.connect(self._update_print_count)
+        self.bm_range.changed.connect(self._update_print_count)
+        self.dem_combo.layerChanged.connect(self._update_print_count)
+        self.iface.mapCanvas().extentsChanged.connect(self._update_print_count)
+        self._update_print_count()
+
         self.ex_credit_reminder = QLabel(
             "出典（OSM・国土地理院・DEM）と磁気偏角を明記してください。",
             tab,
@@ -194,6 +231,108 @@ class ExportTabMixin:
         vbox.addWidget(self.ex_credit_reminder)
         vbox.addStretch(1)
         return tab
+
+    def _print_scale(self):
+        """Scale denominator typed or chosen, or None if it is not a number."""
+        text = self.pr_scale.currentText().replace(",", "").replace("，", "")
+        text = text.split(":")[-1].strip()
+        try:
+            value = int(float(text))
+        except ValueError:
+            return None
+        return value if value > 0 else None
+
+    def _print_area(self):
+        """``((xmin, ymin, xmax, ymax), crs)`` in metres to cover, or None.
+
+        The target range if set, else the whole DEM, else the map view.
+        """
+        dem = self.dem_combo.currentLayer()
+        canvas = self.iface.mapCanvas()
+        if dem is not None and dem.isValid():
+            crs = working_crs(dem)
+            if self.bm_range.extent is not None:
+                rect, authid = self.bm_range.extent
+                source = QgsCoordinateReferenceSystem(authid)
+            else:
+                rect, source = dem.extent(), dem.crs()
+        else:
+            rect, source = canvas.extent(), canvas.mapSettings().destinationCrs()
+            if not source.isValid():
+                return None
+            crs = source
+            if source.isGeographic():
+                center = rect.center()
+                crs = compute_utm_crs(center.x(), center.y())
+        if source != crs:
+            rect = QgsCoordinateTransform(source, crs, QgsProject.instance()).transformBoundingBox(rect)
+        if rect.isEmpty():
+            return None
+        return (rect.xMinimum(), rect.yMinimum(), rect.xMaximum(), rect.yMaximum()), crs
+
+    def _print_plan(self):
+        """``(rows, cols)`` for the current choices, or None."""
+        area, scale = self._print_area(), self._print_scale()
+        if area is None or scale is None:
+            return None
+        (x0, y0, x1, y1), _ = area
+        return print_layout.plan_pages(
+            x1 - x0, y1 - y0, scale, self.pr_paper.currentText(), self.pr_orientation.currentData()
+        )
+
+    def _update_print_count(self, *_):
+        try:
+            plan = self._print_plan()
+        except Exception:  # no usable range yet (no DEM, odd CRS): only the label is affected
+            plan = None
+        self.pr_count_label.setText(
+            "予定: 範囲または縮尺を確認してください" if plan is None else print_layout.plan_text(*plan)
+        )
+        self.pr_create_btn.setEnabled(plan is not None)
+
+    def _on_create_print_layout(self):
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            area, scale = self._print_area(), self._print_scale()
+            plan = self._print_plan()
+            if plan is None:
+                raise ValueError("対象範囲と縮尺を確認してください。")
+            if print_layout.needs_confirmation(*plan):
+                QApplication.restoreOverrideCursor()
+                answer = QMessageBox.question(
+                    self,
+                    "印刷レイアウト",
+                    f"{plan[0] * plan[1]} 枚になります。作成しますか？\n"
+                    "縮尺を小さくするか、範囲を絞ると枚数が減ります。",
+                )
+                if answer != QMessageBox.Yes:
+                    return
+                QApplication.setOverrideCursor(Qt.WaitCursor)
+            layout = print_layout.create_print_layout(
+                QgsProject.instance(),
+                area[0],
+                area[1],
+                self.pr_paper.currentText(),
+                self.pr_orientation.currentData(),
+                scale,
+            )
+            self.iface.openLayoutDesigner(layout)
+            notify_user(
+                self.iface,
+                "GeolRouteMapper",
+                f"印刷レイアウト「{layout.name()}」を作成しました（{print_layout.plan_text(*plan)[4:]}）。",
+                level=Qgis.Success,
+            )
+        except Exception as exc:
+            log_error("Print layout failed", exc)
+            notify_user(
+                self.iface,
+                "GeolRouteMapper",
+                f"印刷レイアウトの作成エラー: {exc}",
+                level=Qgis.Critical,
+            )
+        finally:
+            QApplication.restoreOverrideCursor()
 
     def _browse_geojson_dir(self):
         d = QFileDialog.getExistingDirectory(
