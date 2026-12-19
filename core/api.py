@@ -1,206 +1,669 @@
 # -*- coding: utf-8 -*-
-"""Programmatic Python API for controlling GeolRouteMapper from scripts or QGIS_code."""
+"""Python API for scripts and AI agents: every panel operation, without dialogs.
 
+Rules every operation follows:
+
+* It never opens a dialog (no file, message or input box). A choice that the panel
+  asks for in a dialog is an argument here.
+* It returns a JSON-serialisable ``dict``: ``{"ok": True, "warnings": [...], ...}``
+  on success, ``{"ok": False, "error_code", "message", "next_action"}`` on failure.
+* It goes through the same ``core/`` functions as the panel.
+
+``describe()`` lists the operations with argument names, units and defaults.
+"""
+
+import functools
 import os
 
 from qgis.core import (
     QgsCoordinateReferenceSystem,
-    QgsCoordinateTransform,
     QgsMapLayer,
-    QgsPointXY,
     QgsProject,
     QgsRasterLayer,
     QgsRectangle,
+    QgsVectorLayer,
 )
 
-from . import trial_groups
+from . import print_layout, trial_groups
+from .attitude import CONVENTION_JAPANESE, CONVENTION_RHR, CONVENTION_SIGNED
+from .basemap_generator import (
+    LABEL_INDEX,
+    LABEL_MAIN,
+    LABEL_NONE,
+    BasemapOptions,
+    build_basemap,
+)
+from .dem import FILL_DISTANCE_DEFAULT, FILL_DISTANCE_MAX, check_dem, fill_nodata, nodata_value
 from .exporter import export_layers_to_vector, export_to_mbtiles
+from .geotrail_import import check_schema, import_geotrail_package, read_geotrail_outcrops
+from .outcrop_import import guess_fields, read_outcrops, sample_dem
 from .persistence import outputs_dir
 from .roads import credits_of, write_mbtiles_attribution
 from .trials import default_trials_dir, load_trial_json
-from .utils import ensure_projected_dem
+from .utils import log_error, working_crs
+
+API_VERSION = 2
+CONVENTIONS = (CONVENTION_RHR, CONVENTION_SIGNED, CONVENTION_JAPANESE)
+LABEL_MODES = (LABEL_INDEX, LABEL_MAIN, LABEL_NONE)
+ROAD_ERROR_MODES = ("skip", "error")
+
+
+class ApiError(Exception):
+    """A failure with a code and the next action; the decorator turns it into a dict."""
+
+    def __init__(self, error_code, message, next_action, **extra):
+        super().__init__(message)
+        self.payload = {
+            "ok": False,
+            "error_code": error_code,
+            "message": message,
+            "next_action": next_action,
+            **extra,
+        }
+
+
+_NEXT_ACTION = {
+    "not_found": "名前・ID・パスを確認してください。get_state() に、使えるレイヤと試行の一覧があります。",
+    "invalid_argument": "describe() で引数の型・単位・範囲を確認し、値を直して再実行してください。",
+    "failed": "message の原因を直して再実行してください。詳細は QGIS のログパネル（GeolRouteMapper）にあります。",
+}
+
+
+def _failure(code, message):
+    return {"ok": False, "error_code": code, "message": message, "next_action": _NEXT_ACTION[code]}
+
+
+def _operation(method):
+    """Turn a result into ``{"ok": True, "warnings": [], ...}`` and any error into a dict."""
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        try:
+            result = method(self, *args, **kwargs)
+        except ApiError as exc:
+            return exc.payload
+        except KeyError as exc:
+            return _failure("not_found", str(exc.args[0]) if exc.args else "見つかりません。")
+        except (ValueError, TypeError) as exc:
+            return _failure("invalid_argument", str(exc))
+        except Exception as exc:  # noqa: BLE001 - the caller gets a dict, not a traceback
+            log_error(f"API {method.__name__} failed", exc)
+            return _failure("failed", str(exc))
+        return {"ok": True, "warnings": [], **result}
+
+    return wrapper
+
+
+def _arg(type_, default=None, description="", unit=None, allowed=None):
+    spec = {"type": type_, "default": default, "description": description}
+    if unit:
+        spec["unit"] = unit
+    if allowed is not None:
+        spec["allowed"] = allowed
+    return spec
+
+
+_DEM = _arg("layer | id | name | None", None, "入力 DEM。None はパネルで選択中の DEM")
+_EXTENT = _arg("[xmin, ymin, xmax, ymax] | None", None, "対象範囲。None は DEM 全体", unit="CRS の単位（通常 m）")
+_CRS = _arg("str | None", None, "extent の座標系（例 EPSG:6676）。None は DEM の座標系")
+_DECL = _arg("float | None", None, "磁気偏角（西偏が正）。補正済みのクリノメータなら 0", unit="deg", allowed="-90..90")
+
+OPERATIONS = {
+    "describe": {"summary": "この一覧を返す。", "args": {}},
+    "get_state": {"summary": "パネルの入力、DEM、範囲、レイヤ、試行、未保存の有無を返す。", "args": {}},
+    "check_dem": {
+        "summary": "DEM を読めるか検査し、パス・座標系・大きさ・NoData の有無を返す。",
+        "args": {"dem": _DEM},
+        "errors": ["dem_unusable: 読めない、または未選択"],
+    },
+    "fill_nodata": {
+        "summary": "DEM の空白（NoData）を補間した DEM を作り、プロジェクトに追加して選択する。",
+        "args": {
+            "dem": _DEM,
+            "distance": _arg("int", FILL_DISTANCE_DEFAULT, "最大検索距離", unit="px", allowed=f"1..{FILL_DISTANCE_MAX}"),
+        },
+        "returns": "filled_dem（レイヤ情報）、changed。NoData 値のない DEM は changed=False",
+    },
+    "generate_basemap": {
+        "summary": "等高線（計曲線・主曲線・補助曲線）と道路の Basemap グループを最上部に作る。",
+        "args": {
+            "dem": _DEM,
+            "extent": _EXTENT,
+            "crs": _CRS,
+            "index_interval": _arg("float", 50.0, "計曲線の間隔", unit="m", allowed="5..1000、主曲線以上"),
+            "contour_interval": _arg("float", 10.0, "主曲線の間隔", unit="m", allowed="1..500"),
+            "aux_interval": _arg("float | 0 | None", None, "補助曲線の間隔。0 で作らない。None はパネルの値", unit="m", allowed="0.5..100、主曲線より小さい"),
+            "label_mode": _arg("str | None", None, "標高ラベル", allowed=list(LABEL_MODES)),
+            "fetch_roads": _arg("bool | None", None, "道路を取得する"),
+            "road_source": _arg("str | None", None, "道路の取得元（失敗時はもう一方）", allowed=["gsi", "osm"]),
+            "fallback_road_path": _arg("str | None", None, "取得に失敗したときに使う道路ファイル"),
+            "on_road_error": _arg("str", "skip", "道路が得られないとき: 道路なしで続ける / 失敗にする", allowed=list(ROAD_ERROR_MODES)),
+            "fill_nodata": _arg("bool", False, "生成の前に NoData を埋める"),
+            "fill_distance": _arg("int | None", None, "NoData の最大検索距離", unit="px"),
+        },
+        "returns": "layers（id・name・crs・feature_count）、roads_missing、timing。extent=None は DEM 全体",
+        "errors": ["invalid_argument: 間隔・モード", "road_unavailable: on_road_error='error' で道路なし"],
+    },
+    "import_outcrops": {
+        "summary": "点レイヤから露頭（x, y, z, 走向, 傾斜）を読み、露頭テーブルに入れる。",
+        "args": {
+            "layer": _arg("layer | id | name", None, "点レイヤ"),
+            "dem": _DEM,
+            "strike_field": _arg("str | None", None, "走向の列。None は列名から推測"),
+            "dip_field": _arg("str | None", None, "傾斜の列"),
+            "attitude_field": _arg("str | None", None, "「N30E 50W」形式の 1 列"),
+            "elevation_field": _arg("str | None", None, "標高の列。空なら DEM から取る"),
+            "convention": _arg("str", CONVENTION_RHR, "走向・傾斜の表記", allowed=list(CONVENTIONS)),
+            "fill_table": _arg("bool", True, "Tab 2 の露頭テーブルに入れる"),
+        },
+        "returns": "outcrops（[x, y, z, strike_deg, dip_deg]、モデル座標系 m）、imported、skipped_count、skipped（理由）、crs",
+    },
+    "import_geotrail": {
+        "summary": "GeoTrail の ZIP・フォルダ・読込済みレイヤから露頭を読む。真北基準なので偏角を 0 にする。",
+        "args": {
+            "source": _arg("path | layer | id | name", None, "GeoTrail の ZIP かフォルダ、または structures レイヤ"),
+            "dem": _DEM,
+            "fill_table": _arg("bool", True, "Tab 2 の露頭テーブルに入れる"),
+        },
+        "returns": "import_outcrops と同じ。overturned（逆転層の数）",
+    },
+    "run_planar_model": {
+        "summary": "平面モデル。1 露頭の走向・傾斜から地層等高線と境界線を作る。",
+        "args": {
+            "dem": _DEM,
+            "model_name": _arg("str | None", None, "試行の名前"),
+            "x0": _arg("float | None", None, "基準露頭の東距", unit="m"),
+            "y0": _arg("float | None", None, "基準露頭の北距", unit="m"),
+            "lat": _arg("float | None", None, "x0/y0 の代わりの緯度", unit="deg"),
+            "lon": _arg("float | None", None, "x0/y0 の代わりの経度", unit="deg"),
+            "z0": _arg("float | None", None, "基準露頭の標高", unit="m"),
+            "strike_deg": _arg("float | None", None, "走向（右手則）", unit="deg", allowed="0..360"),
+            "dip_deg": _arg("float | None", None, "傾斜", unit="deg", allowed="0 以上 90 未満"),
+            "contour_interval": _arg("float | None", None, "地層等高線の間隔", unit="m"),
+            "declination_west_deg": _DECL,
+            "save_json": _arg("bool", True, "trial_NN.json を保存する"),
+        },
+        "returns": "group_name、json_path、misfit_m（max_abs と露頭ごと）、executed_by='api'",
+        "errors": ["invalid_argument: 垂直層（傾斜 90° 以上）、範囲外の走向"],
+    },
+    "run_curved_model": {
+        "summary": "傾斜制約付き曲面モデル。全露頭に走向・傾斜が必要。",
+        "args": {
+            "dem": _DEM,
+            "model_name": _arg("str | None", None, "試行の名前"),
+            "control_points": _arg("[[x, y, z], ...] | None", None, "点。None は露頭から作る", unit="m"),
+            "outcrop_attitudes": _arg("[[x, y, z, strike, dip], ...] | None", None, "露頭。None はテーブルから", unit="m, deg"),
+            "contour_interval": _arg("float | None", None, "地層等高線の間隔", unit="m"),
+            "declination_west_deg": _DECL,
+            "save_json": _arg("bool", True, "trial_NN.json を保存する"),
+        },
+        "returns": "run_planar_model と同じ",
+    },
+    "list_trials": {"summary": "試行（Trial_NN_*）の一覧、表示中の試行、概要を返す。", "args": {}},
+    "select_trial": {
+        "summary": "試行を表示する。overlay=False は選んだ試行だけ、True は今の表示に重ねる。",
+        "args": {
+            "trial_name": _arg("str", None, "Trial_NN_<model>"),
+            "overlay": _arg("bool", False, "重ねて表示する"),
+        },
+    },
+    "reload_trial": {
+        "summary": "保存済みの trial_NN.json を読み、同じ試行を再描画する（v1・v2 も読める）。",
+        "args": {
+            "json_path": _arg("str | None", None, "JSON のパス"),
+            "trial_number": _arg("int | None", None, "json_path の代わりに試行の番号（保存フォルダから探す）"),
+            "dem": _DEM,
+        },
+    },
+    "delete_trial": {"summary": "試行のグループを地図から外す（JSON は残る）。", "args": {"trial_name": _arg("str", None, "Trial_NN_<model>")}},
+    "export_vector": {
+        "summary": "レイヤを EPSG:4326 の GeoJSON か FlatGeobuf に書く。",
+        "args": {
+            "output_dir": _arg("str", None, "出力フォルダ"),
+            "layers": _arg("[layer | id | name | group name]", None, "グループ名（Basemap、Trial_01_… など）はその中のベクタすべて"),
+            "driver": _arg("str", "GeoJSON", "形式", allowed=["GeoJSON", "FlatGeobuf"]),
+        },
+        "returns": "paths",
+    },
+    "export_mbtiles": {
+        "summary": "表示中のレイヤを MBTiles に書く。",
+        "args": {
+            "output_path": _arg("str", None, ".mbtiles のパス"),
+            "dem": _DEM,
+            "extent": _EXTENT,
+            "crs": _CRS,
+            "min_zoom": _arg("int | None", None, "最小ズーム", allowed="0..22"),
+            "max_zoom": _arg("int | None", None, "最大ズーム", allowed="0..22"),
+        },
+        "returns": "path",
+    },
+    "plan_print_layout": {
+        "summary": "印刷レイアウトの枚数を見積もる（何も作らない）。",
+        "args": {
+            "paper": _arg("str", "A4", "用紙（B4 は JIS 257×364 mm）", allowed=list(print_layout.PAPERS)),
+            "landscape": _arg("bool", False, "横向き"),
+            "scale": _arg("int", 5000, "縮尺の分母", allowed="例 2500, 5000, 10000"),
+            "dem": _DEM,
+            "extent": _EXTENT,
+            "crs": _CRS,
+        },
+        "returns": "rows、cols、pages、needs_confirmation、text。のりしろは 10 mm",
+    },
+    "create_print_layout": {
+        "summary": "複数ページの印刷レイアウトを 1 つ作り、レイアウトマネージャに登録する。",
+        "args": {
+            "paper": _arg("str", "A4", "用紙", allowed=list(print_layout.PAPERS)),
+            "landscape": _arg("bool", False, "横向き"),
+            "scale": _arg("int", 5000, "縮尺の分母"),
+            "dem": _DEM,
+            "extent": _EXTENT,
+            "crs": _CRS,
+            "allow_large": _arg("bool", False, f"{print_layout.CONFIRM_ABOVE} 枚を超えても作る"),
+            "open_designer": _arg("bool", False, "レイアウトデザイナを開く"),
+        },
+        "errors": [f"too_many_pages: {print_layout.CONFIRM_ABOVE} 枚超。planned に見積もりを返し、何も作らない"],
+    },
+    "show_dock": {"summary": "ドックを表示する。", "args": {}},
+    "hide_dock": {"summary": "ドックを隠す。", "args": {}},
+    "set_tab": {"summary": "タブを切り替える（0 ベースマップ、1 地層モデル、2 出力）。", "args": {"index": _arg("int", None, "タブ番号", allowed="0..2")}},
+    "set_dem": {"summary": "入力 DEM を選ぶ。", "args": {"dem": _DEM}},
+}
+
+
+def _layer_info(layer):
+    """Id, name, CRS, kind and feature count of ``layer`` (all JSON types)."""
+    info = {"id": layer.id(), "name": layer.name(), "crs": layer.crs().authid()}
+    if isinstance(layer, QgsVectorLayer):
+        info.update(type="vector", feature_count=int(layer.featureCount()))
+    elif isinstance(layer, QgsRasterLayer):
+        info.update(type="raster")
+    return info
+
+
+def _rect_list(rect):
+    return [rect.xMinimum(), rect.yMinimum(), rect.xMaximum(), rect.yMaximum()]
 
 
 class GeolRouteMapperAPI:
-    """Non-blocking facade over GeolRouteMapperPlugin and its DockWidget."""
+    """Facade over GeolRouteMapperPlugin and its dock. See the module docstring."""
 
     def __init__(self, plugin):
         self._plugin = plugin
 
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
     def _dock(self):
         dock = getattr(self._plugin, "dock_widget", None)
         if dock is None:
-            raise RuntimeError("GeolRouteMapper dock widget is not initialized.")
+            raise ApiError(
+                "dock_unavailable",
+                "GeolRouteMapper のドックが初期化されていません。",
+                "プラグインを有効にし、show_dock() を呼んでから再実行してください。",
+            )
         return dock
+
+    @staticmethod
+    def _find_layer(item, kind=QgsMapLayer):
+        """A layer from an object, an ID or a unique (case-insensitive) name."""
+        if isinstance(item, QgsMapLayer):
+            return item
+        project = QgsProject.instance()
+        layer = project.mapLayer(str(item))
+        if layer is None:
+            matches = project.mapLayersByName(str(item))
+            if not matches:
+                lowered = str(item).casefold()
+                matches = [l for l in project.mapLayers().values() if l.name().casefold() == lowered]
+            if len(matches) > 1:
+                raise ValueError(f"レイヤ名「{item}」が複数あります。レイヤ ID で指定してください。")
+            layer = matches[0] if matches else None
+        if not isinstance(layer, kind):
+            raise KeyError(f"レイヤ「{item}」が見つかりません。")
+        return layer
 
     def _resolve_dem(self, dem=None):
         dock = self._dock()
         if dem is None:
             current = dock.dem_combo.currentLayer()
             if current is None:
-                raise ValueError("No DEM layer is selected. Pass dem=<layer or name>.")
+                raise ValueError("DEM が選択されていません。dem=<レイヤ・ID・名前> を渡してください。")
             return current
-        if isinstance(dem, QgsMapLayer):
-            dock.dem_combo.setLayer(dem)
-            return dem
-        project = QgsProject.instance()
-        layer = project.mapLayer(str(dem))
-        if layer is None:
-            matches = project.mapLayersByName(str(dem))
-            if len(matches) == 1:
-                layer = matches[0]
-            elif len(matches) > 1:
-                raise ValueError(f"Ambiguous DEM layer name '{dem}'; pass layer ID instead.")
-            else:
-                lowered = str(dem).casefold()
-                ci = [l for l in project.mapLayers().values() if l.name().casefold() == lowered]
-                if len(ci) == 1:
-                    layer = ci[0]
-        if not isinstance(layer, QgsRasterLayer):
-            raise KeyError(f"DEM raster layer '{dem}' not found.")
+        layer = self._find_layer(dem, QgsRasterLayer)
         dock.dem_combo.setLayer(layer)
         return layer
 
     @staticmethod
-    def _to_rect(extent):
+    def _to_extent(extent, crs, default_crs):
+        """``(QgsRectangle, authid)`` from ``[xmin, ymin, xmax, ymax]``, or None."""
         if extent is None:
             return None
         if isinstance(extent, QgsRectangle):
-            return extent
-        if len(extent) == 4:
-            return QgsRectangle(float(extent[0]), float(extent[1]), float(extent[2]), float(extent[3]))
-        raise ValueError("extent must be a QgsRectangle or [xmin, ymin, xmax, ymax].")
+            rect = extent
+        elif len(extent) == 4:
+            rect = QgsRectangle(*(float(v) for v in extent))
+        else:
+            raise ValueError("extent は [xmin, ymin, xmax, ymax] で指定してください。")
+        return rect, crs or default_crs
 
+    @staticmethod
+    def _dem_info(layer):
+        info = {**_layer_info(layer), "path": layer.source()}
+        info.update(width=layer.width(), height=layer.height(), pixel_size=layer.rasterUnitsPerPixelX())
+        try:
+            value = nodata_value(layer)
+        except ValueError:
+            value = None
+        info.update(has_nodata=value is not None, nodata_value=value)
+        return info
+
+    # ------------------------------------------------------------------
+    # Information
+    # ------------------------------------------------------------------
+    @_operation
+    def describe(self):
+        """Operations with their arguments, units, defaults and errors."""
+        return {
+            "api_version": API_VERSION,
+            "conventions": {
+                "return": "dict。成功 {ok: True, warnings: [...], ...}、失敗 {ok: False, error_code, message, next_action}",
+                "dialogs": "ダイアログは開かない。選択は引数で渡す。",
+                "units": "距離は m、角度は deg、画素は px",
+            },
+            "operations": OPERATIONS,
+        }
+
+    @_operation
+    def get_state(self):
+        """Panel inputs, the DEM, the range, layers, trials and whether the project is saved."""
+        dock = self._dock()
+        layer = dock.dem_combo.currentLayer()
+        project = QgsProject.instance()
+        root = project.layerTreeRoot()
+        extent = dock.bm_range.extent
+        layers = []
+        for item in project.mapLayers().values():
+            node = root.findLayer(item.id())
+            layers.append({**_layer_info(item), "visible": bool(node and node.isVisible())})
+        return {
+            "tab": dock.tabs.tabText(dock.tabs.currentIndex()),
+            "dock_visible": bool(dock.isVisible()),
+            "dem": None if layer is None else self._dem_info(layer),
+            "dem_layers": [_layer_info(l) for l in project.mapLayers().values() if dock._is_dem(l)],
+            "extent": None if extent is None else {"bbox": _rect_list(extent[0]), "crs": extent[1]},
+            "declination_west_deg": dock.st_declination.value(),
+            "layers": layers,
+            "active_trial": dock._active_trial,
+            "trials": [g.name() for g in trial_groups.list_trials(root)],
+            "project_saved": bool(project.fileName()),
+            "project_path": project.fileName(),
+        }
+
+    @_operation
+    def check_dem(self, dem=None):
+        """Whether the DEM can be used, with its path, CRS, size and NoData."""
+        layer = self._resolve_dem(dem)
+        try:
+            check_dem(layer)
+        except ValueError as exc:
+            raise ApiError("dem_unusable", str(exc), "別の DEM を選ぶか、ファイルの場所を確認してください。")
+        return {"usable": True, "dem": self._dem_info(layer)}
+
+    # ------------------------------------------------------------------
+    # Dock
+    # ------------------------------------------------------------------
+    @_operation
     def show_dock(self):
-        """Show and raise the GeolRouteMapper dock widget."""
         dock = self._dock()
         dock.show()
         dock.raise_()
-        return True
+        return {"visible": True}
 
+    @_operation
     def hide_dock(self):
-        """Hide the GeolRouteMapper dock widget."""
         self._dock().hide()
-        return True
+        return {"visible": False}
 
+    @_operation
     def set_tab(self, index):
-        """Switch active dock tab (0: Basemap, 1: Structure, 2: Export)."""
         dock = self._dock()
-        if not (0 <= int(index) < dock.tabs.count()):
-            raise ValueError(f"Tab index {index} out of range (0..{dock.tabs.count() - 1}).")
-        dock.tabs.setCurrentIndex(int(index))
-        return dock.tabs.tabText(int(index))
+        index = int(index)
+        if not 0 <= index < dock.tabs.count():
+            raise ValueError(f"タブ番号 {index} は範囲外です（0..{dock.tabs.count() - 1}）。")
+        dock.tabs.setCurrentIndex(index)
+        return {"tab": dock.tabs.tabText(index)}
 
+    @_operation
     def set_dem(self, dem):
-        """Select the active input DEM layer by layer object, ID, or name."""
+        return {"dem": _layer_info(self._resolve_dem(dem))}
+
+    # ------------------------------------------------------------------
+    # DEM and basemap
+    # ------------------------------------------------------------------
+    @_operation
+    def fill_nodata(self, dem=None, distance=FILL_DISTANCE_DEFAULT):
+        dock = self._dock()
         layer = self._resolve_dem(dem)
-        return {"id": layer.id(), "name": layer.name(), "crs": layer.crs().authid()}
+        filled = fill_nodata(
+            layer, distance, output_dir=outputs_dir(default_trials_dir()), iface=dock.iface
+        )
+        if filled is layer:
+            return {
+                "changed": False,
+                "filled_dem": _layer_info(layer),
+                "warnings": ["この DEM には NoData 値がないため、変更していません。"],
+            }
+        QgsProject.instance().addMapLayer(filled)
+        dock.dem_combo.setLayer(filled)
+        return {"changed": True, "filled_dem": {**_layer_info(filled), "path": filled.source()}}
 
-    def list_trials(self):
-        """Return existing model groups, trial names, and the active trial name."""
-        dock = self._dock()
-        root = QgsProject.instance().layerTreeRoot()
-        trials = [group.name() for group in trial_groups.list_trials(root)]
-        return {"active_trial": dock._active_trial, "trials": trials}
-
-    def get_state(self):
-        """Return current GeolRouteMapper panel state, available DEMs, and trials."""
-        dock = self._dock()
-        layer = dock.dem_combo.currentLayer()
-        state = {
-            "tab": dock.tabs.tabText(dock.tabs.currentIndex()),
-            "dem": None if layer is None else layer.name(),
-            "active_trial": dock._active_trial,
-        }
-        dems = [
-            {"id": l.id(), "name": l.name(), "crs": l.crs().authid()}
-            for l in QgsProject.instance().mapLayers().values()
-            if dock._is_dem(l)
-        ]
-        state["dem_layers"] = dems
-        state["trials"] = self.list_trials()
-        state["dock_visible"] = bool(dock.isVisible())
-        return state
-
-    def describe(self):
-        """Return a compact summary of available API methods."""
-        return {
-            "show_dock()": "Show the GeolRouteMapper dock",
-            "hide_dock()": "Hide the GeolRouteMapper dock",
-            "set_tab(index)": "Switch tab (0=Basemap, 1=Structure, 2=Export)",
-            "set_dem(dem)": "Select input DEM by layer, ID, or name",
-            "get_state()": "Return panel inputs, available DEMs, and trials",
-            "generate_basemap(...)": "Generate contours and roads",
-            "run_planar_model(...)": "Run planar stratum model (x0/y0 or lat/lon, z0, strike_deg, dip_deg)",
-            "run_curved_model(...)": "Run curved stratum model (thin_plate, dip_constrained, two_point_hermite, busk_arc, hermite_rbf, etc.)",
-            "list_trials()": "List Trial_* names and the active trial",
-            "select_trial(trial_name)": "Exclusively show a trial group on the map",
-            "delete_trial(trial_name)": "Remove a trial group from the map (keeps JSON)",
-            "load_trial_json(json_path, dem=None)": "Load and redraw a saved trial JSON",
-            "export_vector(output_dir, layers, driver='GeoJSON')": "Export the named vector layers to GeoJSON or FlatGeobuf",
-            "export_mbtiles(output_path, ...)": "Export visible layers to offline MBTiles",
-        }
-
+    @_operation
     def generate_basemap(
         self,
         dem=None,
-        contour_interval=None,
-        index_interval=None,
-        label_mode=None,
-        aux_interval=None,
-        fetch_roads=None,
-        road_source=None,
         extent=None,
         crs=None,
+        index_interval=None,
+        contour_interval=None,
+        aux_interval=None,
+        label_mode=None,
+        fetch_roads=None,
+        road_source=None,
+        fallback_road_path=None,
+        on_road_error="skip",
+        fill_nodata=False,
+        fill_distance=None,
     ):
-        """Configure basemap options and generate the Basemap layer group."""
         dock = self._dock()
-        dem_layer = self._resolve_dem(dem)
+        if on_road_error not in ROAD_ERROR_MODES:
+            raise ValueError(f"on_road_error は {ROAD_ERROR_MODES} のどちらかです。")
+        if label_mode is not None and label_mode not in LABEL_MODES:
+            raise ValueError(f"label_mode は {LABEL_MODES} のどれかです。")
+        if road_source is not None and road_source not in ("gsi", "osm"):
+            raise ValueError("road_source は 'gsi' か 'osm' です。")
+        layer = self._resolve_dem(dem)
 
-        if contour_interval is not None:
-            dock.bm_contour_interval.setValue(float(contour_interval))
+        # The panel keeps the same values, so a later click on the button repeats this run.
         if index_interval is not None:
             dock.bm_index_interval.setValue(float(index_interval))
-        if label_mode is not None:
-            idx = dock.bm_label_mode.findData(label_mode)
-            if idx < 0:
-                raise ValueError(f"Unknown label_mode '{label_mode}'.")
-            dock.bm_label_mode.setCurrentIndex(idx)
+        if contour_interval is not None:
+            dock.bm_contour_interval.setValue(float(contour_interval))
         if aux_interval is not None:
-            # 0 or False turns the auxiliary contours off.
             dock.bm_aux_enabled.setChecked(bool(aux_interval))
             if aux_interval:
                 dock.bm_aux_interval.setValue(float(aux_interval))
+        if label_mode is not None:
+            dock.bm_label_mode.setCurrentIndex(dock.bm_label_mode.findData(label_mode))
         if fetch_roads is not None:
             dock.bm_fetch_roads.setChecked(bool(fetch_roads))
         if road_source is not None:
-            idx = dock.bm_road_source.findData(road_source)
-            if idx < 0:
-                raise ValueError(f"Unknown road_source '{road_source}'.")
-            dock.bm_road_source.setCurrentIndex(idx)
-        if extent is not None:
-            rect = self._to_rect(extent)
-            authid = crs or dem_layer.crs().authid()
-            dock.bm_range.set_extent(rect, authid)
+            dock.bm_road_source.setCurrentIndex(dock.bm_road_source.findData(road_source))
+        target = self._to_extent(extent, crs, layer.crs().authid())
+        dock.bm_range.set_extent(target)
 
-        dock._on_generate_basemap()
-        root = QgsProject.instance().layerTreeRoot()
-        bm_group = root.findGroup("Basemap")
-        layers = [n.layer().name() for n in bm_group.findLayers() if n.layer()] if bm_group else []
-        return {"dem": dem_layer.name(), "basemap_layers": layers}
+        def road_picker():
+            if fallback_road_path:
+                return fallback_road_path
+            if on_road_error == "error":
+                raise ApiError(
+                    "road_unavailable",
+                    "道路を取得できませんでした。",
+                    "fallback_road_path に道路ファイルを渡すか、on_road_error='skip' で道路なしにしてください。",
+                )
+            return ""
 
-    def _apply_common_model_options(
+        options = BasemapOptions(
+            index_interval=dock.bm_index_interval.value(),
+            contour_interval=dock.bm_contour_interval.value(),
+            aux_interval=dock.bm_aux_interval.value(),
+            aux_enabled=dock.bm_aux_enabled.isChecked(),
+            label_mode=dock.bm_label_mode.currentData(),
+            fetch_roads=dock.bm_fetch_roads.isChecked(),
+            prefer_gsi=dock.bm_road_source.currentData() == "gsi",
+        )
+        run = build_basemap(
+            layer,
+            options,
+            fill_distance=(fill_distance or FILL_DISTANCE_DEFAULT) if fill_nodata else None,
+            extent=target,
+            road_picker=road_picker,
+            iface=dock.iface,
+            folder=outputs_dir(default_trials_dir()),
+        )
+        if run.filled_dem is not None:
+            QgsProject.instance().addMapLayer(run.filled_dem)
+            dock.dem_combo.setLayer(run.filled_dem)
+        group = QgsProject.instance().layerTreeRoot().findGroup("Basemap")
+        layers = [_layer_info(n.layer()) for n in group.findLayers() if n.layer()] if group else []
+        warnings = []
+        if run.result.roads_missing:
+            warnings.append("道路を取得できなかったため、道路なしで生成しました。")
+        return {
+            "dem": _layer_info(run.dem),
+            "layers": layers,
+            "roads_missing": run.result.roads_missing,
+            "timing": run.result.timing,
+            "warnings": warnings,
+        }
+
+    # ------------------------------------------------------------------
+    # Outcrops
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _outcrop_result(outcrops, skipped, target_crs, **extra):
+        return {
+            "outcrops": [[float(v) for v in row] for row in outcrops],
+            "imported": len(outcrops),
+            "skipped_count": len(skipped),
+            "skipped": list(skipped),
+            "crs": target_crs.authid(),
+            **extra,
+        }
+
+    @_operation
+    def import_outcrops(
         self,
-        dock,
-        dem_layer,
-        contour_interval=None,
-        declination_west_deg=None,
+        layer,
+        dem=None,
+        strike_field=None,
+        dip_field=None,
+        attitude_field=None,
+        elevation_field=None,
+        convention=CONVENTION_RHR,
+        fill_table=True,
     ):
-        if contour_interval is not None:
-            dock.st_contour_interval.setValue(float(contour_interval))
-        if declination_west_deg is not None:
-            dock.st_declination.setValue(float(declination_west_deg))
+        dock = self._dock()
+        if convention not in CONVENTIONS:
+            raise ValueError(f"convention は {CONVENTIONS} のどれかです。")
+        points = self._find_layer(layer, QgsVectorLayer)
+        dem_layer = self._resolve_dem(dem)
+        target = working_crs(dem_layer)
+        guessed = guess_fields([f.name() for f in points.fields()])
+        fields = {
+            "elevation": elevation_field or guessed["elevation"],
+            "strike": strike_field or (None if attitude_field else guessed["strike"]),
+            "dip": dip_field or (None if attitude_field else guessed["dip"]),
+            "attitude": attitude_field or (guessed["attitude"] if not guessed["strike"] else None),
+        }
+        if not fields["strike"] and not fields["attitude"]:
+            raise ValueError(
+                "走向・傾斜の列を決められません。strike_field と dip_field（または attitude_field）を渡してください。"
+                f" 列: {[f.name() for f in points.fields()]}"
+            )
+        outcrops, skipped = read_outcrops(
+            points,
+            points.getFeatures(),
+            target,
+            fields,
+            convention,
+            elevation_of=lambda x, y: sample_dem(dem_layer, x, y, target),
+        )
+        if fill_table and outcrops:
+            dock._fill_table(outcrops, target)
+        result = self._outcrop_result(outcrops, skipped, target, fields=fields)
+        if not outcrops:
+            result["warnings"] = ["使える露頭がありませんでした。skipped に理由があります。"]
+        return result
 
+    @_operation
+    def import_geotrail(self, source, dem=None, fill_table=True):
+        dock = self._dock()
+        dem_layer = self._resolve_dem(dem)
+        if isinstance(source, str) and os.path.exists(source):
+            layer = import_geotrail_package(source)["structures_layer"]
+            if layer is None:
+                raise ValueError("GeoTrail のパッケージに structures レイヤがありません。")
+        else:
+            layer = self._find_layer(source, QgsVectorLayer)
+        names = [f.name() for f in layer.fields()]
+        features = list(layer.getFeatures())
+        versions = [f["schema_version"] for f in features] if "schema_version" in names else []
+        error, schema_warnings = check_schema(names, versions)
+        if error:
+            raise ValueError(error)
+        target = working_crs(dem_layer)
+        outcrops, skipped, overturned = read_geotrail_outcrops(
+            layer, features, target, lambda x, y: sample_dem(dem_layer, x, y, target)
+        )
+        warnings = list(schema_warnings)
+        if outcrops:
+            dock.st_declination.setValue(0.0)  # rhr_strike is already true north
+            warnings.append("GeoTrail は真北基準のため、磁気偏角を 0 にしました。")
+            if fill_table:
+                dock._fill_table(outcrops, target)
+        if overturned:
+            warnings.append(f"逆転層を {overturned} 点含みます。")
+        result = self._outcrop_result(outcrops, skipped, target, overturned=overturned)
+        result["warnings"] = warnings
+        return result
+
+    # ------------------------------------------------------------------
+    # Models and trials
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _run_trial(dock, dem_layer, trial_data, save_json):
+        """Execute the trial and describe it (group, JSON path, misfit of each outcrop)."""
+        group_name = dock._execute_structure_trial(
+            dem_layer, trial_data, save_json=save_json, executed_by="api"
+        )
+        last = dock._last_trial
+        misfits = []
+        for layer in QgsProject.instance().mapLayersByName(f"Outcrops_{group_name}"):
+            misfits = [
+                {"label": f["label"], "misfit_m": f["misfit_m"]}
+                for f in layer.getFeatures()
+                if f["misfit_m"] is not None
+            ]
+        return {
+            "group_name": group_name,
+            "active_trial": dock._active_trial,
+            "mode": trial_data["mode"],
+            "json_path": last["json_path"],
+            "executed_by": "api",
+            "misfit_m": {"max_abs": last["worst_misfit_m"], "per_outcrop": misfits},
+        }
+
+    @_operation
     def run_planar_model(
         self,
         dem=None,
@@ -216,51 +679,35 @@ class GeolRouteMapperAPI:
         declination_west_deg=None,
         save_json=True,
     ):
-        """Run a planar (monoclinal) geological structure model and register its trial group."""
         dock = self._dock()
         dem_layer = self._resolve_dem(dem)
-        proj_dem = ensure_projected_dem(dem_layer, iface=dock.iface)
         dock.st_radio_planar.setChecked(True)
-        self._apply_common_model_options(
-            dock,
-            dem_layer,
-            contour_interval=contour_interval,
-            declination_west_deg=declination_west_deg,
-        )
-
+        if contour_interval is not None:
+            dock.st_contour_interval.setValue(float(contour_interval))
+        if declination_west_deg is not None:
+            dock.st_declination.setValue(float(declination_west_deg))
         if lat is not None and lon is not None:
-            x0, y0 = dock._latlon_to_xy(float(lat), float(lon), proj_dem.crs())
+            x0, y0 = dock._latlon_to_xy(float(lat), float(lon), working_crs(dem_layer))
         elif x0 is None or y0 is None:
             x0, y0 = dock._planar_origin()
-
-        z_val = float(z0) if z0 is not None else dock.pl_z0.value()
-        strike_val = float(strike_deg) if strike_deg is not None else dock.pl_strike.value()
-        dip_val = float(dip_deg) if dip_deg is not None else dock.pl_dip.value()
-        name = (model_name or dock.st_model_name.currentText() or "hypothesis").strip()
-
         trial_data = {
-            "model_name": name,
+            "model_name": (model_name or dock.st_model_name.currentText() or "hypothesis").strip(),
             "mode": "planar",
             "contour_interval": dock.st_contour_interval.value(),
             "params": {
                 "x0": float(x0),
                 "y0": float(y0),
-                "z0": z_val,
-                "strike_deg": strike_val,
-                "dip_deg": dip_val,
+                "z0": float(z0) if z0 is not None else dock.pl_z0.value(),
+                "strike_deg": float(strike_deg) if strike_deg is not None else dock.pl_strike.value(),
+                "dip_deg": float(dip_deg) if dip_deg is not None else dock.pl_dip.value(),
             },
             "style": {"boundary_color": "#D32F2F", "contour_color": "#7B1FA2"},
         }
         dock._add_latlon(trial_data)
         dock._add_azimuth_correction(trial_data)
-        group_name = dock._execute_structure_trial(dem_layer, trial_data, save_json=save_json)
-        return {
-            "group_name": group_name,
-            "active_trial": dock._active_trial,
-            "mode": "planar",
-            "params": trial_data["params"],
-        }
+        return {**self._run_trial(dock, dem_layer, trial_data, save_json), "params": trial_data["params"]}
 
+    @_operation
     def run_curved_model(
         self,
         dem=None,
@@ -271,116 +718,156 @@ class GeolRouteMapperAPI:
         declination_west_deg=None,
         save_json=True,
     ):
-        """Run a curved/folded geological structure model and register its trial group."""
         dock = self._dock()
         dem_layer = self._resolve_dem(dem)
         dock.st_radio_curved.setChecked(True)
-        self._apply_common_model_options(
-            dock,
-            dem_layer,
-            contour_interval=contour_interval,
-            declination_west_deg=declination_west_deg,
-        )
-
+        if contour_interval is not None:
+            dock.st_contour_interval.setValue(float(contour_interval))
+        if declination_west_deg is not None:
+            dock.st_declination.setValue(float(declination_west_deg))
         if control_points is None and outcrop_attitudes is None:
-            pts, attitudes = dock._read_curved_rows(require_attitudes=True)
+            points, attitudes = dock._read_curved_rows(require_attitudes=True)
         else:
-            attitudes = [list(a) for a in (outcrop_attitudes or [])]
-            if control_points is not None:
-                pts = [list(p) for p in control_points]
-            else:
-                pts = [[a[0], a[1], a[2]] for a in attitudes]
-
-        name = (model_name or dock.st_model_name.currentText() or "hypothesis").strip()
+            attitudes = [list(row) for row in (outcrop_attitudes or [])]
+            points = (
+                [list(row) for row in control_points]
+                if control_points is not None
+                else [row[:3] for row in attitudes]
+            )
         trial_data = {
-            "model_name": name,
+            "model_name": (model_name or dock.st_model_name.currentText() or "hypothesis").strip(),
             "mode": "curved",
             "contour_interval": dock.st_contour_interval.value(),
             "params": {
                 "interpolation": "dip_constrained",
-                "control_points": pts,
+                "control_points": points,
                 "outcrop_attitudes": attitudes,
             },
             "style": {"boundary_color": "#D32F2F", "contour_color": "#7B1FA2"},
         }
         dock._add_latlon(trial_data)
         dock._add_azimuth_correction(trial_data)
-        group_name = dock._execute_structure_trial(dem_layer, trial_data, save_json=save_json)
+        return {**self._run_trial(dock, dem_layer, trial_data, save_json), "interpolation": "dip_constrained"}
+
+    @_operation
+    def list_trials(self):
+        dock = self._dock()
+        groups = trial_groups.list_trials(QgsProject.instance().layerTreeRoot())
         return {
-            "group_name": group_name,
             "active_trial": dock._active_trial,
-            "mode": "curved",
-            "interpolation": "dip_constrained",
+            "trials": [g.name() for g in groups],
+            "details": [
+                {
+                    "name": g.name(),
+                    "visible": bool(g.isVisible()),
+                    "summary": g.customProperty(trial_groups.SUMMARY_KEY, ""),
+                }
+                for g in groups
+            ],
         }
 
-    def select_trial(self, trial_name):
-        """Set a trial group as active and exclusively visible on the map."""
-        dock = self._dock()
-        group = dock._trial_group(trial_name)
+    @staticmethod
+    def _trial(dock, name):
+        group = dock._trial_group(name)
         if group is None:
-            raise KeyError(f"Trial '{trial_name}' not found.")
+            raise KeyError(f"試行「{name}」が見つかりません。")
+        return group
+
+    @_operation
+    def select_trial(self, trial_name, overlay=False):
+        dock = self._dock()
+        group = self._trial(dock, trial_name)
         dock._end_comparison()
         dock._active_trial = trial_name
-        dock.set_exclusive_hypothesis_visibility(trial_name)
-        return trial_name
+        if overlay:
+            group.setItemVisibilityChecked(True)
+        else:
+            dock.set_exclusive_hypothesis_visibility(trial_name)
+        groups = trial_groups.list_trials(QgsProject.instance().layerTreeRoot())
+        return {"active_trial": trial_name, "visible_trials": [g.name() for g in groups if g.isVisible()]}
 
+    @_operation
     def delete_trial(self, trial_name):
-        """Remove a trial group from the map without modal confirmation (JSON is kept)."""
         dock = self._dock()
-        group = dock._trial_group(trial_name)
-        if group is None:
-            raise KeyError(f"Trial '{trial_name}' not found.")
-        trial_groups.remove_trial(group)
+        trial_groups.remove_trial(self._trial(dock, trial_name))
         dock._forget_trials([trial_name])
         dock.sync_hypothesis_groups()
-        return trial_name
+        return {"deleted": trial_name}
 
-    def load_trial_json(self, json_path, dem=None):
-        """Load a saved trial JSON file, execute it on the DEM, and sync the UI."""
+    @_operation
+    def reload_trial(self, json_path=None, trial_number=None, dem=None):
         dock = self._dock()
+        if json_path is None:
+            if trial_number is None:
+                raise ValueError("json_path か trial_number のどちらかを渡してください。")
+            json_path = os.path.join(dock._trials_dir(), f"trial_{int(trial_number):02d}.json")
+        if not os.path.isfile(json_path):
+            raise KeyError(f"試行 JSON が見つかりません: {json_path}")
         dem_layer = self._resolve_dem(dem)
         trial_data = load_trial_json(json_path)
-        group_name = dock._execute_structure_trial(dem_layer, trial_data, save_json=False)
-        dock._apply_trial_data_to_ui(trial_data)
-        return {"group_name": group_name, "mode": trial_data.get("mode")}
-
-    def export_vector(self, output_dir, layers, driver="GeoJSON"):
-        """Export the named vector layers (layer objects, IDs or names) to GeoJSON or FlatGeobuf."""
-        if not layers:
-            raise ValueError("Name the vector layers to export.")
-        dock = self._dock()
-        project = QgsProject.instance()
-        selected = []
-        for item in layers:
-            layer = item if isinstance(item, QgsMapLayer) else project.mapLayer(item)
-            if layer is None:
-                found = project.mapLayersByName(str(item))
-                layer = found[0] if found else None
-            if layer is None:
-                raise ValueError(f"Layer not found: {item}")
-            selected.append(layer)
-        return export_layers_to_vector(
-            selected,
-            output_dir,
-            driver_name=driver,
-            stratum_names=dock._stratum_names(selected),
+        group_name = dock._execute_structure_trial(
+            dem_layer, trial_data, save_json=False, executed_by="api"
         )
+        dock._apply_trial_data_to_ui(trial_data)
+        return {"group_name": group_name, "mode": trial_data.get("mode"), "json_path": json_path}
 
-    def export_mbtiles(self, output_path, dem=None, extent=None, crs=None, min_zoom=None, max_zoom=None):
-        """Export visible map layers to an offline MBTiles archive."""
+    def load_trial_json(self, json_path, dem=None):
+        """Older name of ``reload_trial``."""
+        return self.reload_trial(json_path=json_path, dem=dem)
+
+    # ------------------------------------------------------------------
+    # Export
+    # ------------------------------------------------------------------
+    def _export_layers(self, items):
+        """Vector layers from objects, IDs, names, or group names (all vectors inside)."""
+        project = QgsProject.instance()
+        root = project.layerTreeRoot()
+        selected = {}
+        for item in items:
+            is_layer = isinstance(item, QgsMapLayer) or project.mapLayer(str(item)) is not None
+            group = None if is_layer else root.findGroup(str(item))
+            if group is not None:
+                found = [n.layer() for n in group.findLayers() if n.layer()]
+                if not found:
+                    raise ValueError(f"グループ「{item}」にレイヤがありません。")
+            else:
+                found = [self._find_layer(item)]
+            for layer in found:
+                if isinstance(layer, QgsVectorLayer):
+                    selected[layer.id()] = layer
+        if not selected:
+            raise ValueError("書き出すベクタレイヤがありません。")
+        return list(selected.values())
+
+    @_operation
+    def export_vector(self, output_dir, layers, driver="GeoJSON"):
+        if not layers:
+            raise ValueError("書き出すレイヤ（またはグループ名）を layers に渡してください。")
+        if driver not in ("GeoJSON", "FlatGeobuf"):
+            raise ValueError("driver は 'GeoJSON' か 'FlatGeobuf' です。")
         dock = self._dock()
-        if extent is not None:
-            rect = self._to_rect(extent)
-            target_crs = QgsCoordinateReferenceSystem(crs) if crs else dock.iface.mapCanvas().mapSettings().destinationCrs()
-        elif dem is not None or dock.dem_combo.currentLayer() is not None:
-            dem_layer = self._resolve_dem(dem)
-            rect = dem_layer.extent()
-            target_crs = dem_layer.crs()
-        else:
-            canvas = dock.iface.mapCanvas()
-            rect = canvas.extent()
-            target_crs = canvas.mapSettings().destinationCrs()
+        selected = self._export_layers(layers)
+        paths = export_layers_to_vector(
+            selected, output_dir, driver_name=driver, stratum_names=dock._stratum_names(selected)
+        )
+        return {"paths": list(paths), "count": len(paths), "driver": driver}
 
+    @_operation
+    def export_mbtiles(self, output_path, dem=None, extent=None, crs=None, min_zoom=None, max_zoom=None):
+        dock = self._dock()
+        canvas = dock.iface.mapCanvas()
+        if extent is not None:
+            rect, authid = self._to_extent(extent, crs, None)
+            target_crs = (
+                QgsCoordinateReferenceSystem(authid)
+                if authid
+                else canvas.mapSettings().destinationCrs()
+            )
+        elif dem is not None or dock.dem_combo.currentLayer() is not None:
+            layer = self._resolve_dem(dem)
+            rect, target_crs = layer.extent(), layer.crs()
+        else:
+            rect, target_crs = canvas.extent(), canvas.mapSettings().destinationCrs()
         z_min = int(min_zoom) if min_zoom is not None else dock.ex_z_min.value()
         z_max = int(max_zoom) if max_zoom is not None else dock.ex_z_max.value()
         export_to_mbtiles(output_path, extent=rect, crs=target_crs, min_zoom=z_min, max_zoom=z_max)
@@ -389,4 +876,75 @@ class GeolRouteMapperAPI:
             output_path,
             credits_of([n.layer() for n in root.findLayers() if n.isVisible() and n.layer()]),
         )
-        return output_path
+        return {"path": output_path, "min_zoom": z_min, "max_zoom": z_max}
+
+    # ------------------------------------------------------------------
+    # Print layout
+    # ------------------------------------------------------------------
+    def _print_plan(self, dock, paper, landscape, scale, dem, extent, crs):
+        """``(plan dict, area, scale)``; the same arithmetic as the Tab 3 label."""
+        if paper not in print_layout.PAPERS:
+            raise ValueError(f"paper は {list(print_layout.PAPERS)} のどれかです。")
+        scale = int(scale)
+        if scale <= 0:
+            raise ValueError("scale は 1 以上の整数（縮尺の分母）です。")
+        if dem is not None or dock.dem_combo.currentLayer() is not None:
+            dem_layer = self._resolve_dem(dem)
+            target = self._to_extent(extent, crs, dem_layer.crs().authid())
+        else:
+            dem_layer, target = None, self._to_extent(extent, crs, None)
+        canvas = dock.iface.mapCanvas()
+        area = print_layout.resolve_print_area(
+            dem_layer, target, (canvas.extent(), canvas.mapSettings().destinationCrs())
+        )
+        if area is None:
+            raise ValueError("印刷する範囲を決められません。dem か extent を渡してください。")
+        (x0, y0, x1, y1), metre_crs = area
+        rows, cols = print_layout.plan_pages(x1 - x0, y1 - y0, scale, paper, bool(landscape))
+        plan = {
+            "paper": paper,
+            "landscape": bool(landscape),
+            "scale": scale,
+            "rows": rows,
+            "cols": cols,
+            "pages": rows * cols,
+            "needs_confirmation": print_layout.needs_confirmation(rows, cols),
+            "limit": print_layout.CONFIRM_ABOVE,
+            "text": print_layout.plan_text(rows, cols),
+            "area_m": {"width": x1 - x0, "height": y1 - y0},
+            "crs": metre_crs.authid(),
+        }
+        return plan, area, scale
+
+    @_operation
+    def plan_print_layout(self, paper="A4", landscape=False, scale=5000, dem=None, extent=None, crs=None):
+        plan, _, _ = self._print_plan(self._dock(), paper, landscape, scale, dem, extent, crs)
+        return plan
+
+    @_operation
+    def create_print_layout(
+        self,
+        paper="A4",
+        landscape=False,
+        scale=5000,
+        dem=None,
+        extent=None,
+        crs=None,
+        allow_large=False,
+        open_designer=False,
+    ):
+        dock = self._dock()
+        plan, area, scale = self._print_plan(dock, paper, landscape, scale, dem, extent, crs)
+        if plan["needs_confirmation"] and not allow_large:
+            raise ApiError(
+                "too_many_pages",
+                f"{plan['pages']} 枚になります（上限 {plan['limit']} 枚）。",
+                "縮尺・用紙・範囲を見直すか、allow_large=True で再実行してください。",
+                planned=plan,
+            )
+        layout = print_layout.create_print_layout(
+            QgsProject.instance(), area[0], area[1], paper, bool(landscape), scale
+        )
+        if open_designer:
+            dock.iface.openLayoutDesigner(layout)
+        return {"layout_name": layout.name(), **plan}

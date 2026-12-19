@@ -232,7 +232,7 @@ class BasemapPanelTest(unittest.TestCase):
 
         from ui_patch import patch_ui
 
-        with patch_ui("generate_basemap", fake), patch_ui("notify_user"):
+        with patch.object(bg, "generate_basemap", fake), patch_ui("notify_user"):
             dock._on_generate_basemap()
         options = captured["options"]
         self.assertEqual((options.index_interval, options.contour_interval), (50.0, 10.0))

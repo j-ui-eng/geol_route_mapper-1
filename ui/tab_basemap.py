@@ -29,23 +29,17 @@ from ..core.basemap_generator import (
     LABEL_INDEX,
     LABEL_NONE,
     BasemapOptions,
-    generate_basemap,
+    build_basemap,
 )
 from ..core.roads import LOCAL_ROAD_FILE_FILTER
 from ..core.dem import (
     FILL_DISTANCE_DEFAULT,
     FILL_DISTANCE_MAX,
     check_dem,
-    fill_nodata,
 )
-from ..core.persistence import (
-    outputs_dir,
-    trials_dir,
-)
+from ..core.persistence import outputs_dir, trials_dir
 from ..core.trials import default_trials_dir
 from ..core.utils import (
-    crs_text,
-    ensure_projected_dem,
     log_error,
     notify_user,
 )
@@ -154,15 +148,6 @@ class BasemapTabMixin:
         self.tabs.setCurrentIndex(2)
         self.ex_geojson_btn.setFocus()
 
-    def _remember_basemap_extent(self, proj_dem):
-        rect = proj_dem.extent()
-        QgsProject.instance().writeEntry(
-            "geol_route_mapper",
-            "basemap_extent",
-            f"{rect.xMinimum()},{rect.yMinimum()},{rect.xMaximum()},{rect.yMaximum()},"
-            f"{crs_text(proj_dem.crs())}",
-        )
-
     def _use_basemap_extent(self, selector):
         stored, found = QgsProject.instance().readEntry(
             "geol_route_mapper", "basemap_extent", ""
@@ -235,18 +220,6 @@ class BasemapTabMixin:
             return
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            folder = outputs_dir(default_trials_dir())
-            os.makedirs(folder, exist_ok=True)
-            if self.bm_fill_nodata.isChecked():
-                dem = fill_nodata(
-                    dem, self.bm_fill_distance.value(), output_dir=folder, iface=self.iface
-                )
-                if dem.name().endswith("_filled"):
-                    QgsProject.instance().addMapLayer(dem)
-                    self.bm_dem_combo.setLayer(dem)
-            proj_dem = ensure_projected_dem(dem, iface=self.iface)
-            if self.bm_range.extent is not None:
-                proj_dem = self._clip_layer(proj_dem, self.bm_range.extent)
             options = BasemapOptions(
                 index_interval=self.bm_index_interval.value(),
                 contour_interval=self.bm_contour_interval.value(),
@@ -256,10 +229,19 @@ class BasemapTabMixin:
                 fetch_roads=self.bm_fetch_roads.isChecked(),
                 prefer_gsi=self.bm_road_source.currentData() == "gsi",
             )
-            result = generate_basemap(
-                proj_dem, options, folder, self.iface, self._pick_local_road_file
+            run = build_basemap(
+                dem,
+                options,
+                fill_distance=self.bm_fill_distance.value() if self.bm_fill_nodata.isChecked() else None,
+                extent=self.bm_range.extent,
+                road_picker=self._pick_local_road_file,
+                iface=self.iface,
+                folder=outputs_dir(default_trials_dir()),
             )
-            self._remember_basemap_extent(proj_dem)
+            result = run.result
+            if run.filled_dem is not None:
+                QgsProject.instance().addMapLayer(run.filled_dem)
+                self.bm_dem_combo.setLayer(run.filled_dem)
             notify_user(
                 self.iface,
                 "GeolRouteMapper",

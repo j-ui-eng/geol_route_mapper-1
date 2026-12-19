@@ -22,7 +22,6 @@ from qgis.PyQt.QtWidgets import (
 from qgis.core import (
     Qgis,
     QgsCoordinateReferenceSystem,
-    QgsCoordinateTransform,
     QgsProject,
     QgsVectorLayer,
 )
@@ -36,10 +35,8 @@ from ..core.roads import (
     write_mbtiles_attribution,
 )
 from ..core.utils import (
-    compute_utm_crs,
     log_error,
     notify_user,
-    working_crs,
 )
 from .common import _style_primary
 
@@ -247,28 +244,12 @@ class ExportTabMixin:
 
         The target range if set, else the whole DEM, else the map view.
         """
-        dem = self.dem_combo.currentLayer()
         canvas = self.iface.mapCanvas()
-        if dem is not None and dem.isValid():
-            crs = working_crs(dem)
-            if self.bm_range.extent is not None:
-                rect, authid = self.bm_range.extent
-                source = QgsCoordinateReferenceSystem(authid)
-            else:
-                rect, source = dem.extent(), dem.crs()
-        else:
-            rect, source = canvas.extent(), canvas.mapSettings().destinationCrs()
-            if not source.isValid():
-                return None
-            crs = source
-            if source.isGeographic():
-                center = rect.center()
-                crs = compute_utm_crs(center.x(), center.y())
-        if source != crs:
-            rect = QgsCoordinateTransform(source, crs, QgsProject.instance()).transformBoundingBox(rect)
-        if rect.isEmpty():
-            return None
-        return (rect.xMinimum(), rect.yMinimum(), rect.xMaximum(), rect.yMaximum()), crs
+        return print_layout.resolve_print_area(
+            self.dem_combo.currentLayer(),
+            self.bm_range.extent,
+            (canvas.extent(), canvas.mapSettings().destinationCrs()),
+        )
 
     def _print_plan(self):
         """``(rows, cols)`` for the current choices, or None."""

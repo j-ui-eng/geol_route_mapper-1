@@ -95,6 +95,43 @@ def needs_confirmation(rows, cols):
     return rows * cols > CONFIRM_ABOVE
 
 
+def resolve_print_area(dem_layer=None, extent=None, view=None):
+    """The ground area to print, as ``((xmin, ymin, xmax, ymax), crs)`` in metres.
+
+    Uses ``extent`` ``(QgsRectangle, authid)`` if given, else the whole DEM, else
+    ``view`` ``(QgsRectangle, QgsCoordinateReferenceSystem)`` (the map view).
+    A geographic source is converted to the DEM's metre CRS, or the local UTM zone,
+    so that page counts and scales are right.
+
+    Returns:
+        tuple | None: None when there is nothing usable.
+    """
+    from qgis.core import QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsProject
+
+    from .utils import compute_utm_crs, working_crs
+
+    if dem_layer is not None and dem_layer.isValid():
+        crs = working_crs(dem_layer)
+        if extent is not None:
+            rect, source = extent[0], QgsCoordinateReferenceSystem(extent[1])
+        else:
+            rect, source = dem_layer.extent(), dem_layer.crs()
+    elif view is not None:
+        rect, source = view
+        if not source.isValid():
+            return None
+        crs = source
+        if source.isGeographic():
+            crs = compute_utm_crs(rect.center().x(), rect.center().y())
+    else:
+        return None
+    if source != crs:
+        rect = QgsCoordinateTransform(source, crs, QgsProject.instance()).transformBoundingBox(rect)
+    if rect.isEmpty():
+        return None
+    return (rect.xMinimum(), rect.yMinimum(), rect.xMaximum(), rect.yMaximum()), crs
+
+
 def layout_name(paper, landscape, scale):
     return f"ルートマップ {paper}{'横' if landscape else '縦'} 1:{scale:,}"
 

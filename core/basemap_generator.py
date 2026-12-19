@@ -12,6 +12,9 @@ from dataclasses import dataclass
 from osgeo import gdal, ogr, osr
 from qgis.core import (
     Qgis,
+    QgsCoordinateReferenceSystem,
+    QgsCoordinateTransform,
+    QgsRasterLayer,
     QgsLineSymbol,
     QgsPalLayerSettings,
     QgsProject,
@@ -23,10 +26,12 @@ from qgis.core import (
 )
 from qgis.PyQt.QtGui import QColor
 
-from .dem import with_exact_range
-from .persistence import persist_layers
+from .dem import check_dem, fill_nodata, with_exact_range
+from .persistence import outputs_dir, persist_layers
 from .roads import fetch_osm_roads, set_credit
-from .utils import log_info
+from .structure_modeler import clip_dem_to_extent
+from .trials import default_trials_dir
+from .utils import crs_text, ensure_projected_dem, log_info
 
 BASEMAP_GROUP_NAME = "Basemap"
 # Replaced on regeneration: the earlier two-group layout and its Japanese names.
@@ -390,3 +395,70 @@ def generate_basemap(proj_dem, options, folder, iface=None, road_picker=None):
         roads_missing=options.fetch_roads and roads is None,
         timing=clock.text(),
     )
+
+
+def clip_layer(proj_dem, extent):
+    """Temporary DEM layer cut to ``extent`` = ``(QgsRectangle, crs authid)``."""
+    rect, authid = extent
+    rect = QgsCoordinateTransform(
+        QgsCoordinateReferenceSystem(authid), proj_dem.crs(), QgsProject.instance()
+    ).transformBoundingBox(rect)
+    path = os.path.join(tempfile.mkdtemp(prefix="geol_clip_"), "dem_clip.tif")
+    clip_dem_to_extent(
+        proj_dem.source(),
+        [rect.xMinimum(), rect.yMinimum(), rect.xMaximum(), rect.yMaximum()],
+        path,
+    )
+    layer = QgsRasterLayer(path, f"{proj_dem.name()}_clip")
+    if not layer.isValid():
+        raise RuntimeError("切り抜いた DEM を読み込めません。")
+    return layer
+
+
+def remember_basemap_extent(proj_dem):
+    """Keep the extent of the last basemap with the project (Tab 3 can reuse it)."""
+    rect = proj_dem.extent()
+    QgsProject.instance().writeEntry(
+        "geol_route_mapper",
+        "basemap_extent",
+        f"{rect.xMinimum()},{rect.yMinimum()},{rect.xMaximum()},{rect.yMaximum()},"
+        f"{crs_text(proj_dem.crs())}",
+    )
+
+
+@dataclass
+class BasemapRun:
+    """What ``build_basemap`` made: the result, the DEM it used, and the filled copy."""
+
+    result: BasemapResult
+    dem: object
+    filled_dem: object = None  # the ``_filled`` layer when the fill changed the DEM
+    proj_dem: object = None
+
+
+def build_basemap(
+    dem, options, fill_distance=None, extent=None, road_picker=None, iface=None, folder=None
+):
+    """The whole basemap run, shared by the panel and the Python API.
+
+    Order: check the DEM, fill NoData (if ``fill_distance``), project to metres,
+    cut to ``extent`` ``(QgsRectangle, authid)``, then ``generate_basemap``.
+    Never opens a dialog; ``road_picker`` is the only way a file is asked for.
+
+    Raises:
+        ValueError: The DEM cannot be used (Japanese message with the next step).
+    """
+    check_dem(dem)
+    folder = folder or outputs_dir(default_trials_dir())
+    os.makedirs(folder, exist_ok=True)
+    filled = None
+    if fill_distance:
+        used = fill_nodata(dem, fill_distance, output_dir=folder, iface=iface)
+        if used is not dem:
+            filled = dem = used
+    proj_dem = ensure_projected_dem(dem, iface=iface)
+    if extent is not None:
+        proj_dem = clip_layer(proj_dem, extent)
+    result = generate_basemap(proj_dem, options, folder, iface, road_picker)
+    remember_basemap_extent(proj_dem)
+    return BasemapRun(result=result, dem=dem, filled_dem=filled, proj_dem=proj_dem)

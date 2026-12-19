@@ -40,7 +40,6 @@ from qgis.core import (
     QgsMapLayerProxyModel,
     QgsPointXY,
     QgsProject,
-    QgsRasterLayer,
     QgsRectangle,
 )
 from qgis.gui import (
@@ -86,7 +85,6 @@ from ..core.persistence import (
     outputs_dir,
     persist_layers,
     safe_stem,
-    trials_dir,
 )
 from ..core.models import get_model
 from ..core.trial_crs import reproject_trial
@@ -97,7 +95,6 @@ from ..core.trials import (
     save_trial_json,
 )
 from ..core.structure_modeler import (
-    clip_dem_to_extent,
     extract_stratum_contours_and_boundary,
     load_stratum_contour_layers,
     register_hypothesis_group,
@@ -337,23 +334,6 @@ class ModelTabMixin:
         selector.pickRequested.connect(self._start_rect_pick)
         dem_combo.layerChanged.connect(lambda *_: selector.set_extent(selector.extent))
         return selector
-
-    def _clip_layer(self, proj_dem, extent):
-        """Temporary DEM layer cut to ``(rect, authid)``."""
-        rect, authid = extent
-        rect = QgsCoordinateTransform(
-            QgsCoordinateReferenceSystem(authid), proj_dem.crs(), QgsProject.instance()
-        ).transformBoundingBox(rect)
-        path = os.path.join(tempfile.mkdtemp(prefix="geol_clip_"), "dem_clip.tif")
-        clip_dem_to_extent(
-            proj_dem.source(),
-            [rect.xMinimum(), rect.yMinimum(), rect.xMaximum(), rect.yMaximum()],
-            path,
-        )
-        layer = QgsRasterLayer(path, f"{proj_dem.name()}_clip")
-        if not layer.isValid():
-            raise RuntimeError("切り抜いた DEM を読み込めません。")
-        return layer
 
     def _start_rect_pick(self, selector=None):
         self._finish_point_pick()
@@ -1127,34 +1107,6 @@ class ModelTabMixin:
             )
         return outcrops, skipped, target
 
-    def _on_import_geotrail_package(self):
-        zip_path, _ = QFileDialog.getOpenFileName(
-            self,
-            "GeoTrail エクスポート ZIP を選択",
-            self._trials_dir(),
-            "GeoTrail ZIP (*.zip);;All Files (*)",
-        )
-        if not zip_path:
-            return
-        try:
-            proj_dir = os.path.dirname(QgsProject.instance().fileName()) if QgsProject.instance().fileName() else ""
-            extract_dir = None
-            if proj_dir:
-                stem = os.path.splitext(os.path.basename(zip_path))[0] or "geotrail"
-                extract_dir = os.path.join(proj_dir, "geotrail_imports", stem)
-            result = import_geotrail_package(zip_path, extract_dir=extract_dir)
-            if result["structures_layer"] is not None:
-                self.cv_import_layer.setLayer(result["structures_layer"])
-            notify_user(
-                self.iface,
-                "GeolRouteMapper",
-                f"グループ「{result['group_name']}」に {len(result['layers'])} レイヤを読み込みました。",
-                level=Qgis.Success,
-            )
-        except Exception as exc:
-            log_error("GeoTrail package import failed", exc)
-            notify_user(self.iface, "GeolRouteMapper", f"GeoTrail ZIP 読込エラー: {exc}", level=Qgis.Critical)
-
     def _add_table_row(self):
         row = self.cv_table.rowCount()
         self.cv_table.insertRow(row)
@@ -1279,8 +1231,12 @@ class ModelTabMixin:
                 return rec["x"], rec["y"], rec["z"], rec["strike"], rec["dip"]
         return None
 
-    def _execute_structure_trial(self, dem, trial_data, save_json=True):
-        """Execute planar/curved modeling, register group, and optionally save JSON."""
+    def _execute_structure_trial(self, dem, trial_data, save_json=True, executed_by="ui"):
+        """Execute planar/curved modeling, register group, and optionally save JSON.
+
+        ``executed_by`` (``"ui"`` or ``"api"``) is kept in the trial JSON. After the run,
+        ``self._last_trial`` holds ``worst_misfit_m`` and ``json_path`` for the caller.
+        """
         proj_dem = ensure_projected_dem(dem, iface=self.iface)
         model_name = (trial_data.get("model_name") or "hypothesis").strip()
         trial_index = next_trial_index(
@@ -1291,7 +1247,7 @@ class ModelTabMixin:
 
         work_dir = tempfile.mkdtemp(prefix="geol_hyp_")
         stratum_path = os.path.join(work_dir, f"{safe_stem(group_name)}_stratum.tif")
-        trial_data = reproject_trial(trial_data, proj_dem.crs())
+        trial_data = {**reproject_trial(trial_data, proj_dem.crs()), "executed_by": executed_by}
         mode = trial_data["mode"]
         # Trials saved before this correction existed are redrawn unchanged.
         p = corrected_params(
@@ -1386,17 +1342,18 @@ class ModelTabMixin:
         )
         self.sync_hypothesis_groups(active_group_name=group_name)
 
+        json_path = None
         if save_json:
             payload = dict(trial_data)
             payload["group_name"] = group_name
             payload["dem_source"] = dem.source()
             payload["crs"] = crs_text(proj_dem.crs())
-            save_trial_json(
+            json_path = save_trial_json(
                 payload,
                 trials_dir=self._trials_dir(),
                 trial_index=trial_index,
             )
-
+        self._last_trial = {"worst_misfit_m": worst_misfit, "json_path": json_path}
         return group_name
 
     def _on_run_structure_model(self):
