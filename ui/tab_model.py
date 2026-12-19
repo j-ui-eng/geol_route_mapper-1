@@ -1050,6 +1050,7 @@ class ModelTabMixin:
             "json_path": json_path,
             "warnings": [*notes.get("warnings", []), *checks.get("warnings", [])],
             "side_check": checks.get("side_check"),
+            "outlier_checks": checks.get("outlier_checks"),
         }
         return group_name
 
@@ -1098,6 +1099,7 @@ class ModelTabMixin:
                         "target_boundary": self.bd_target.currentText(),
                         "attitude_labels": self._selected_reference_labels(),
                         "smoothness": self.bd_smoothness.currentData(),
+                        "suppress_outliers": self.bd_suppress.isChecked(),
                     },
                     "style": {"boundary_color": "#D32F2F", "contour_color": "#7B1FA2"},
                 }
@@ -1226,7 +1228,10 @@ class ModelTabMixin:
             self._fill_table(_table_rows(p), QgsCoordinateReferenceSystem(crs))
             if trial_data.get("mode") == "boundary":
                 self._restore_boundary_choice(
-                    p.get("target_boundary"), p.get("attitude_labels"), p.get("smoothness")
+                    p.get("target_boundary"),
+                    p.get("attitude_labels"),
+                    p.get("smoothness"),
+                    p.get("suppress_outliers", True),
                 )
 
     def _summarise(self, trial_data):

@@ -207,6 +207,80 @@ class FieldMathTest(unittest.TestCase):
         np.testing.assert_allclose(full, 3.0 * centres[None, :] + 2.0 * centres[:, None], atol=1e-9)
 
 
+class RobustTest(unittest.TestCase):
+    GOOD = [(0, 0, 30, 20), (400, 100, 30, 20), (800, -100, 30, 20), (200, 500, 30, 20), (700, 600, 30, 20)]
+
+    def report(self, readings, smoothness="standard", suppress=True):
+        fit = af.robust_fit(readings, smoothness, suppress)
+        refs = [(n, "A", r[0], r[1]) for n, r in enumerate(readings, start=1)]
+        return fit, af.outlier_report(fit, refs)
+
+    def test_uniform_readings_keep_weight_one_and_the_exact_plane(self):
+        fit, report = self.report(self.GOOD)
+        np.testing.assert_array_equal(fit.weights, np.ones(5))
+        self.assertTrue(all(item["flag"] is None for item in report["items"]))
+        self.assertEqual(report["flag_deg"], 25.0)  # sigma sits on its floor
+        field = af.AttitudeField(self.GOOD, "standard", fit.weights)
+        xs, ys = np.array([300.0, 5000.0]), np.array([50.0, -4000.0])
+        got = af.stratum_elevation([(10, 20, 800.0)], field, xs, ys)
+        np.testing.assert_allclose(got, plane_z(30, 20, 10, 20, 800.0)(xs, ys), atol=1e-6)
+
+    def test_an_odd_reading_is_flagged_and_its_weight_lowered(self):
+        readings = [*self.GOOD, (500, 300, 150, 50)]
+        fit, report = self.report(readings)
+        self.assertTrue(report["damped"])
+        flagged = [item for item in report["items"] if item["flag"]]
+        self.assertEqual([item["no"] for item in flagged], [6])
+        self.assertEqual(flagged[0]["flag"], "outlier")
+        self.assertLess(fit.weights[5], 0.6)
+        self.assertGreater(fit.weights[:5].min(), 0.9)
+        self.assertGreater(flagged[0]["theta_loo_deg"], 50.0)
+        json.dumps(report)
+        self.assertIn("6 行目", af.outlier_warnings(report)[0])
+
+    def test_damping_pulls_the_surface_back_to_the_majority(self):
+        readings = [*self.GOOD, (500, 300, 150, 50)]
+        truth = plane_z(30, 20, 0, 0, 100.0)(1500.0, 900.0)
+
+        def at_far_point(suppress):
+            fit = af.robust_fit(readings, "smooth", suppress)
+            field = af.AttitudeField(readings, "smooth", fit.weights)
+            return af.stratum_elevation([(0, 0, 100.0)], field, [1500.0], [900.0])[0]
+
+        self.assertLess(abs(at_far_point(True) - truth), abs(at_far_point(False) - truth))
+
+    def test_with_three_readings_or_fewer_nothing_is_damped(self):
+        fit, report = self.report([(0, 0, 30, 20), (400, 0, 30, 20), (200, 300, 150, 50)])
+        self.assertFalse(report["damped"])
+        np.testing.assert_array_equal(fit.weights, np.ones(3))
+        self.assertTrue(any(item["flag"] for item in report["items"]))  # still reported
+        self.assertIn("3 点以下", " ".join(af.outlier_warnings(report)))
+
+    def test_switched_off_still_reports_without_damping(self):
+        fit, report = self.report([*self.GOOD, (500, 300, 150, 50)], suppress=False)
+        np.testing.assert_array_equal(fit.weights, np.ones(6))
+        self.assertTrue(report["items"][5]["flag"])
+        self.assertIn("OFF", " ".join(af.outlier_warnings(report)))
+
+    def test_a_reversed_dip_direction_gets_its_own_message(self):
+        steep = [(0, 0, 30, 80), (400, 100, 30, 80), (800, -100, 30, 80), (200, 500, 30, 80), (700, 600, 30, 80)]
+        _, report = self.report([*steep, (500, 300, 210, 80)])  # strike +180: dips the other way
+        item = report["items"][5]
+        self.assertEqual(item["flag"], "direction")
+        self.assertGreater(item["theta_loo_deg"], 120.0)
+        self.assertLess(item["theta_axis_deg"], 25.0)
+        self.assertIn("E/W", af.outlier_warnings(report)[0])
+
+    def test_one_reading_has_nothing_to_compare(self):
+        fit, report = self.report([(0, 0, 30, 20)])
+        self.assertIsNone(report["items"][0]["theta_loo_deg"])
+        self.assertFalse(report["damped"])
+
+    def test_flat_dot_products_are_clipped(self):
+        # Two identical normals can give a dot product of 1 + 1e-16.
+        self.assertEqual(af._angles(np.array([0.0, 0.0, 1.0]), np.array([0.0, 0.0, 1.0 + 1e-15])), (0.0, 0.0))
+
+
 class SideCheckTest(unittest.TestCase):
     def check(self, rows, labels=("A", "B"), target="A/B"):
         flat = lambda xs, ys: np.full(len(xs), 100.0)  # noqa: E731
@@ -427,6 +501,26 @@ class BoundaryApiTest(ApiTestCase):
         dock = self.plugin.dock_widget
         self.assertEqual(dock._table_count(), 3)  # rows are not doubled
         self.assertEqual(dock.bd_target.currentText(), "A/B")
+
+    def test_outlier_checks_come_back_through_the_api_and_the_switch_is_stored(self):
+        rows = [
+            [100, 100, 150, None, None, "boundary", "A/B"],
+            [150, 100, 175, 0, 20, "attitude", "A"], [150, 140, 178, 0, 20, "attitude", "A"],
+            [150, 60, 172, 0, 20, "attitude", "A"], [50, 100, 130, 0, 20, "attitude", "B"],
+            [50, 140, 133, 0, 20, "attitude", "B"], [30, 60, 128, 120, 55, "attitude", "B"],
+        ]
+        result = self.assert_ok(self.api.run_boundary_model(
+            dem="TestDEM", outcrops=rows, contour_interval=20.0, model_name="Out", suppress_outliers=True))
+        checks = result["outlier_checks"]
+        self.assertTrue(checks["damped"])
+        self.assertEqual([i["no"] for i in checks["items"] if i["flag"]], [7])
+        self.assertTrue(any("7 行目" in w for w in result["warnings"]))
+        self.assertEqual(load_trial_json(result["json_path"])["params"]["suppress_outliers"], True)
+        off = self.assert_ok(self.api.run_boundary_model(
+            dem="TestDEM", outcrops=rows, contour_interval=20.0, model_name="Off", suppress_outliers=False))
+        self.assertFalse(off["outlier_checks"]["damped"])
+        self.assertEqual(self.api.reload_trial(json_path=off["json_path"])["ok"], True)
+        self.assertFalse(self.plugin.dock_widget.bd_suppress.isChecked())
 
     def test_smoothness_is_stored_validated_and_restored(self):
         result = self.assert_ok(self.run_model(model_name="Sm", smoothness="smooth"))

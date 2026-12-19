@@ -8,7 +8,11 @@
     attitude_labels: labels whose readings the surface follows; None picks the units
         on both sides of the target.
     smoothness: ``local`` / ``standard`` (default) / ``smooth`` / ``almost_planar``.
+    suppress_outliers: lower the weight of readings far from their surroundings
+        (default True); they are reported either way.
 """
+
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -17,6 +21,9 @@ from ..attitude_field import (
     SMOOTHNESS,
     AttitudeField,
     check_smoothness,
+    outlier_report,
+    outlier_warnings,
+    robust_fit,
     coarse_axes,
     side_check,
     stratum_elevation,
@@ -26,6 +33,7 @@ from ..boundary_rows import (
     DIP,
     KIND,
     KIND_ATTITUDE,
+    LABEL,
     STRIKE,
     X,
     Y,
@@ -100,16 +108,30 @@ class BoundaryAttitudeModel(StructureModel):
                 "走向・傾斜のある露頭を入力し、「参考にする姿勢」の区分にチェックを入れてください。",
             )
 
-    def _field_and_anchors(self, params):
+    def _analysis(self, params):
+        """Everything a run needs: rows, choice, robust fit, field and anchors."""
         rows, target, labels = _rows_and_choice(params)
-        field = AttitudeField(
-            ((r[X], r[Y], r[STRIKE], r[DIP]) for r in reference_rows(rows, labels)),
-            params.get("smoothness") or DEFAULT_SMOOTHNESS,
+        smoothness = params.get("smoothness") or DEFAULT_SMOOTHNESS
+        references = [
+            (number, row)
+            for number, row in enumerate(rows, start=1)
+            if has_attitude(row) and row[LABEL] in labels
+        ]
+        readings = [(row[X], row[Y], row[STRIKE], row[DIP]) for _, row in references]
+        fit = robust_fit(readings, smoothness, bool(params.get("suppress_outliers", True)))
+        return SimpleNamespace(
+            rows=rows,
+            target=target,
+            labels=labels,
+            fit=fit,
+            references=[(no, row[LABEL], row[X], row[Y]) for no, row in references],
+            field=AttitudeField(readings, smoothness, fit.weights),
+            anchors=[r[:3] for r in target_rows(rows, target)],
         )
-        return rows, target, labels, field, [r[:3] for r in target_rows(rows, target)]
 
     def build(self, dem_path, output_path, params, report=None):
-        _, _, _, field, anchors = self._field_and_anchors(params)
+        run = self._analysis(params)
+        field, anchors = run.field, run.anchors
         terrain, nodata, gt, proj, _, _ = _read_dem_grid(dem_path)
         rows, cols = terrain.shape
         u = coarse_axes(cols, MAX_COARSE)
@@ -125,15 +147,17 @@ class BoundaryAttitudeModel(StructureModel):
         return output_path
 
     def surface_at(self, params, points):
-        _, _, _, field, anchors = self._field_and_anchors(params)
-        return stratum_elevation(anchors, field, [p[0] for p in points], [p[1] for p in points])
+        run = self._analysis(params)
+        return stratum_elevation(run.anchors, run.field, [p[0] for p in points], [p[1] for p in points])
 
     def diagnose(self, params):
-        rows, target, labels, field, anchors = self._field_and_anchors(params)
+        run = self._analysis(params)
         check = side_check(
-            rows, target, labels, lambda xs, ys: stratum_elevation(anchors, field, xs, ys)
+            run.rows, run.target, run.labels,
+            lambda xs, ys: stratum_elevation(run.anchors, run.field, xs, ys),
         )
-        warnings = list(field.warnings())
+        outliers = outlier_report(run.fit, run.references)
+        warnings = outlier_warnings(outliers)  # the clamp note comes from build()
         if not check["judged"]:
             warnings.append(f"境界の両側の判定: {check['reason']}")
         elif check["reversed"]:
@@ -142,7 +166,7 @@ class BoundaryAttitudeModel(StructureModel):
                 f"{len(check['reversed'])} 点の姿勢が境界の反対側にあります: {names}。"
                 "区分の付け間違いか、別の構造の姿勢の可能性があります。"
             )
-        return {"warnings": warnings, "side_check": check}
+        return {"warnings": warnings, "side_check": check, "outlier_checks": outliers}
 
     def summary(self, params):
         rows, target, labels = _rows_and_choice(params)

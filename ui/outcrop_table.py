@@ -213,6 +213,13 @@ class OutcropTableMixin:
             "平滑: 広域の緩い曲がりだけを残す。ほぼ平面: 参考姿勢の平均で 1 枚の平面。"
         )
         form.addRow("滑らかさ:", self.bd_smoothness)
+        self.bd_suppress = QCheckBox("外れ値を抑える", panel)
+        self.bd_suppress.setChecked(True)
+        self.bd_suppress.setToolTip(
+            "周囲の姿勢から大きくずれた姿勢の重みを下げます（消しはしません）。\n"
+            "ずれた姿勢は警告で行番号を示します。参考姿勢が 3 点以下のときは下げません。"
+        )
+        form.addRow(self.bd_suppress)
         self._bd_refreshing = False
         self.bd_target.currentIndexChanged.connect(self._on_target_chosen)
         self.cv_table.itemChanged.connect(self._refresh_boundary_choices)
@@ -274,11 +281,12 @@ class OutcropTableMixin:
     def _selected_reference_labels(self):
         return [box.text() for box in self.bd_labels_box.findChildren(QCheckBox) if box.isChecked()]
 
-    def _restore_boundary_choice(self, target, labels, smoothness=None):
+    def _restore_boundary_choice(self, target, labels, smoothness=None, suppress=True):
         """Select ``target``, ``labels`` and smoothness again (used when a trial is reloaded)."""
         self.bd_target.setCurrentText(target or "")
         index = self.bd_smoothness.findData(smoothness or DEFAULT_SMOOTHNESS)
         self.bd_smoothness.setCurrentIndex(max(index, 0))
+        self.bd_suppress.setChecked(bool(suppress))
         if labels is not None:
             for box in self.bd_labels_box.findChildren(QCheckBox):
                 box.setChecked(box.text() in labels)

@@ -207,12 +207,13 @@ OPERATIONS = {
             "target_boundary": _arg("str | None", None, "対象境界（例 A/B）。None は境界が 1 種類のときだけ自動"),
             "attitude_labels": _arg("[str] | None", None, "参考にする姿勢の区分。None は対象の両隣（A/B なら A と B、境界自身に姿勢があればそれも）"),
             "smoothness": _arg("str", DEFAULT_SMOOTHNESS, "露頭への敏感さ。local（近くの露頭に敏感）/ standard / smooth（広域の曲がりだけ）/ almost_planar（参考姿勢の平均で 1 枚の平面）", allowed=list(SMOOTHNESS)),
+            "suppress_outliers": _arg("bool", True, "周囲から大きくずれた姿勢の重みを Huber 法で下げる（消さない）。参考姿勢 3 点以下では下げない"),
             "model_name": _arg("str | None", None, "試行の名前"),
             "contour_interval": _arg("float | None", None, "地層等高線の間隔", unit="m"),
             "declination_west_deg": _DECL,
             "save_json": _arg("bool", True, "trial_NN.json を保存する"),
         },
-        "returns": "run_planar_model と同じ。さらに side_check（units の above/below、upper、reversed、judged と reason）、warnings。misfit_m は対象境界の各点",
+        "returns": "run_planar_model と同じ。さらに outlier_checks（items: no=表の行番号, label, theta_loo_deg=一つ抜きの角度差 deg, theta_axis_deg=面としての角度差, weight, flag=outlier/direction/null。sigma_deg, k_deg, flag_deg, damped）、side_check（units の above/below、upper、reversed、judged と reason）、warnings。misfit_m は対象境界の各点",
         "errors": ["invalid_argument: 姿勢の行に走向・傾斜がない、対象境界がない、参考姿勢が 0 件、姿勢が打ち消し合う（next_action を参照）"],
     },
     "run_curved_model": {
@@ -432,6 +433,7 @@ class GeolRouteMapperAPI:
                 "target": dock.bd_target.currentText(),
                 "attitude_labels": dock._selected_reference_labels(),
                 "smoothness": dock.bd_smoothness.currentData(),
+                "suppress_outliers": dock.bd_suppress.isChecked(),
             },
             "active_trial": dock._active_trial,
             "trials": [g.name() for g in trial_groups.list_trials(root)],
@@ -707,6 +709,7 @@ class GeolRouteMapperAPI:
             "misfit_m": {"max_abs": last["worst_misfit_m"], "per_outcrop": misfits},
             "warnings": last.get("warnings", []),
             "side_check": last.get("side_check"),
+            "outlier_checks": last.get("outlier_checks"),
         }
 
     @_operation
@@ -753,7 +756,7 @@ class GeolRouteMapperAPI:
         dock._add_azimuth_correction(trial_data)
         return {**self._run_trial(dock, dem_layer, trial_data, save_json), "params": trial_data["params"]}
 
-    def _boundary_params(self, dock, outcrops, target_boundary, attitude_labels, smoothness):
+    def _boundary_params(self, dock, outcrops, target_boundary, attitude_labels, smoothness, suppress):
         """``params`` of a boundary trial from the given rows (or the panel's table)."""
         rows = dock._read_boundary_outcrops() if outcrops is None else normalise_rows(outcrops)
         target = target_boundary
@@ -771,6 +774,7 @@ class GeolRouteMapperAPI:
             "target_boundary": target,
             "attitude_labels": labels,
             "smoothness": check_smoothness(smoothness or DEFAULT_SMOOTHNESS),
+            "suppress_outliers": bool(suppress),
         }
 
     @_operation
@@ -785,6 +789,7 @@ class GeolRouteMapperAPI:
         declination_west_deg=None,
         save_json=True,
         smoothness=None,
+        suppress_outliers=True,
     ):
         dock = self._dock()
         dem_layer = self._resolve_dem(dem)
@@ -793,7 +798,9 @@ class GeolRouteMapperAPI:
             dock.st_contour_interval.setValue(float(contour_interval))
         if declination_west_deg is not None:
             dock.st_declination.setValue(float(declination_west_deg))
-        params = self._boundary_params(dock, outcrops, target_boundary, attitude_labels, smoothness)
+        params = self._boundary_params(
+            dock, outcrops, target_boundary, attitude_labels, smoothness, suppress_outliers
+        )
         get_model("boundary").validate(params)
         trial_data = {
             "model_name": (model_name or dock.st_model_name.currentText() or "hypothesis").strip(),
@@ -809,6 +816,7 @@ class GeolRouteMapperAPI:
             "target_boundary": params["target_boundary"],
             "attitude_labels": params["attitude_labels"],
             "smoothness": params["smoothness"],
+            "suppress_outliers": params["suppress_outliers"],
         }
 
     @_operation

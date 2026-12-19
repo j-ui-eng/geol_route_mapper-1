@@ -16,6 +16,7 @@ make the field closer to conservative, so the path error shrinks too.
 """
 
 import math
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -148,6 +149,155 @@ class AttitudeField:
             f"局所傾斜が {MAX_SLOPE_DEG:.0f}° を超える箇所が {self.clamped} 地点あり、"
             f"{MAX_SLOPE_DEG:.0f}° に抑えて計算しました。急傾斜の姿勢を確認してください。"
         ]
+
+
+# --- robust weights: leave-one-out residuals and Huber IRLS ----------------------------
+MIN_READINGS_FOR_DAMPING = 4  # with fewer, no reading can be told apart as the odd one
+SIGMA_FLOOR_DEG = 8.0
+MEDIAN_TO_SIGMA = 0.849  # 1 / sqrt(2 ln 2): Rayleigh median to scale
+HUBER_K = 1.5  # in sigma
+FLAG_SIGMA = 2.5
+FLAG_FLOOR_DEG = 25.0
+DIRECTION_VECTOR_DEG = 120.0  # far apart as vectors ...
+DIRECTION_AXIS_DEG = 25.0  # ... but nearly the same plane: the dip direction was reversed
+MAX_IRLS = 5
+WEIGHT_TOLERANCE = 0.01
+
+
+def _angles(normal, predicted):
+    """Angle between two unit normals as vectors and as axes (a plane has no up/down)."""
+    dot = float(np.clip(np.dot(normal, predicted), -1.0, 1.0))
+    return math.degrees(math.acos(dot)), math.degrees(math.acos(abs(dot)))
+
+
+def loo_angles(readings, smoothness, weights):
+    """Leave-one-out angles ``(vector, axis)`` in degrees for every reading.
+
+    Reading ``i`` is compared with the field built from all the others, regional mean
+    included, so an odd reading cannot hide in its own prediction.
+    """
+    result = []
+    for i, reading in enumerate(readings):
+        others = [r for k, r in enumerate(readings) if k != i]
+        field = AttitudeField(others, smoothness, np.delete(weights, i))
+        predicted = field.unit_normal([reading[0]], [reading[1]])[0]
+        result.append(_angles(strike_dip_to_normal(float(reading[2]), float(reading[3])), predicted))
+    return np.array(result, dtype=np.float64).reshape(-1, 2)
+
+
+@dataclass
+class RobustFit:
+    """Weights per reading and the leave-one-out angles they came from."""
+
+    weights: np.ndarray
+    vector_deg: object  # None when there is a single reading
+    axis_deg: object
+    sigma_deg: float
+    k_deg: float
+    flag_deg: float
+    suppress: bool  # was damping asked for
+    damped: bool  # was it done (needs enough readings)
+    iterations: int
+
+
+def _scales(vector_deg):
+    """Scale, Huber limit and flag limit (deg); the scale sits on its floor for few readings.
+
+    With under 4 readings the median is itself pulled by the odd one, so only the floor is used.
+    """
+    median = float(np.median(vector_deg)) if len(vector_deg) >= MIN_READINGS_FOR_DAMPING else 0.0
+    sigma = max(MEDIAN_TO_SIGMA * median, SIGMA_FLOOR_DEG)
+    return sigma, HUBER_K * sigma, max(FLAG_SIGMA * sigma, FLAG_FLOOR_DEG)
+
+
+def robust_fit(readings, smoothness=DEFAULT_SMOOTHNESS, suppress=True):
+    """Huber weights (IRLS) from leave-one-out angles; weights are 1 when there are < 4 readings."""
+    count = len(readings)
+    weights = np.ones(count)
+    AttitudeField(readings, smoothness, weights)  # the readings must not cancel out
+    if count < 2:
+        return RobustFit(weights, None, None, SIGMA_FLOOR_DEG, HUBER_K * SIGMA_FLOOR_DEG,
+                         FLAG_FLOOR_DEG, suppress, False, 0)
+    damped = suppress and count >= MIN_READINGS_FOR_DAMPING
+    iterations = 0
+    for _ in range(MAX_IRLS if damped else 0):
+        vector = loo_angles(readings, smoothness, weights)[:, 0]
+        _, k, _ = _scales(vector)
+        updated = np.where(vector <= k, 1.0, k / np.maximum(vector, 1e-9))
+        iterations += 1
+        done = float(np.abs(updated - weights).max()) < WEIGHT_TOLERANCE
+        weights = updated
+        AttitudeField(readings, smoothness, weights)  # checked again with each weighting
+        if done:
+            break
+    angles = loo_angles(readings, smoothness, weights)
+    sigma, k, flag = _scales(angles[:, 0])
+    return RobustFit(weights, angles[:, 0], angles[:, 1], sigma, k, flag, suppress, damped, iterations)
+
+
+def outlier_report(fit, references):
+    """JSON-ready ``outlier_checks``; ``references`` are ``(no, label, x, y)`` per reading.
+
+    ``flag`` is ``"outlier"`` (far from the surrounding readings), ``"direction"`` (far as
+    a vector but nearly the same plane: E/W or dip direction probably reversed) or None.
+    """
+    items = []
+    for k, (no, label, x, y) in enumerate(references):
+        vector = axis = None
+        flag = None
+        if fit.vector_deg is not None:
+            vector, axis = float(fit.vector_deg[k]), float(fit.axis_deg[k])
+            if vector > DIRECTION_VECTOR_DEG and axis < DIRECTION_AXIS_DEG:
+                flag = "direction"
+            elif vector >= fit.flag_deg:
+                flag = "outlier"
+        items.append(
+            {
+                "no": no,
+                "label": label,
+                "x": x,
+                "y": y,
+                "theta_loo_deg": None if vector is None else round(vector, 1),
+                "theta_axis_deg": None if axis is None else round(axis, 1),
+                "weight": round(float(fit.weights[k]), 3),
+                "flag": flag,
+            }
+        )
+    return {
+        "enabled": fit.suppress,
+        "damped": fit.damped,
+        "readings": len(items),
+        "iterations": fit.iterations,
+        "sigma_deg": round(fit.sigma_deg, 1),
+        "k_deg": round(fit.k_deg, 1),
+        "flag_deg": round(fit.flag_deg, 1),
+        "items": items,
+    }
+
+
+def outlier_warnings(report):
+    """Japanese lines for the flagged readings (empty when none)."""
+    flagged = [item for item in report["items"] if item["flag"]]
+    lines = []
+    for item in flagged:
+        where = f"{item['no']} 行目（{item['label']}）"
+        if item["flag"] == "direction":
+            lines.append(
+                f"{where}の姿勢は、傾斜の向き（E/W など）の記載ミスの可能性があります"
+                f"（向きは {item['theta_loo_deg']:.0f}° ずれ、面としては {item['theta_axis_deg']:.0f}° ずれ）。"
+            )
+        else:
+            lines.append(f"{where}の姿勢は、周囲の姿勢から {item['theta_loo_deg']:.0f}° ずれています。")
+    if flagged:
+        if report["damped"]:
+            lines.append("該当の姿勢は重みを下げて計算しました。残すか「使用」を外すかを確認してください。")
+        elif report["enabled"]:
+            lines.append(
+                f"参考姿勢が {MIN_READINGS_FOR_DAMPING - 1} 点以下のため、重みは下げずに計算しました。"
+            )
+        else:
+            lines.append("「外れ値を抑える」が OFF のため、重みは下げずに計算しました。")
+    return lines
 
 
 def _anchor_surface(anchor, field, x, y, steps):
