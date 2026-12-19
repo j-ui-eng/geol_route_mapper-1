@@ -187,29 +187,22 @@ class TestImportAndDock(unittest.TestCase):
 
         with patch_ui("notify_user", record), patch_ui("default_trials_dir", lambda: trials
         ):
-            # Planar model with range, elevation limits and intersection points.
+            # Planar model.
             dock.pl_attitude.setText("EW 20S")
             dock._apply_planar_notation()
             self.assertEqual((dock.pl_strike.value(), dock.pl_dip.value()), (90.0, 20.0))
             dock.pl_x0.setValue(500)
             dock.pl_y0.setValue(500)
             dock.pl_z0.setValue(280)
-            dock._set_extent((QgsRectangle(200, 200, 800, 800), "EPSG:32654"))
             data = run()
             layers = layers_of(data)
             self.assertEqual(len(layers), 3, layers)
             for name, layer in layers.items():
                 self.assertGreater(layer.featureCount(), 0, name)
-                extent = layer.extent()
-                self.assertGreaterEqual(extent.xMinimum(), 199.9, name)
-                self.assertLessEqual(extent.xMaximum(), 800.1, name)
 
             # Reload restores the settings.
-            dock._set_extent(None)
             dock._apply_trial_data_to_ui(data)
-            self.assertIsNotNone(dock._extent)
             dock._execute_structure_trial(dem, data, save_json=False)
-            dock._set_extent(None)
 
             # Import from points, then both new curved methods.
             points = self._point_layer(
@@ -236,10 +229,10 @@ class TestImportAndDock(unittest.TestCase):
             self.assertEqual(dock._read_curved_rows(True)[1][0][3:], (210.0, 50.0))
 
             # Rectangle tool restores the previous state.
-            dock._start_rect_pick()
+            dock._start_rect_pick(dock.bm_range)
             dock._on_rect_selected(QgsRectangle(0, 0, 10, 10))
             self.assertIsNone(dock._rect_tool)
-            self.assertIsNotNone(dock._extent)
+            self.assertIsNotNone(dock.bm_range.extent)
 
 
 if __name__ == "__main__":

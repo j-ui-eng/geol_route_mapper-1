@@ -82,8 +82,6 @@ class GeolRouteMapperDockWidget(
 
         self._build_ui()
         self._setup_field_inputs()
-        self.rg_range.changed.connect(self._show_range_band)
-        self.visibilityChanged.connect(self._show_range_band)
         self._connect_layer_tree_sync()
         self.sync_hypothesis_groups()
         self._refresh_export_list()

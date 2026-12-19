@@ -201,17 +201,11 @@ class GeolRouteMapperAPI:
         dem_layer,
         contour_interval=None,
         declination_west_deg=None,
-        extent=None,
-        crs=None,
     ):
         if contour_interval is not None:
             dock.st_contour_interval.setValue(float(contour_interval))
         if declination_west_deg is not None:
             dock.st_declination.setValue(float(declination_west_deg))
-        if extent is not None:
-            rect = self._to_rect(extent)
-            authid = crs or dem_layer.crs().authid()
-            dock.rg_range.set_extent(rect, authid)
 
     def run_planar_model(
         self,
@@ -226,8 +220,6 @@ class GeolRouteMapperAPI:
         lon=None,
         contour_interval=None,
         declination_west_deg=None,
-        extent=None,
-        crs=None,
         save_json=True,
     ):
         """Run a planar (monoclinal) geological structure model and register its trial group."""
@@ -240,8 +232,6 @@ class GeolRouteMapperAPI:
             dem_layer,
             contour_interval=contour_interval,
             declination_west_deg=declination_west_deg,
-            extent=extent,
-            crs=crs,
         )
 
         if lat is not None and lon is not None:
@@ -267,7 +257,6 @@ class GeolRouteMapperAPI:
             },
             "style": {"boundary_color": "#D32F2F", "contour_color": "#7B1FA2"},
         }
-        dock._add_range_settings(trial_data, dem_layer)
         dock._add_latlon(trial_data)
         dock._add_azimuth_correction(trial_data)
         group_name = dock._execute_structure_trial(dem_layer, trial_data, save_json=save_json)
@@ -286,8 +275,6 @@ class GeolRouteMapperAPI:
         outcrop_attitudes=None,
         contour_interval=None,
         declination_west_deg=None,
-        extent=None,
-        crs=None,
         save_json=True,
     ):
         """Run a curved/folded geological structure model and register its trial group."""
@@ -299,8 +286,6 @@ class GeolRouteMapperAPI:
             dem_layer,
             contour_interval=contour_interval,
             declination_west_deg=declination_west_deg,
-            extent=extent,
-            crs=crs,
         )
 
         if control_points is None and outcrop_attitudes is None:
@@ -324,7 +309,6 @@ class GeolRouteMapperAPI:
             },
             "style": {"boundary_color": "#D32F2F", "contour_color": "#7B1FA2"},
         }
-        dock._add_range_settings(trial_data, dem_layer)
         dock._add_latlon(trial_data)
         dock._add_azimuth_correction(trial_data)
         group_name = dock._execute_structure_trial(dem_layer, trial_data, save_json=save_json)

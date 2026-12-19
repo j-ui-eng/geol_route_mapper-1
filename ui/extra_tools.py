@@ -352,18 +352,6 @@ class ExtraToolsMixin:
             QgsProject.instance(),
         )
 
-    def _show_range_band(self, *_):
-        band = self._band("_range_band", QgsWkbTypes.PolygonGeometry, "#7B1FA2")
-        if band is None or self._extent is None or not self.isVisible():
-            return
-        rect, authid = self._extent
-        rect = self._to_canvas(authid).transformBoundingBox(rect)
-        for x, y in (
-            (rect.xMinimum(), rect.yMinimum()), (rect.xMaximum(), rect.yMinimum()),
-            (rect.xMaximum(), rect.yMaximum()), (rect.xMinimum(), rect.yMaximum()),
-        ):
-            band.addPoint(QgsPointXY(x, y))
-
     def _clear_bands(self):
         for attribute, geometry_type in (
             ("_range_band", QgsWkbTypes.PolygonGeometry),

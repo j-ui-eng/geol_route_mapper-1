@@ -99,9 +99,9 @@ class DockToolsTest(unittest.TestCase):
         self.assertIn("#D32F2F", self.dock.dem_combo.styleSheet())
         self.assertEqual(self.dock.pl_lat.styleSheet(), "")
 
-        self.dock.rg_range.fields[0].clear()
-        self.assertFalse(self.dock.rg_range.apply_numbers())
-        self.assertIn("#D32F2F", self.dock.rg_range.fields[0].styleSheet())
+        self.dock.bm_range.fields[0].clear()
+        self.assertFalse(self.dock.bm_range.apply_numbers())
+        self.assertIn("#D32F2F", self.dock.bm_range.fields[0].styleSheet())
 
     def test_only_ticked_layers_are_exported(self):
         from qgis.core import QgsVectorLayer
@@ -139,14 +139,13 @@ class DockToolsTest(unittest.TestCase):
         self.dock.st_sync_interval_btn.click()
         self.assertEqual(self.dock.st_contour_interval.value(), 25.0)
 
-    def test_unified_outcrop_table_roles_check_and_import_metadata(self):
+    def test_outcrop_table_reads_rows_and_imports(self):
         from qgis.PyQt.QtWidgets import QTableWidgetItem
         from geol_route_mapper.core.outcrop_import import guess_fields
 
-        guessed = guess_fields(["raw_lith", "unit", "role", "elevation", "strike", "dip"])
-        self.assertEqual(guessed["raw_lithology"], "raw_lith")
-        self.assertEqual(guessed["unit_label"], "unit")
-        self.assertEqual(guessed["role"], "role")
+        guessed = guess_fields(["elevation", "strike", "dip"])
+        self.assertEqual(guessed["elevation"], "elevation")
+        self.assertNotIn("role", guessed)
 
         self.dock.st_coord_mode.setCurrentIndex(1)  # projected
         self.dock.cv_table.setItem(0, 0, QTableWidgetItem("100"))
@@ -172,7 +171,7 @@ class DockToolsTest(unittest.TestCase):
         with patch.object(
             self.dock,
             "_read_point_features",
-            return_value=([(100.0, 200.0, 500.0, 30.0, 40.0, {"role": "boundary"})], [], None),
+            return_value=([(100.0, 200.0, 500.0, 30.0, 40.0)], [], None),
         ):
             layer = MagicMock()
             layer.selectedFeatures.return_value = [MagicMock()]

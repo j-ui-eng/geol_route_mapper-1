@@ -12,7 +12,7 @@ import zipfile
 from qgis.core import QgsProject, QgsVectorLayer
 
 from .attitude import CONVENTION_RHR
-from .outcrop_import import _text, normalize_role, read_outcrops
+from .outcrop_import import _text, read_outcrops
 
 SUPPORTED_MAJOR = "1"
 BEDDING = "層理面"
@@ -99,28 +99,8 @@ class _Record:
         return value
 
 
-def _geotrail_metadata(feature, names):
-    """Extract optional v2 table metadata from a GeoTrail feature."""
-    role_val = _text(feature["role"]) if "role" in names else ""
-    raw_lith = ""
-    for col in ("raw_lithology", "rock_name"):
-        if col in names and _text(feature[col]).strip():
-            raw_lith = _text(feature[col]).strip()
-            break
-    unit_lbl = ""
-    for col in ("unit_label", "formation_name", "unit_id"):
-        if col in names and _text(feature[col]).strip():
-            unit_lbl = _text(feature[col]).strip()
-            break
-    return {
-        "role": normalize_role(role_val) if role_val else "boundary",
-        "raw_lithology": raw_lith,
-        "unit_label": unit_lbl,
-    }
-
-
 def read_geotrail_outcrops(
-    layer, features, target_crs, elevation_of, include_metadata=False
+    layer, features, target_crs, elevation_of
 ):
     """Bedding attitudes of a GeoTrail layer. Elevations come from the DEM.
 
@@ -142,9 +122,6 @@ def read_geotrail_outcrops(
         rows, failed = read_outcrops(
             layer, [_Record(feature)], target_crs, fields, CONVENTION_RHR, elevation_of
         )
-        if include_metadata and rows:
-            meta = _geotrail_metadata(feature, names)
-            rows = [(*row, meta) for row in rows]
         outcrops += rows
         skipped += failed
         if rows and "way_up" in names and _text(feature["way_up"]) == "OVERTURNED":

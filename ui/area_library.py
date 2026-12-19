@@ -39,7 +39,7 @@ class AreaLibraryMixin:
         return row
 
     def _selectors(self):
-        return self.bm_range, self.rg_range, self.ex_range
+        return self.bm_range, self.ex_range
 
     def _connect_areas(self):
         for selector in self._selectors():
@@ -80,7 +80,8 @@ class AreaLibraryMixin:
 
     def _current_extent(self):
         """The visible tab's range, else the map view, as ``(rect, authid)``."""
-        selected = self._selectors()[max(0, self.tabs.currentIndex())].extent
+        selector = {0: self.bm_range, 2: self.ex_range}.get(self.tabs.currentIndex())
+        selected = selector.extent if selector is not None else None
         if selected is not None:
             return selected
         canvas = self.iface.mapCanvas()

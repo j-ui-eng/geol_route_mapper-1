@@ -75,7 +75,6 @@ from ..core.geotrail_import import (
 )
 from ..core.outcrop_import import (
     guess_fields,
-    normalize_role,
     read_outcrops,
     sample_dem,
 )
@@ -295,7 +294,7 @@ class ModelTabMixin:
         return row
 
     def _build_range_box(self, parent):
-        outer = QGroupBox("3. 出力設定・範囲", parent)
+        outer = QGroupBox("3. 出力設定", parent)
         column = QVBoxLayout(outer)
         column.setContentsMargins(6, 6, 6, 6)
 
@@ -326,11 +325,6 @@ class ModelTabMixin:
         interval_row.addWidget(self.st_sync_interval_btn)
         out_form.addRow("地層等高線間隔:", interval_row)
         column.addLayout(out_form)
-        self.rg_range = self._make_range("計算する範囲", self.st_dem_combo, outer)
-        self.rg_range.add_action(
-            "ベースマップと同じ", lambda: self._use_basemap_extent(self.rg_range)
-        )
-        column.addWidget(self.rg_range)
         return outer
 
     def _make_range(self, title, dem_combo, parent):
@@ -343,14 +337,6 @@ class ModelTabMixin:
         selector.pickRequested.connect(self._start_rect_pick)
         dem_combo.layerChanged.connect(lambda *_: selector.set_extent(selector.extent))
         return selector
-
-    @property
-    def _extent(self):
-        """Modeling range: (QgsRectangle, crs authid) or None."""
-        return self.rg_range.extent
-
-    def _set_extent(self, extent):
-        self.rg_range.set_extent(extent)
 
     def _clip_layer(self, proj_dem, extent):
         """Temporary DEM layer cut to ``(rect, authid)``."""
@@ -372,7 +358,7 @@ class ModelTabMixin:
     def _start_rect_pick(self, selector=None):
         self._finish_point_pick()
         self._finish_rect_pick()
-        self._rect_target = selector or self.rg_range
+        self._rect_target = selector
         canvas = self.iface.mapCanvas()
         self._rect_prev_tool = canvas.mapTool()
         self._rect_tool = RectangleTool(canvas)
@@ -1064,7 +1050,6 @@ class ModelTabMixin:
                 fields,
                 convention,
                 elevation_of=lambda x, y: sample_dem(dem, x, y, target),
-                include_metadata=True,
             )
         except Exception as exc:
             log_error("Outcrop import failed", exc)
@@ -1123,7 +1108,6 @@ class ModelTabMixin:
                 features,
                 target,
                 lambda x, y: sample_dem(dem, x, y, target),
-                include_metadata=True,
             )
         except Exception as exc:
             log_error("GeoTrail import failed", exc)
@@ -1191,32 +1175,18 @@ class ModelTabMixin:
         item.setCheckState(Qt.Checked if enabled else Qt.Unchecked)
 
     def _fill_table(self, rows, source_crs=None):
-        """Fill the table from (x, y, z, strike, dip[, meta]) rows given in ``source_crs``."""
+        """Fill the table from (x, y, z, strike, dip) rows given in ``source_crs``."""
+        converted = []
         if rows:
             if source_crs is None or not source_crs.isValid():
                 source_crs = self._require_model_crs()
-            converted = []
-            skipped = 0
             for row in rows:
-                meta = row[5] if len(row) > 5 and isinstance(row[5], dict) else {}
-                if normalize_role(meta.get("role", "boundary")) == "dip_only":
-                    skipped += 1
-                    continue
-                converted.append(([*self._coord_texts(row[0], row[1], source_crs), *row[2:5]], meta))
-            if skipped:
-                notify_user(
-                    self.iface,
-                    "GeolRouteMapper",
-                    f"役割が「層内（dip_only）」の {skipped} 点は、対応を終了したため読み込みません。",
-                    level=Qgis.Warning,
-                )
-        else:
-            converted = []
+                converted.append([*self._coord_texts(row[0], row[1], source_crs), *row[2:5]])
         self.cv_table.setRowCount(max(3, len(converted)))
         self.cv_table.clearContents()
         for r_idx in range(self.cv_table.rowCount()):
             self._set_row_enabled(r_idx, True)
-        for r_idx, (row_vals, meta) in enumerate(converted):
+        for r_idx, row_vals in enumerate(converted):
             for c_idx, val in enumerate(row_vals[:5]):
                 self.cv_table.setItem(r_idx, c_idx, QTableWidgetItem(str(val)))
 
@@ -1232,7 +1202,7 @@ class ModelTabMixin:
         return pts, attitudes
 
     def _read_table_records(self, require_attitudes=False):
-        """Read enabled outcrop rows with role and lithology metadata."""
+        """Read enabled outcrop rows: points, attitudes and one record per row."""
         pts = []
         attitudes = []
         records = []
@@ -1329,19 +1299,6 @@ class ModelTabMixin:
         )
 
         dem_path = proj_dem.source()
-        extent = trial_data.get("extent")
-        if extent:
-            rect = QgsRectangle(*extent)
-            source_crs = QgsCoordinateReferenceSystem(trial_data.get("crs", ""))
-            if source_crs.isValid() and source_crs != proj_dem.crs():
-                rect = QgsCoordinateTransform(
-                    source_crs, proj_dem.crs(), QgsProject.instance()
-                ).transformBoundingBox(rect)
-            extent = [rect.xMinimum(), rect.yMinimum(), rect.xMaximum(), rect.yMaximum()]
-            dem_path = clip_dem_to_extent(
-                dem_path, extent, os.path.join(work_dir, "dem_clip.tif")
-            )
-
         model = get_model(mode)
         model.validate(p)
 
@@ -1360,7 +1317,6 @@ class ModelTabMixin:
                 output_dir=work_dir,
                 contour_interval=interval,
                 model_name=group_name,
-                extent=extent,
                 load_layers=False,
             )
             report(95, "レイヤを読み込んでいます…")
@@ -1422,7 +1378,7 @@ class ModelTabMixin:
         group.setCustomProperty(trial_groups.SUMMARY_KEY, summary)
         group.setCustomProperty(
             TRIAL_KEY,
-            json.dumps({**trial_data, "crs": crs_text(proj_dem.crs()), "extent": extent}),
+            json.dumps({**trial_data, "crs": crs_text(proj_dem.crs())}),
         )
         # Grid strikes, so that sections can project them.
         group.setCustomProperty(
@@ -1435,8 +1391,6 @@ class ModelTabMixin:
             payload["group_name"] = group_name
             payload["dem_source"] = dem.source()
             payload["crs"] = crs_text(proj_dem.crs())
-            if extent:
-                payload["extent"] = extent
             save_trial_json(
                 payload,
                 trials_dir=self._trials_dir(),
@@ -1494,7 +1448,6 @@ class ModelTabMixin:
                     "style": {"boundary_color": "#D32F2F", "contour_color": "#7B1FA2"},
                 }
 
-            self._add_range_settings(trial_data, dem)
             self._add_latlon(trial_data)
             self._add_azimuth_correction(trial_data)
             group_name = self._execute_structure_trial(dem, trial_data, save_json=True)
@@ -1547,22 +1500,6 @@ class ModelTabMixin:
             west, x, y, self._require_model_crs()
         )
 
-    def _add_range_settings(self, trial_data, dem):
-        """Add the modeling extent."""
-        if self._extent is None:
-            return
-        target = ensure_projected_dem(dem, iface=self.iface).crs()
-        rect = QgsCoordinateTransform(
-            QgsCoordinateReferenceSystem(self._extent[1]), target, QgsProject.instance()
-        ).transformBoundingBox(self._extent[0])
-        trial_data["extent"] = [
-            rect.xMinimum(),
-            rect.yMinimum(),
-            rect.xMaximum(),
-            rect.yMaximum(),
-        ]
-        trial_data["crs"] = crs_text(target)
-
     def _on_load_trial_json(self):
         json_path, _ = QFileDialog.getOpenFileName(
             self,
@@ -1611,8 +1548,6 @@ class ModelTabMixin:
 
         self.st_declination.setValue(float(trial_data.get("declination_west_deg", 0.0)))
         crs = trial_data.get("crs", "")
-        extent = trial_data.get("extent")
-        self._set_extent((QgsRectangle(*extent), crs) if extent else None)
 
         if trial_data.get("mode") == "planar":
             self.st_radio_planar.setChecked(True)

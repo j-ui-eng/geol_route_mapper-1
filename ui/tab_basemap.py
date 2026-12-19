@@ -73,7 +73,8 @@ class BasemapTabMixin:
 
         self.bm_fill_nodata = QCheckBox("DEM の空白（NoData）を補間して埋める", src_box)
         self.bm_fill_nodata.setToolTip(
-            "欠損セルを周囲の標高で補間します。海や湖の欠損が陸側の値で埋まることがあります。"
+            "欠損セルを周囲の標高で補間します。内陸の小さな欠損向けです。\n"
+            "海岸線やデータ外縁の NoData も、最大検索距離の分だけ埋まります（海が陸の値になる）。\n"
             "再投影の前に実行します。"
         )
         src_form.addRow(self.bm_fill_nodata)

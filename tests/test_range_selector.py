@@ -57,7 +57,6 @@ class TestRange(unittest.TestCase):
         dock._start_rect_pick(dock.ex_range)
         dock._on_rect_selected(QgsRectangle(-43900, 27600, -43700, 27800))
         self.assertIsNotNone(dock.ex_range.extent)
-        self.assertIsNone(dock.rg_range.extent)
 
     def test_basemap_is_limited_to_the_range(self):
         from geol_route_mapper.core import basemap_generator

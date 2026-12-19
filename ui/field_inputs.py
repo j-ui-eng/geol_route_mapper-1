@@ -111,7 +111,6 @@ class FieldInputMixin:
         ):
             signal.connect(self._on_input_edited)
         self.dem_combo.layerChanged.connect(self._update_run_status)
-        self.rg_range.changed.connect(self._update_run_status)
         self.visibilityChanged.connect(self._refresh_markers)
         QgsProject.instance().fileNameChanged.connect(self._update_unsaved_warning)
         self._restore_inputs()
@@ -450,40 +449,32 @@ class FieldInputMixin:
 
     # -- show the outcrops being entered ----------------------------------
     def _entered_points(self):
-        """``(x, y)`` in the model CRS for every outcrop that can be read."""
-        return [(x, y) for x, y, _ in self._entered_point_roles()]
-
-    def _entered_point_roles(self):
-        """``(x, y, role)`` in the model CRS for every enabled outcrop."""
+        """``(x, y)`` in the model CRS for every enabled outcrop that can be read."""
         crs = self._model_crs()
         if crs is None:
             return []
         if self.st_radio_planar.isChecked():
             pairs = [
-                (
-                    self.pl_lat.text(),
-                    self.pl_lon.text(),
-                    "boundary",
-                )
+                (self.pl_lat.text(), self.pl_lon.text())
                 if self._coord_mode == "latlon"
-                else (self.pl_x0.value() or "", self.pl_y0.value() or "", "boundary")
+                else (self.pl_x0.value() or "", self.pl_y0.value() or "")
             ]
         else:
             pairs = [
-                (self._cell(r, 0), self._cell(r, 1), "boundary")
+                (self._cell(r, 0), self._cell(r, 1))
                 for r in range(self.cv_table.rowCount())
                 if self._row_enabled(r)
             ]
         points = []
-        for first, second, role in pairs:
+        for first, second in pairs:
             if not (str(first).strip() and str(second).strip()):
                 continue
             try:
                 if self._coord_mode == "latlon":
                     x, y = self._latlon_to_xy(*parse_latlon(first, second), crs)
-                    points.append((x, y, role))
+                    points.append((x, y))
                 else:
-                    points.append((float(first), float(second), role))
+                    points.append((float(first), float(second)))
             except ValueError:
                 continue  # half-typed values are not an error here
         return points
@@ -504,13 +495,13 @@ class FieldInputMixin:
         from qgis.core import QgsCoordinateTransform, QgsPointXY
 
         crs = self._model_crs()
-        points = self._entered_point_roles()
+        points = self._entered_points()
         if not points:
             return
         transform = QgsCoordinateTransform(
             crs, canvas.mapSettings().destinationCrs(), QgsProject.instance()
         )
-        for x, y, role in points:
+        for x, y in points:
             marker = QgsVertexMarker(canvas)
             marker.setCenter(transform.transform(QgsPointXY(x, y)))
             marker.setIconType(QgsVertexMarker.ICON_CIRCLE)
@@ -521,14 +512,14 @@ class FieldInputMixin:
 
     # -- what the run button will do --------------------------------------
     def _update_run_status(self, *_):
-        parts = ["範囲: " + ("全域" if self._extent is None else "指定あり")]
+        parts = []
         west = self.st_declination.value()
         parts.append(f"偏角: 西 {west:.1f}°" if west else "偏角: 補正なし")
         dem = self.dem_combo.currentLayer()
-        if dem is not None and self._extent is None:
+        if dem is not None:
             cells = dem.width() * dem.height()
             if cells > LARGE_DEM_CELLS:
-                parts.append(f"{cells / 1e6:.0f} 百万セル。範囲を指定すると速くなります")
+                parts.append(f"{cells / 1e6:.0f} 百万セル。必要な範囲に切り抜いた DEM を選ぶと速くなります")
         points = self._entered_points() if self.st_radio_planar.isChecked() else []
         if self.st_radio_planar.isChecked():
             if self._coord_mode == "latlon" and points:
