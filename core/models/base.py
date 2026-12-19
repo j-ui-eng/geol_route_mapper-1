@@ -16,9 +16,21 @@ class StructureModel:
         """Raise ValueError (Japanese message) when ``params`` cannot be modeled."""
         raise NotImplementedError
 
-    def build(self, dem_path, output_path, params):
-        """Write the stratum raster and return its path."""
+    def build(self, dem_path, output_path, params, report=None):
+        """Write the stratum raster and return its path.
+
+        A model with notes for the person (clamped slopes, ...) appends them to
+        ``report["warnings"]`` when ``report`` is given.
+        """
         raise NotImplementedError
+
+    def surface_at(self, params, points):
+        """Exact surface elevation under ``(x, y, ...)`` points, or None to read the raster."""
+        return None
+
+    def diagnose(self, params):
+        """Extra checks after a run: ``{"warnings": [...], "side_check": {...}}`` (may be empty)."""
+        return {}
 
     def summary(self, params):
         """One line for the trial list."""

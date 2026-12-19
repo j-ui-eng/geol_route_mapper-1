@@ -38,7 +38,7 @@ class TestTableInput(unittest.TestCase):
     def test_default_model_name_follows_the_mode(self):
         self.dock.st_model_name.setCurrentText("Monoclinic")
         self.dock.st_radio_curved.setChecked(True)
-        self.assertEqual(self.dock.st_model_name.currentText(), "Fold")
+        self.assertEqual(self.dock.st_model_name.currentText(), "Boundary")
         self.dock.st_model_name.setCurrentText("MyBed")
         self.dock.st_radio_planar.setChecked(True)
         self.assertEqual(self.dock.st_model_name.currentText(), "MyBed")

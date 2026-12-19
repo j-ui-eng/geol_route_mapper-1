@@ -30,6 +30,8 @@ from ..core.attitude import (
 from ..core.coordinates import parse_latlon
 
 SCOPE, KEY = "geol_route_mapper", "inputs"
+from .outcrop_table import PASTE_COLUMNS
+
 MIN_ROWS = 3
 LARGE_DEM_CELLS = 25_000_000
 # Saved with the project in addition to the outcrop input.
@@ -51,7 +53,7 @@ RESET_WIDGETS = (
     "ex_z_max",
 )
 # Default model names that follow the structure mode; other names are kept.
-MODE_NAMES = ("Monoclinic", "Fold")
+MODE_NAMES = ("Monoclinic", "Boundary")
 
 
 
@@ -428,7 +430,8 @@ class FieldInputMixin:
         for r, cells in enumerate(parse_rows(text), start=top):
             if r >= self.cv_table.rowCount():
                 self.cv_table.insertRow(r)
-            for c, value in enumerate(cells[: 5 - left], start=left):
+            first = PASTE_COLUMNS.index(left) if left in PASTE_COLUMNS else 0
+            for c, value in zip(PASTE_COLUMNS[first:], cells):
                 self.cv_table.setItem(r, c, QTableWidgetItem(value))
 
     def _clear_table(self):

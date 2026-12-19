@@ -2,7 +2,6 @@
 """Tab 2: structure modeling and trial comparison."""
 
 import json
-import math
 import os
 import shutil
 import tempfile
@@ -55,7 +54,6 @@ from ..core.attitude import (
     CONVENTION_JAPANESE,
     CONVENTION_RHR,
     CONVENTION_SIGNED,
-    parse_attitude,
     parse_japanese_attitude,
 )
 from ..core.azimuth import (
@@ -107,6 +105,7 @@ from .extra_tools import (
 )
 from .range_selector import RangeSelector
 from .theme import mark_hint
+from .outcrop_table import COL_ENABLED
 from .common import (
     _style_primary,
     COORD_LATLON,
@@ -116,7 +115,6 @@ from .common import (
     _shrinkable,
     _value_range,
     _table_rows,
-    _is_float,
     _CurrentPageStack,
 )
 
@@ -163,7 +161,7 @@ class ModelTabMixin:
         mode_row = QVBoxLayout()
         mode_row.setSpacing(4)
         self.st_radio_planar = QRadioButton("単一露頭（平面）", data_box)
-        self.st_radio_curved = QRadioButton("複数露頭テーブル（曲面）", data_box)
+        self.st_radio_curved = QRadioButton("境界＋周囲姿勢（露頭の表）", data_box)
         self.st_radio_planar.setChecked(True)
         mode_row.addWidget(self.st_radio_planar)
         mode_row.addWidget(self.st_radio_curved)
@@ -448,12 +446,13 @@ class ModelTabMixin:
         vbox = QVBoxLayout(panel)
         vbox.setContentsMargins(0, 0, 0, 0)
         note = QLabel(
-            "傾斜制約付き補間（dip_constrained）: 各露頭の走向・傾斜の平面を、"
-            "距離の逆数で混ぜます。全露頭に走向・傾斜が必要です。",
+            "対象境界の露頭（位置）を通り、周囲の姿勢の平均に沿って境界面を引きます。"
+            "角度ではなく法線を平均します。",
             panel,
         )
         mark_hint(note)
         vbox.addWidget(note)
+        vbox.addWidget(self._build_boundary_choices(panel))
         return panel
 
     def _build_curved_page(self):
@@ -479,12 +478,12 @@ class ModelTabMixin:
         import_form.addRow(self.cv_geotrail_zip_btn)
         vbox.addWidget(import_box)
 
-        self.cv_table = QTableWidget(3, 6, page)
+        self.cv_table = QTableWidget(3, 8, page)
         self.cv_table.setMinimumHeight(224)  # header and about six rows
         header = self.cv_table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.Stretch)
-        for col in (5,):
-            header.setSectionResizeMode(col, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(COL_ENABLED, QHeaderView.ResizeToContents)
+        header.moveSection(COL_ENABLED, 7)  # the "use" check box is shown last
         for r in range(self.cv_table.rowCount()):
             self._set_row_enabled(r, True)
         self.cv_table.itemChanged.connect(self._split_table_pair)
@@ -518,7 +517,11 @@ class ModelTabMixin:
         vbox.addLayout(pick_row)
         vbox.addWidget(self._build_row_attitude(page))
 
-        hint = QLabel("走向は RHR の数値か N30E 50W で入力します。表計算ソフトから貼り付けできます。", page)
+        hint = QLabel(
+            "走向は RHR の数値か N30E 50W で入力します。種別は「境界」か「姿勢」、区分は境界なら A/B、"
+            "姿勢なら A のように書きます（種別は区分から推定できます）。境界の走向・傾斜は空でかまいません。",
+            page,
+        )
         mark_hint(hint)
         vbox.addWidget(hint)
 
@@ -577,7 +580,7 @@ class ModelTabMixin:
             widget.setVisible(not latlon)
         names = ["緯度", "経度"] if latlon else ["X (m)", "Y (m)"]
         self.cv_table.setHorizontalHeaderLabels(
-            names + ["Z (m)", "走向", "傾斜 (°)", "使用"]
+            names + ["Z (m)", "走向", "傾斜 (°)", "使用", "種別", "区分"]
         )
         crs = self._model_crs()
         if crs is None:
@@ -587,10 +590,6 @@ class ModelTabMixin:
         else:
             text = f"X は東向き、Y は北向き（{crs.authid()}）。"
         self.st_coord_label.setText(text)
-
-    def _cell(self, row, column):
-        item = self.cv_table.item(row, column)
-        return item.text().strip() if item is not None else ""
 
     def _on_coord_mode_changed(self, *_):
         """Convert the values already typed; refuse the switch if that fails."""
@@ -888,113 +887,6 @@ class ModelTabMixin:
         finally:
             self._applying_notation = False
 
-    def _add_table_row(self):
-        row = self.cv_table.rowCount()
-        self.cv_table.insertRow(row)
-        self._set_row_enabled(row, True)
-
-    def _row_enabled(self, row):
-        item = self.cv_table.item(row, 5)
-        if item is None:
-            return True
-        return item.checkState() != Qt.Unchecked
-
-    def _set_row_enabled(self, row, enabled=True):
-        item = self.cv_table.item(row, 5)
-        if item is None:
-            item = QTableWidgetItem("")
-            item.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
-            self.cv_table.setItem(row, 5, item)
-        item.setCheckState(Qt.Checked if enabled else Qt.Unchecked)
-
-    def _fill_table(self, rows, source_crs=None):
-        """Fill the table from (x, y, z, strike, dip) rows given in ``source_crs``."""
-        converted = []
-        if rows:
-            if source_crs is None or not source_crs.isValid():
-                source_crs = self._require_model_crs()
-            for row in rows:
-                converted.append([*self._coord_texts(row[0], row[1], source_crs), *row[2:5]])
-        self.cv_table.setRowCount(max(3, len(converted)))
-        self.cv_table.clearContents()
-        for r_idx in range(self.cv_table.rowCount()):
-            self._set_row_enabled(r_idx, True)
-        for r_idx, row_vals in enumerate(converted):
-            for c_idx, val in enumerate(row_vals[:5]):
-                self.cv_table.setItem(r_idx, c_idx, QTableWidgetItem(str(val)))
-
-    def _remove_selected_table_row(self):
-        row = self.cv_table.currentRow()
-        if row >= 0 and self.cv_table.rowCount() > 1:
-            self.cv_table.removeRow(row)
-            self._on_input_edited()
-
-    def _read_curved_rows(self, require_attitudes=False):
-        """Read enabled outcrop rows from cv_table, skipping blank/unchecked rows."""
-        pts, attitudes, _ = self._read_table_records(require_attitudes=require_attitudes)
-        return pts, attitudes
-
-    def _read_table_records(self, require_attitudes=False):
-        """Read enabled outcrop rows: points, attitudes and one record per row."""
-        pts = []
-        attitudes = []
-        records = []
-        for r in range(self.cv_table.rowCount()):
-            if not self._row_enabled(r):
-                continue
-            texts = []
-            for c in range(5):
-                item = self.cv_table.item(r, c)
-                texts.append(item.text().strip() if item is not None else "")
-
-            if all(t == "" for t in texts):
-                continue
-
-            if any(t == "" for t in texts[:3]):
-                raise ValueError(
-                    f"露頭テーブル {r + 1} 行目に未入力の座標 (X, Y, Z) があります。"
-                )
-            try:
-                z = float(texts[2])
-                if self._coord_mode == COORD_LATLON:
-                    x, y = self._latlon_to_xy(
-                        *parse_latlon(texts[0], texts[1]), self._require_model_crs()
-                    )
-                else:
-                    x, y = float(texts[0]), float(texts[1])
-                if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
-                    raise ValueError("有限の数値を入力してください。")
-            except ValueError as exc:
-                raise ValueError(f"露頭テーブル {r + 1} 行目の座標: {exc}") from exc
-            pts.append((x, y, z))
-
-            has_strike = texts[3] != ""
-            has_dip = texts[4] != ""
-            strike = dip = None
-            if require_attitudes or has_strike or has_dip:
-                combined = has_strike and not has_dip and not _is_float(texts[3])
-                if not (combined or (has_strike and has_dip)):
-                    raise ValueError(
-                        f"露頭テーブル {r + 1} 行目の走向または傾斜が片方のみ未入力です。"
-                    )
-                try:
-                    strike, dip = parse_attitude(texts[3], texts[4])
-                except ValueError as exc:
-                    raise ValueError(f"露頭テーブル {r + 1} 行目: {exc}") from exc
-                attitudes.append((x, y, z, strike, dip))
-
-            records.append(
-                {
-                    "x": x,
-                    "y": y,
-                    "z": z,
-                    "strike": strike,
-                    "dip": dip,
-                }
-            )
-
-        return pts, attitudes, records
-
     def _planar_fields_unset(self):
         if self._coord_mode == COORD_LATLON:
             return not (self.pl_lat.text().strip() or self.pl_lon.text().strip())
@@ -1016,10 +908,11 @@ class ModelTabMixin:
         """Build the stratum surface and its contours in a worker thread, with a progress bar."""
         model = get_model(mode)
         model.validate(params)
+        notes = {}
 
         def compute_and_extract(report):
             report(5, "地層面を計算しています…")
-            model.build(dem_path, stratum_path, params)
+            model.build(dem_path, stratum_path, params, notes)
             report(55, "地層等高線・境界線を抽出しています…")
             raw = extract_stratum_contours_and_boundary(
                 dem_path,
@@ -1033,7 +926,7 @@ class ModelTabMixin:
             return raw
 
         try:
-            return run_with_progress(compute_and_extract, "地層面を計算しています…", self)
+            return run_with_progress(compute_and_extract, "地層面を計算しています…", self), notes
         except CancelledError:
             shutil.rmtree(work_dir, ignore_errors=True)
             raise
@@ -1064,6 +957,7 @@ class ModelTabMixin:
         ``self._last_trial`` holds ``worst_misfit_m`` and ``json_path`` for the caller.
         """
         proj_dem = ensure_projected_dem(dem, iface=self.iface)
+        model = get_model(trial_data["mode"])
         model_name = (trial_data.get("model_name") or "hypothesis").strip()
         trial_index = next_trial_index(
             self._trials_dir(),
@@ -1081,7 +975,7 @@ class ModelTabMixin:
         )
 
         dem_path = proj_dem.source()
-        raw_res = self._compute_stratum(
+        raw_res, notes = self._compute_stratum(
             mode, p, dem_path, stratum_path, work_dir, group_name,
             trial_data.get("contour_interval", 10.0),
         )
@@ -1107,6 +1001,7 @@ class ModelTabMixin:
                 proj_dem.crs(),
                 f"Outcrops_{group_name}",
                 grid_strikes=[o[3] for o in trial_outcrops({**trial_data, "params": p})],
+                modeled=model.surface_at(p, outcrops),
             )
             extra_layers.insert(0, outcrop_layer)
         saved = {
@@ -1149,7 +1044,13 @@ class ModelTabMixin:
                 trials_dir=self._trials_dir(),
                 trial_index=trial_index,
             )
-        self._last_trial = {"worst_misfit_m": worst_misfit, "json_path": json_path}
+        checks = model.diagnose(p)
+        self._last_trial = {
+            "worst_misfit_m": worst_misfit,
+            "json_path": json_path,
+            "warnings": [*notes.get("warnings", []), *checks.get("warnings", [])],
+            "side_check": checks.get("side_check"),
+        }
         return group_name
 
     def _on_run_structure_model(self):
@@ -1188,15 +1089,14 @@ class ModelTabMixin:
                     "style": {"boundary_color": "#D32F2F", "contour_color": "#7B1FA2"},
                 }
             else:
-                pts, attitudes = self._read_curved_rows(require_attitudes=True)
                 trial_data = {
                     "model_name": model_name,
-                    "mode": "curved",
+                    "mode": "boundary",
                     "contour_interval": c_interval,
                     "params": {
-                        "interpolation": "dip_constrained",
-                        "control_points": [list(pt) for pt in pts],
-                        "outcrop_attitudes": [list(att) for att in attitudes],
+                        "outcrops": self._read_boundary_outcrops(),
+                        "target_boundary": self.bd_target.currentText(),
+                        "attitude_labels": self._selected_reference_labels(),
                     },
                     "style": {"boundary_color": "#D32F2F", "contour_color": "#7B1FA2"},
                 }
@@ -1204,17 +1104,14 @@ class ModelTabMixin:
             self._add_latlon(trial_data)
             self._add_azimuth_correction(trial_data)
             group_name = self._execute_structure_trial(dem, trial_data, save_json=True)
+            caution = self._no_boundary_note + self._show_run_warnings()
             notify_user(
                 self.iface,
                 "GeolRouteMapper",
-                f"仮説グループ「{group_name}」を作成・保存しました。"
-                + self._unsaved_note()
-                + self._no_boundary_note,
-                level=Qgis.Warning if self._no_boundary_note else Qgis.Success,
-                duration=10 if self._no_boundary_note else 5,
+                f"仮説グループ「{group_name}」を作成・保存しました。" + self._unsaved_note() + caution,
+                level=Qgis.Warning if caution else Qgis.Success,
+                duration=10 if caution else 5,
             )
-        except CancelledError as exc:
-            notify_user(self.iface, "GeolRouteMapper", str(exc), level=Qgis.Warning)
         except CancelledError as exc:
             notify_user(self.iface, "GeolRouteMapper", str(exc), level=Qgis.Warning)
         except Exception as exc:
@@ -1229,6 +1126,12 @@ class ModelTabMixin:
         finally:
             QApplication.restoreOverrideCursor()
 
+    def _show_run_warnings(self):
+        """Put the warnings of the last run in the status line; return them as one text."""
+        text = " ".join(self._last_trial.get("warnings") or [])
+        self.st_status.setText(text)
+        return text
+
     def _add_latlon(self, trial_data):
         """Record latitude/longitude next to the model coordinates in the JSON."""
         crs = self._require_model_crs()
@@ -1238,9 +1141,9 @@ class ModelTabMixin:
                 self._xy_to_latlon(params["x0"], params["y0"], crs)
             )
         else:
+            points = params.get("outcrops") or params["control_points"]
             params["control_points_latlon"] = [
-                list(self._xy_to_latlon(point[0], point[1], crs))
-                for point in params["control_points"]
+                list(self._xy_to_latlon(point[0], point[1], crs)) for point in points
             ]
 
     def _add_azimuth_correction(self, trial_data):
@@ -1279,8 +1182,6 @@ class ModelTabMixin:
                 level=Qgis.Warning if self._no_boundary_note else Qgis.Success,
                 duration=5,
             )
-        except CancelledError as exc:
-            notify_user(self.iface, "GeolRouteMapper", str(exc), level=Qgis.Warning)
         except CancelledError as exc:
             notify_user(self.iface, "GeolRouteMapper", str(exc), level=Qgis.Warning)
         except Exception as exc:
@@ -1322,6 +1223,8 @@ class ModelTabMixin:
         else:
             self.st_radio_curved.setChecked(True)
             self._fill_table(_table_rows(p), QgsCoordinateReferenceSystem(crs))
+            if trial_data.get("mode") == "boundary":
+                self._restore_boundary_choice(p.get("target_boundary"), p.get("attitude_labels"))
 
     def _summarise(self, trial_data):
         """One line describing a trial in the list."""

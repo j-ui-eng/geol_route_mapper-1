@@ -1,0 +1,272 @@
+# -*- coding: utf-8 -*-
+"""The outcrop table of Tab 2: reading rows, filling them, and the boundary choices."""
+
+import math
+from qgis.PyQt.QtCore import Qt
+from qgis.PyQt.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QFormLayout,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+from ..core.attitude import (
+    parse_attitude,
+)
+from ..core.boundary_rows import (
+    KIND_ATTITUDE,
+    KIND_BOUNDARY,
+    KIND_TEXT,
+    default_attitude_labels,
+    infer_kind,
+)
+from ..core.coordinates import (
+    parse_latlon,
+)
+from .common import (
+    COORD_LATLON,
+    _is_float,
+)
+
+COL_ENABLED = 5  # the "use" check box
+COL_KIND = 6
+COL_LABEL = 7
+# Table columns a pasted block fills, left to right (the check box is skipped).
+PASTE_COLUMNS = (0, 1, 2, 3, 4, COL_KIND, COL_LABEL)
+
+
+class OutcropTableMixin:
+    """Methods of the dock that read and fill the outcrop table."""
+
+    def _cell(self, row, column):
+        item = self.cv_table.item(row, column)
+        return item.text().strip() if item is not None else ""
+
+    def _add_table_row(self):
+        row = self.cv_table.rowCount()
+        self.cv_table.insertRow(row)
+        self._set_row_enabled(row, True)
+
+    def _row_enabled(self, row):
+        item = self.cv_table.item(row, 5)
+        if item is None:
+            return True
+        return item.checkState() != Qt.Unchecked
+
+    def _set_row_enabled(self, row, enabled=True):
+        item = self.cv_table.item(row, 5)
+        if item is None:
+            item = QTableWidgetItem("")
+            item.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            self.cv_table.setItem(row, 5, item)
+        item.setCheckState(Qt.Checked if enabled else Qt.Unchecked)
+
+    def _fill_table(self, rows, source_crs=None):
+        """Fill the table from rows given in ``source_crs``.
+
+        A row is ``(x, y, z, strike, dip)``, optionally followed by ``kind`` and ``label``.
+        """
+        converted = []
+        if rows:
+            if source_crs is None or not source_crs.isValid():
+                source_crs = self._require_model_crs()
+            for row in rows:
+                coords = self._coord_texts(row[0], row[1], source_crs)
+                values = ["" if v is None else str(v) for v in row[2:5]]
+                kind = KIND_TEXT.get(row[5], row[5] or "") if len(row) > 5 else ""
+                label = str(row[6] or "") if len(row) > 6 else ""
+                converted.append({0: coords[0], 1: coords[1], 2: values[0], 3: values[1],
+                                  4: values[2], COL_KIND: kind, COL_LABEL: label})
+        self.cv_table.setRowCount(max(3, len(converted)))
+        self.cv_table.clearContents()
+        for r_idx in range(self.cv_table.rowCount()):
+            self._set_row_enabled(r_idx, True)
+        for r_idx, cells in enumerate(converted):
+            for c_idx, text in cells.items():
+                self.cv_table.setItem(r_idx, c_idx, QTableWidgetItem(text))
+
+    def _remove_selected_table_row(self):
+        row = self.cv_table.currentRow()
+        if row >= 0 and self.cv_table.rowCount() > 1:
+            self.cv_table.removeRow(row)
+            self._on_input_edited()
+
+    def _read_curved_rows(self, require_attitudes=False):
+        """Read enabled outcrop rows from cv_table, skipping blank/unchecked rows."""
+        pts, attitudes, _ = self._read_table_records(require_attitudes=require_attitudes)
+        return pts, attitudes
+
+    def _read_table_records(self, require_attitudes=False):
+        """Read enabled outcrop rows: points, attitudes and one record per row."""
+        pts = []
+        attitudes = []
+        records = []
+        for r in range(self.cv_table.rowCount()):
+            if not self._row_enabled(r):
+                continue
+            texts = []
+            for c in range(5):
+                item = self.cv_table.item(r, c)
+                texts.append(item.text().strip() if item is not None else "")
+
+            if all(t == "" for t in texts):
+                continue
+
+            if any(t == "" for t in texts[:3]):
+                raise ValueError(
+                    f"露頭テーブル {r + 1} 行目に未入力の座標 (X, Y, Z) があります。"
+                )
+            try:
+                z = float(texts[2])
+                if self._coord_mode == COORD_LATLON:
+                    x, y = self._latlon_to_xy(
+                        *parse_latlon(texts[0], texts[1]), self._require_model_crs()
+                    )
+                else:
+                    x, y = float(texts[0]), float(texts[1])
+                if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
+                    raise ValueError("有限の数値を入力してください。")
+            except ValueError as exc:
+                raise ValueError(f"露頭テーブル {r + 1} 行目の座標: {exc}") from exc
+            pts.append((x, y, z))
+
+            has_strike = texts[3] != ""
+            has_dip = texts[4] != ""
+            strike = dip = None
+            if require_attitudes or has_strike or has_dip:
+                combined = has_strike and not has_dip and not _is_float(texts[3])
+                if not (combined or (has_strike and has_dip)):
+                    raise ValueError(
+                        f"露頭テーブル {r + 1} 行目の走向または傾斜が片方のみ未入力です。"
+                    )
+                try:
+                    strike, dip = parse_attitude(texts[3], texts[4])
+                except ValueError as exc:
+                    raise ValueError(f"露頭テーブル {r + 1} 行目: {exc}") from exc
+                attitudes.append((x, y, z, strike, dip))
+
+            records.append(
+                {
+                    "row": r + 1,
+                    "x": x,
+                    "y": y,
+                    "z": z,
+                    "strike": strike,
+                    "dip": dip,
+                    "kind_text": self._cell(r, COL_KIND),
+                    "label": self._cell(r, COL_LABEL),
+                }
+            )
+
+        return pts, attitudes, records
+
+    # ------------------------------------------------------------------
+    # Boundary model: rows, target boundary and reference attitudes
+    # ------------------------------------------------------------------
+    def _read_boundary_outcrops(self):
+        """Rows ``[x, y, z, strike|None, dip|None, kind, label]`` for the boundary model.
+
+        Raises ValueError naming the table row when a row cannot be used.
+        """
+        _, _, records = self._read_table_records()
+        rows = []
+        for record in records:
+            number = record["row"]
+            try:
+                kind = infer_kind(record["kind_text"], record["label"])
+            except ValueError as exc:
+                raise ValueError(f"露頭テーブル {number} 行目: {exc}") from exc
+            if not kind:
+                raise ValueError(
+                    f"露頭テーブル {number} 行目の種別と区分が空です。"
+                    "区分（A/B や A）か種別（境界／姿勢）を入力してください。"
+                )
+            if kind == KIND_ATTITUDE and record["strike"] is None:
+                raise ValueError(
+                    f"露頭テーブル {number} 行目（種別: 姿勢）に走向・傾斜がありません。"
+                    "入力するか、この行の「使用」を外してください。"
+                )
+            rows.append(
+                [record["x"], record["y"], record["z"], record["strike"], record["dip"], kind, record["label"]]
+            )
+        return rows
+
+    def _build_boundary_choices(self, parent):
+        """Target boundary combo and the reference attitude check boxes."""
+        panel = QWidget(parent)
+        form = QFormLayout(panel)
+        form.setContentsMargins(0, 0, 0, 0)
+        self.bd_target = QComboBox(panel)
+        self.bd_target.setToolTip("線を引く境界。表の種別「境界」の区分から選びます。")
+        form.addRow("対象境界:", self.bd_target)
+        self.bd_labels_box = QWidget(panel)
+        QVBoxLayout(self.bd_labels_box).setContentsMargins(0, 0, 0, 0)
+        form.addRow("参考にする姿勢:", self.bd_labels_box)
+        self._bd_refreshing = False
+        self.bd_target.currentIndexChanged.connect(self._on_target_chosen)
+        self.cv_table.itemChanged.connect(self._refresh_boundary_choices)
+        self._refresh_boundary_choices()
+        return panel
+
+    def _table_units(self):
+        """``(kind, label, has_attitude)`` of each enabled row, read without validating."""
+        units = []
+        for r in range(self.cv_table.rowCount()):
+            if not self._row_enabled(r):
+                continue
+            label = self._cell(r, COL_LABEL)
+            try:
+                kind = infer_kind(self._cell(r, COL_KIND), label)
+            except ValueError:
+                kind = ""
+            if label:
+                units.append((kind, label, self._cell(r, 3) != ""))
+        return units
+
+    def _refresh_boundary_choices(self, *_):
+        """Follow the table: list its boundaries and attitude labels."""
+        if self._bd_refreshing:
+            return
+        units = self._table_units()
+        targets = list(dict.fromkeys(label for kind, label, _ in units if kind == KIND_BOUNDARY))
+        previous = self.bd_target.currentText()
+        self._bd_refreshing = True
+        try:
+            self.bd_target.clear()
+            self.bd_target.addItems(targets)
+            if previous in targets:
+                self.bd_target.setCurrentText(previous)
+            self._rebuild_reference_checks(units, keep_choice=previous in targets)
+        finally:
+            self._bd_refreshing = False
+
+    def _on_target_chosen(self, *_):
+        if not self._bd_refreshing:
+            self._rebuild_reference_checks(self._table_units(), keep_choice=False)
+
+    def _rebuild_reference_checks(self, units, keep_choice):
+        """One check box per label that has readings; the defaults are the units beside the target."""
+        layout = self.bd_labels_box.layout()
+        before = {box.text(): box.isChecked() for box in self.bd_labels_box.findChildren(QCheckBox)}
+        while layout.count():
+            layout.takeAt(0).widget().deleteLater()
+        pseudo = [
+            [0.0, 0.0, 0.0, 0.0 if has else None, 0.0 if has else None, kind, label]
+            for kind, label, has in units
+        ]
+        defaults = default_attitude_labels(pseudo, self.bd_target.currentText())
+        for label in dict.fromkeys(label for _, label, has in units if has):
+            box = QCheckBox(label, self.bd_labels_box)
+            box.setChecked(before[label] if keep_choice and label in before else label in defaults)
+            layout.addWidget(box)
+
+    def _selected_reference_labels(self):
+        return [box.text() for box in self.bd_labels_box.findChildren(QCheckBox) if box.isChecked()]
+
+    def _restore_boundary_choice(self, target, labels):
+        """Select ``target`` and ``labels`` again (used when a trial is reloaded)."""
+        self.bd_target.setCurrentText(target or "")
+        if labels is not None:
+            for box in self.bd_labels_box.findChildren(QCheckBox):
+                box.setChecked(box.text() in labels)

@@ -25,6 +25,9 @@ from qgis.core import (
 )
 
 from . import print_layout, trial_groups
+from .boundary_rows import boundary_labels, default_attitude_labels, normalise_rows
+from .errors import ModelInputError
+from .models import get_model
 from .attitude import CONVENTION_JAPANESE, CONVENTION_RHR, CONVENTION_SIGNED
 from .basemap_generator import (
     LABEL_INDEX,
@@ -69,8 +72,13 @@ _NEXT_ACTION = {
 }
 
 
-def _failure(code, message):
-    return {"ok": False, "error_code": code, "message": message, "next_action": _NEXT_ACTION[code]}
+def _failure(code, message, next_action=None):
+    return {
+        "ok": False,
+        "error_code": code,
+        "message": message,
+        "next_action": next_action or _NEXT_ACTION[code],
+    }
 
 
 def _operation(method):
@@ -82,6 +90,8 @@ def _operation(method):
             result = method(self, *args, **kwargs)
         except ApiError as exc:
             return exc.payload
+        except ModelInputError as exc:
+            return _failure("invalid_argument", exc.message, exc.next_action)
         except KeyError as exc:
             return _failure("not_found", str(exc.args[0]) if exc.args else "見つかりません。")
         except (ValueError, TypeError) as exc:
@@ -152,11 +162,13 @@ OPERATIONS = {
             "strike_field": _arg("str | None", None, "走向の列。None は列名から推測"),
             "dip_field": _arg("str | None", None, "傾斜の列"),
             "attitude_field": _arg("str | None", None, "「N30E 50W」形式の 1 列"),
+            "kind_field": _arg("str | None", None, "種別（boundary / attitude、境界 / 姿勢）の列。None は列名から推測"),
+            "label_field": _arg("str | None", None, "区分（境界は A/B、姿勢は A）の列。種別が空なら / の有無で推定"),
             "elevation_field": _arg("str | None", None, "標高の列。空なら DEM から取る"),
             "convention": _arg("str", CONVENTION_RHR, "走向・傾斜の表記", allowed=list(CONVENTIONS)),
             "fill_table": _arg("bool", True, "Tab 2 の露頭テーブルに入れる"),
         },
-        "returns": "outcrops（[x, y, z, strike_deg, dip_deg]、モデル座標系 m）、imported、skipped_count、skipped（理由）、crs",
+        "returns": "outcrops（[x, y, z, strike_deg, dip_deg]、区分の列があれば末尾に kind と label。モデル座標系 m）、imported、skipped_count、skipped（理由）、crs。境界の走向・傾斜は空でよい",
     },
     "import_geotrail": {
         "summary": "GeoTrail の ZIP・フォルダ・読込済みレイヤから露頭を読む。真北基準なので偏角を 0 にする。",
@@ -186,8 +198,23 @@ OPERATIONS = {
         "returns": "group_name、json_path、misfit_m（max_abs と露頭ごと）、executed_by='api'",
         "errors": ["invalid_argument: 垂直層（傾斜 90° 以上）、範囲外の走向"],
     },
+    "run_boundary_model": {
+        "summary": "境界＋周囲姿勢モデル。対象境界の露頭を通り、参考にする姿勢の平均（法線の距離重み平均）に沿って境界面を引く。",
+        "args": {
+            "dem": _DEM,
+            "outcrops": _arg("[[x, y, z, strike|null, dip|null, kind, label], ...] | None", None, "露頭の行。None は Tab 2 の表。kind は boundary / attitude（空なら label から推定）", unit="m, deg"),
+            "target_boundary": _arg("str | None", None, "対象境界（例 A/B）。None は境界が 1 種類のときだけ自動"),
+            "attitude_labels": _arg("[str] | None", None, "参考にする姿勢の区分。None は対象の両隣（A/B なら A と B、境界自身に姿勢があればそれも）"),
+            "model_name": _arg("str | None", None, "試行の名前"),
+            "contour_interval": _arg("float | None", None, "地層等高線の間隔", unit="m"),
+            "declination_west_deg": _DECL,
+            "save_json": _arg("bool", True, "trial_NN.json を保存する"),
+        },
+        "returns": "run_planar_model と同じ。さらに side_check（units の above/below、upper、reversed、judged と reason）、warnings。misfit_m は対象境界の各点",
+        "errors": ["invalid_argument: 姿勢の行に走向・傾斜がない、対象境界がない、参考姿勢が 0 件、姿勢が打ち消し合う（next_action を参照）"],
+    },
     "run_curved_model": {
-        "summary": "傾斜制約付き曲面モデル。全露頭に走向・傾斜が必要。",
+        "summary": "旧モデル（傾斜制約）。新しい解析は run_boundary_model を使う。全露頭に走向・傾斜が必要。",
         "args": {
             "dem": _DEM,
             "model_name": _arg("str | None", None, "試行の名前"),
@@ -278,6 +305,11 @@ def _layer_info(layer):
     elif isinstance(layer, QgsRasterLayer):
         info.update(type="raster")
     return info
+
+
+def _plain(value):
+    """A JSON value: numbers as float, text and None unchanged."""
+    return value if value is None or isinstance(value, str) else float(value)
 
 
 def _rect_list(rect):
@@ -393,6 +425,11 @@ class GeolRouteMapperAPI:
             "extent": None if extent is None else {"bbox": _rect_list(extent[0]), "crs": extent[1]},
             "declination_west_deg": dock.st_declination.value(),
             "layers": layers,
+            "boundary_choice": {
+                "targets": [dock.bd_target.itemText(i) for i in range(dock.bd_target.count())],
+                "target": dock.bd_target.currentText(),
+                "attitude_labels": dock._selected_reference_labels(),
+            },
             "active_trial": dock._active_trial,
             "trials": [g.name() for g in trial_groups.list_trials(root)],
             "project_saved": bool(project.fileName()),
@@ -552,7 +589,7 @@ class GeolRouteMapperAPI:
     @staticmethod
     def _outcrop_result(outcrops, skipped, target_crs, **extra):
         return {
-            "outcrops": [[float(v) for v in row] for row in outcrops],
+            "outcrops": [[_plain(v) for v in row] for row in outcrops],
             "imported": len(outcrops),
             "skipped_count": len(skipped),
             "skipped": list(skipped),
@@ -571,6 +608,8 @@ class GeolRouteMapperAPI:
         elevation_field=None,
         convention=CONVENTION_RHR,
         fill_table=True,
+        kind_field=None,
+        label_field=None,
     ):
         dock = self._dock()
         if convention not in CONVENTIONS:
@@ -584,6 +623,8 @@ class GeolRouteMapperAPI:
             "strike": strike_field or (None if attitude_field else guessed["strike"]),
             "dip": dip_field or (None if attitude_field else guessed["dip"]),
             "attitude": attitude_field or (guessed["attitude"] if not guessed["strike"] else None),
+            "kind": kind_field or guessed["kind"],
+            "label": label_field or guessed["label"],
         }
         if not fields["strike"] and not fields["attitude"]:
             raise ValueError(
@@ -661,6 +702,8 @@ class GeolRouteMapperAPI:
             "json_path": last["json_path"],
             "executed_by": "api",
             "misfit_m": {"max_abs": last["worst_misfit_m"], "per_outcrop": misfits},
+            "warnings": last.get("warnings", []),
+            "side_check": last.get("side_check"),
         }
 
     @_operation
@@ -706,6 +749,57 @@ class GeolRouteMapperAPI:
         dock._add_latlon(trial_data)
         dock._add_azimuth_correction(trial_data)
         return {**self._run_trial(dock, dem_layer, trial_data, save_json), "params": trial_data["params"]}
+
+    def _boundary_params(self, dock, outcrops, target_boundary, attitude_labels):
+        """``params`` of a boundary trial from the given rows (or the panel's table)."""
+        rows = dock._read_boundary_outcrops() if outcrops is None else normalise_rows(outcrops)
+        target = target_boundary
+        if not target:
+            candidates = boundary_labels(rows)
+            if len(candidates) != 1:
+                raise ModelInputError(
+                    "対象境界を決められません。",
+                    f"target_boundary を指定してください（候補: {'、'.join(candidates) or 'なし'}）。",
+                )
+            target = candidates[0]
+        labels = default_attitude_labels(rows, target) if attitude_labels is None else list(attitude_labels)
+        return {"outcrops": rows, "target_boundary": target, "attitude_labels": labels}
+
+    @_operation
+    def run_boundary_model(
+        self,
+        dem=None,
+        outcrops=None,
+        target_boundary=None,
+        attitude_labels=None,
+        model_name=None,
+        contour_interval=None,
+        declination_west_deg=None,
+        save_json=True,
+    ):
+        dock = self._dock()
+        dem_layer = self._resolve_dem(dem)
+        dock.st_radio_curved.setChecked(True)
+        if contour_interval is not None:
+            dock.st_contour_interval.setValue(float(contour_interval))
+        if declination_west_deg is not None:
+            dock.st_declination.setValue(float(declination_west_deg))
+        params = self._boundary_params(dock, outcrops, target_boundary, attitude_labels)
+        get_model("boundary").validate(params)
+        trial_data = {
+            "model_name": (model_name or dock.st_model_name.currentText() or "hypothesis").strip(),
+            "mode": "boundary",
+            "contour_interval": dock.st_contour_interval.value(),
+            "params": params,
+            "style": {"boundary_color": "#D32F2F", "contour_color": "#7B1FA2"},
+        }
+        dock._add_latlon(trial_data)
+        dock._add_azimuth_correction(trial_data)
+        return {
+            **self._run_trial(dock, dem_layer, trial_data, save_json),
+            "target_boundary": params["target_boundary"],
+            "attitude_labels": params["attitude_labels"],
+        }
 
     @_operation
     def run_curved_model(

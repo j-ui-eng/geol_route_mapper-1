@@ -29,7 +29,8 @@ The plugin has three tabs: `1. ベースマップ`, `2. 地層モデル`, `3. �
 
 2. **Structure modeling (`core/structure_modeler.py`, `core/models/`)**
    - **Planar model** (`planar`): one outcrop $(x_0, y_0, z_0)$ with strike (`0–360°`, Right-Hand Rule) and dip (`0–90°`, vertical beds are refused).
-   - **Dip-constrained model** (`curved`): several outcrops, each with strike and dip. Each outcrop's bedding plane is blended by $1/d^2$. Every outcrop needs a strike and a dip.
+   - **Boundary + surrounding attitudes** (`boundary`): draw one contact (for example `A/B`) through a few boundary outcrops, following the averaged bedding around it. Rows carry a kind (`boundary` or `attitude`) and a label (`A/B` or `A`); the kind is inferred from the label (a `/` means boundary). A boundary row needs no strike and dip. The readings are turned into upward unit normals and averaged with inverse-distance weights (angles are never averaged), the mean gives a local gradient, and the surface is the boundary elevation plus the line integral of that gradient from each boundary point (several boundary points are blended by $1/d^2$, so the surface passes through all of them). The panel shows the target boundary and which labels to follow; by default the two units beside the target. After a run it checks that the readings of the two units lie on opposite sides of the surface and names any reversed reading. Limit: the averaged gradient field is not conservative, so the result depends on the straight integration path (exact for uniform readings, approximate for strongly bent ones).
+   - The older dip-constrained model (`curved`) stays registered so that saved trials still reload; it is no longer offered in the panel.
    - Outcrops can be typed (latitude/longitude or DEM coordinates), picked on the map, imported from selected points of a point layer or CSV layer, or read from a GeoTrail package (ZIP). A missing elevation is read from the DEM. Strike and dip also accept Japanese notation such as `N30E 50W`.
    - Extracts stratum contours and the geological boundary ($\Delta Z = Z_{\text{terrain}} - Z_{\text{stratum}} = 0$).
    - Registers each run as a flat `Trial_NN_<model_name>` group. Only the selected trial is visible; several can be overlaid for comparison. Every run is saved to `trial_NN.json` (schema v3; in `<project>_geol/trials/`, or `geol_trials/` for an unsaved project) and can be redrawn from it. Older v1/v2 files are read; files that use a removed model are refused with a message.
@@ -87,7 +88,7 @@ This runs the unit tests, deploys the plugin to `%APPDATA%\QGIS\QGIS3\profiles\<
 - `core/basemap_generator.py`: contours, `generate_basemap()`. `core/roads.py`: GSI / OSM / local roads and source credits.
 - `core/print_layout.py`: page grid arithmetic and the print layout.
 - `core/structure_modeler.py`: RHR normal conversion, planar and dip-constrained rasters, $\Delta Z = 0$ extraction.
-- `core/models/`: model registry (`planar`, `curved`) and the `StructureModel` contract.
+- `core/models/`: model registry (`planar`, `boundary`, and the legacy `curved`) and the `StructureModel` contract.
 - `core/trials.py`: trial numbering and JSON (v3) load/save. `core/trial_groups.py`: layer-tree groups.
 - `core/azimuth.py`: declination and grid convergence. `core/attitude.py`: strike/dip notation.
 - `core/outcrop_import.py`, `core/geotrail_import.py`: point and GeoTrail import.

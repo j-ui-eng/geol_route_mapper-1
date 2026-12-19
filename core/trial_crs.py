@@ -36,7 +36,7 @@ def reproject_trial(trial_data, target):
     if "x0" in params:
         anchor = (params["x0"], params["y0"])
         params["x0"], params["y0"] = move(*anchor)
-    for key in ("control_points", "outcrop_attitudes"):
+    for key in ("control_points", "outcrop_attitudes", "outcrops"):
         rows = params.get(key) or []
         if rows:
             anchor = anchor or tuple(rows[0][:2])

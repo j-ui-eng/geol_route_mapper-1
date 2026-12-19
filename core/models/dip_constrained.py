@@ -19,7 +19,7 @@ class DipConstrainedModel(StructureModel):
         if not params.get("outcrop_attitudes"):
             raise ValueError("走向・傾斜のある露頭が 1 点以上必要です。")
 
-    def build(self, dem_path, output_path, params):
+    def build(self, dem_path, output_path, params, report=None):
         return create_dip_constrained_stratum_raster(
             dem_path, output_path, outcrop_attitudes=params["outcrop_attitudes"]
         )

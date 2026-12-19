@@ -43,6 +43,8 @@ def _value_range(path):
 
 def _table_rows(params):
     """Every stored outcrop; strike and dip are blank where none was entered."""
+    if params.get("outcrops"):
+        return [list(row) for row in params["outcrops"]]
     attitudes = params.get("outcrop_attitudes") or []
     points = params.get("control_points") or []
     if not points:

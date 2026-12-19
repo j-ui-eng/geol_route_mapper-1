@@ -40,6 +40,10 @@ def corrected_params(mode, params, correction):
         return result
     if mode == "planar":
         result["strike_deg"] = (result["strike_deg"] + correction) % 360.0
+    elif mode == "boundary":
+        for row in result.get("outcrops") or []:
+            if row[3] not in (None, ""):
+                row[3] = (float(row[3]) + correction) % 360.0
     else:
         result["outcrop_attitudes"] = [
             [x, y, z, (strike + correction) % 360.0, dip]

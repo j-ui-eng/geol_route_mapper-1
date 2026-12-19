@@ -1,0 +1,455 @@
+# -*- coding: utf-8 -*-
+"""Boundary + surrounding attitudes model: maths, guards, side check, API and sample data."""
+
+import csv
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_api as base  # noqa: E402,F401  (starts QGIS)
+from test_api_operations import ApiTestCase, no_dialogs  # noqa: E402
+
+from osgeo import gdal, osr  # noqa: E402
+from qgis.core import QgsFeature, QgsGeometry, QgsPointXY, QgsVectorLayer  # noqa: E402
+
+from geol_route_mapper.core import attitude_field as af  # noqa: E402
+from geol_route_mapper.core.boundary_rows import (  # noqa: E402
+    default_attitude_labels,
+    infer_kind,
+    normalise_rows,
+    parse_kind,
+)
+from geol_route_mapper.core.errors import ModelInputError  # noqa: E402
+from geol_route_mapper.core.models import get_model  # noqa: E402
+from geol_route_mapper.core.outcrop_import import read_outcrops  # noqa: E402
+from geol_route_mapper.core.structure_modeler import (  # noqa: E402
+    create_planar_stratum_raster,
+    strike_dip_to_normal,
+)
+from geol_route_mapper.core.trials import load_trial_json  # noqa: E402
+
+TESTDATA = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "..", "testdata_matsumoto")
+)
+
+
+def write_dem(path, size, cell, elevation, epsg=6676, x0=0.0):
+    """A north-up GeoTIFF whose pixel centres get ``elevation(x, y)``."""
+    ds = gdal.GetDriverByName("GTiff").Create(path, size, size, 1, gdal.GDT_Float32)
+    top = size * cell
+    ds.SetGeoTransform([x0, cell, 0.0, top, 0.0, -cell])
+    srs = osr.SpatialReference()
+    srs.ImportFromEPSG(epsg)
+    ds.SetProjection(srs.ExportToWkt())
+    cols, rows = np.meshgrid(np.arange(size) + 0.5, np.arange(size) + 0.5)
+    ds.GetRasterBand(1).WriteArray(elevation(x0 + cols * cell, top - rows * cell).astype(np.float32))
+    ds = None
+
+
+def read_raster(path):
+    ds = gdal.Open(path)
+    return ds.GetRasterBand(1).ReadAsArray().astype(float)
+
+
+def plane_z(strike, dip, x0, y0, z0):
+    nx, ny, nz = strike_dip_to_normal(strike, dip)
+    return lambda x, y: z0 - (nx * (x - x0) + ny * (y - y0)) / nz
+
+
+def row(x, y, z, strike, dip, kind, label):
+    return [x, y, z, strike, dip, kind, label]
+
+
+class KindsTest(unittest.TestCase):
+    def test_kind_is_inferred_from_the_label(self):
+        self.assertEqual(infer_kind("", "A/B"), "boundary")
+        self.assertEqual(infer_kind("", "A"), "attitude")
+        self.assertEqual(infer_kind("", ""), "")  # left blank so that the person is asked
+        self.assertEqual(infer_kind("姿勢", "A/B"), "attitude")  # what was typed wins
+        self.assertEqual(parse_kind("Boundary"), "boundary")
+        with self.assertRaises(ValueError):
+            parse_kind("断層")
+
+    def test_default_labels_are_the_two_neighbours(self):
+        rows = normalise_rows(
+            [
+                row(0, 0, 0, 10, 10, "", "A"), row(1, 0, 0, 10, 10, "", "B"),
+                row(2, 0, 0, 10, 10, "", "C"), row(3, 0, 0, None, None, "", "A/B"),
+            ]
+        )
+        self.assertEqual(default_attitude_labels(rows, "A/B"), ["A", "B"])
+        rows[3][3:5] = [20.0, 5.0]  # the contact has its own reading: used as well
+        self.assertEqual(default_attitude_labels(rows, "A/B"), ["A", "B", "A/B"])
+
+    def test_import_reads_kind_and_label_and_blank_boundary_attitudes(self):
+        layer = QgsVectorLayer(
+            "Point?crs=EPSG:6676&field=kind:string&field=label:string&field=strike:string&field=dip:string",
+            "p", "memory",
+        )
+        features = []
+        for x, values in enumerate(
+            [("", "A/B", "", ""), ("", "A", "30", "20"), ("", "A", "", ""), ("", "", "10", "5"), ("boundary", "", "", "")]
+        ):
+            feature = QgsFeature(layer.fields())
+            feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(x, 0)))
+            feature.setAttributes(list(values))
+            features.append(feature)
+        layer.dataProvider().addFeatures(features)
+        fields = {"elevation": None, "strike": "strike", "dip": "dip", "kind": "kind", "label": "label"}
+        rows, skipped = read_outcrops(
+            layer, layer.getFeatures(), layer.crs(), fields, "rhr", elevation_of=lambda x, y: 100.0
+        )
+        self.assertEqual([(r[5], r[6]) for r in rows], [("boundary", "A/B"), ("attitude", "A"), ("", ""), ("boundary", "")])
+        self.assertEqual(rows[0][3:5], (None, None))
+        self.assertEqual(len(skipped), 1)  # an attitude without strike and dip
+        self.assertIn("走向", skipped[0])
+
+
+class FieldMathTest(unittest.TestCase):
+    def test_normals_are_averaged_not_angles(self):
+        field = af.AttitudeField([(0, 0, 350, 30), (100, 0, 10, 30)])
+        strike, dip = af.normal_to_strike_dip(field.mean_normal([50], [0])[0])
+        self.assertLess(min(strike, 360 - strike), 0.5)  # 0 degrees, not 180
+        self.assertAlmostEqual(dip, 30.0, delta=0.6)
+
+    def test_softening_rules(self):
+        self.assertEqual(af.softening_length(np.array([[0.0, 0.0]])), 1.0)
+        self.assertEqual(af.softening_length(np.array([[5.0, 5.0], [5.0, 5.0]])), 1.0)
+        self.assertAlmostEqual(af.softening_length(np.array([[0.0, 0.0], [400.0, 0.0]])), 100.0)
+
+    def test_uniform_readings_give_the_exact_plane(self):
+        field = af.AttitudeField([(0, 0, 40, 25), (500, 300, 40, 25), (-200, 100, 40, 25)])
+        xs, ys = np.array([300.0, -100.0, 700.0]), np.array([50.0, 400.0, -300.0])
+        got = af.stratum_elevation([(10, 20, 800.0)], field, xs, ys)
+        np.testing.assert_allclose(got, plane_z(40, 25, 10, 20, 800.0)(xs, ys), atol=1e-6)
+
+    def test_every_boundary_point_is_passed_exactly(self):
+        field = af.AttitudeField([(0, 0, 30, 20), (400, 0, 40, 25)])
+        anchors = [(100, 100, 500.0), (300, 200, 520.0), (200, -100, 470.0)]
+        got = af.stratum_elevation(anchors, field, [a[0] for a in anchors], [a[1] for a in anchors])
+        np.testing.assert_array_equal(got, [500.0, 520.0, 470.0])
+
+    def test_surface_follows_the_surrounding_readings(self):
+        # Strike turns from 20 (west) to 60 (east); the surface bends with it.
+        field = af.AttitudeField([(0, 0, 20, 20), (200, 0, 20, 20), (1800, 0, 60, 20), (2000, 0, 60, 20)])
+        west = af.normal_to_strike_dip(field.mean_normal([100], [0])[0])[0]
+        east = af.normal_to_strike_dip(field.mean_normal([1900], [0])[0])[0]
+        self.assertAlmostEqual(west, 20.0, delta=3.0)
+        self.assertAlmostEqual(east, 60.0, delta=3.0)
+        bent = af.stratum_elevation([(100, 0, 100.0)], field, [1900], [800])[0]
+        flat = plane_z(20, 20, 100, 0, 100.0)(1900, 800)
+        self.assertGreater(abs(bent - flat), 5.0)
+
+    def test_opposing_steep_dips_are_refused(self):
+        field = af.AttitudeField([(0, 0, 0, 80), (1, 0, 180, 80)])
+        with self.assertRaises(ModelInputError) as caught:
+            field.gradient(np.array([0.5]), np.array([0.0]))
+        self.assertIn("打ち消し合い", caught.exception.message)
+        self.assertTrue(caught.exception.next_action)
+
+    def test_very_steep_slopes_are_cut_back_and_reported(self):
+        field = af.AttitudeField([(0, 0, 0, 89.5)])
+        gx, gy = field.gradient(np.array([10.0]), np.array([10.0]))
+        self.assertAlmostEqual(float(np.hypot(gx, gy)[0]), np.tan(np.radians(85.0)), places=6)
+        self.assertIn("85°", field.warnings()[0])
+
+    def test_coarse_grid_covers_the_pixel_centres_and_upsamples_exactly(self):
+        for count in (7, 300, 1000):
+            axis = af.coarse_axes(count, 256)
+            self.assertEqual((axis[0], axis[-1]), (0.5, count - 0.5))
+        u = np.linspace(0.5, 299.5, 256)
+        coarse = 3.0 * u[None, :] + 2.0 * u[:, None]
+        full = af.upsample(coarse, 300, 300)
+        centres = np.arange(300) + 0.5
+        np.testing.assert_allclose(full, 3.0 * centres[None, :] + 2.0 * centres[:, None], atol=1e-9)
+
+
+class SideCheckTest(unittest.TestCase):
+    def check(self, rows, labels=("A", "B"), target="A/B"):
+        flat = lambda xs, ys: np.full(len(xs), 100.0)  # noqa: E731
+        return af.side_check(normalise_rows(rows), target, list(labels), flat)
+
+    def test_units_fall_on_both_sides(self):
+        result = self.check(
+            [row(0, 0, 110, 10, 10, "", "A"), row(1, 0, 112, 10, 10, "", "A"),
+             row(2, 0, 90, 10, 10, "", "B"), row(3, 0, 88, 10, 10, "", "B")]
+        )
+        self.assertTrue(result["judged"])
+        self.assertEqual(result["upper"], "A")
+        self.assertEqual(result["reversed"], [])
+        self.assertEqual(result["units"]["A"]["above"], 2)
+        json.dumps(result)
+
+    def test_one_reversed_reading_is_named(self):
+        result = self.check(
+            [row(0, 0, 110, 10, 10, "", "A"), row(1, 0, 112, 10, 10, "", "A"), row(4, 0, 105, 10, 10, "", "A"),
+             row(2, 0, 90, 10, 10, "", "B"), row(3, 0, 88, 10, 10, "", "B"), row(5, 0, 104, 10, 10, "", "B")]
+        )
+        self.assertTrue(result["judged"])
+        self.assertEqual([(r["no"], r["label"]) for r in result["reversed"]], [(6, "B")])
+        self.assertAlmostEqual(result["reversed"][0]["d_m"], 4.0)
+
+    def test_undecidable_cases_say_why(self):
+        one_side = self.check([row(0, 0, 110, 10, 10, "", "A"), row(1, 0, 112, 10, 10, "", "A")])
+        self.assertFalse(one_side["judged"])
+        self.assertIn("B", one_side["reason"])
+        same = self.check([row(0, 0, 110, 10, 10, "", "A"), row(1, 0, 120, 10, 10, "", "B")])
+        self.assertFalse(same["judged"])
+        self.assertIn("同じ側", same["reason"])
+        tie = self.check(
+            [row(0, 0, 110, 10, 10, "", "A"), row(1, 0, 90, 10, 10, "", "A"), row(2, 0, 80, 10, 10, "", "B")]
+        )
+        self.assertFalse(tie["judged"])
+        not_a_pair = self.check([row(0, 0, 110, 10, 10, "", "A")], target="A")
+        self.assertFalse(not_a_pair["judged"])
+
+    def test_tiny_differences_are_not_reversals(self):
+        result = self.check(
+            [row(0, 0, 110, 10, 10, "", "A"), row(1, 0, 112, 10, 10, "", "A"), row(4, 0, 99.8, 10, 10, "", "A"),
+             row(2, 0, 90, 10, 10, "", "B"), row(3, 0, 88, 10, 10, "", "B")]
+        )
+        self.assertTrue(result["judged"])
+        self.assertEqual(result["reversed"], [])
+        self.assertEqual(result["units"]["A"]["near"], 1)
+
+
+class ModelTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.tmp.cleanup)
+        self.model = get_model("boundary")
+
+    def path(self, name):
+        return os.path.join(self.tmp.name, name)
+
+    def params(self, **changes):
+        rows = [
+            row(100, 100, 150, None, None, "boundary", "A/B"),
+            row(150, 150, 170, 0, 20, "attitude", "A"),
+            row(60, 60, 120, 0, 20, "attitude", "B"),
+        ]
+        return {"outcrops": rows, "target_boundary": "A/B", "attitude_labels": ["A", "B"], **changes}
+
+    def test_uniform_readings_match_the_planar_model_on_a_v_valley(self):
+        v_valley = lambda x, y: 100.0 + 0.5 * np.abs(x - 100.0)  # noqa: E731
+        dem = self.path("v.tif")
+        write_dem(dem, 40, 5.0, v_valley)
+        boundary_path, planar_path = self.path("b.tif"), self.path("p.tif")
+        rows = [
+            row(100, 100, 150, None, None, "boundary", "A/B"),
+            row(40, 160, 120, 35, 20, "attitude", "A"),
+            row(160, 40, 120, 35, 20, "attitude", "B"),
+        ]
+        self.model.build(dem, boundary_path, {"outcrops": rows, "target_boundary": "A/B"})
+        create_planar_stratum_raster(dem, planar_path, 100, 100, 150, 35, 20)
+        np.testing.assert_allclose(read_raster(boundary_path), read_raster(planar_path), atol=1e-3)
+
+    def test_a_dem_larger_than_the_coarse_grid_is_still_exact_to_the_edges(self):
+        dem = self.path("big.tif")
+        write_dem(dem, 300, 1.0, lambda x, y: 100.0 + 0 * x)
+        out, planar = self.path("big_b.tif"), self.path("big_p.tif")
+        rows = [row(150, 150, 150, None, None, "boundary", "A/B"), row(10, 10, 100, 70, 15, "attitude", "A")]
+        self.model.build(dem, out, {"outcrops": rows, "target_boundary": "A/B", "attitude_labels": ["A"]})
+        create_planar_stratum_raster(dem, planar, 150, 150, 150, 70, 15)
+        got, want = read_raster(out), read_raster(planar)
+        np.testing.assert_allclose(got, want, atol=1e-3)
+        self.assertAlmostEqual(got[0, 0], want[0, 0], places=3)  # corners included
+        self.assertAlmostEqual(got[-1, -1], want[-1, -1], places=3)
+
+    def test_exact_values_at_the_boundary_points(self):
+        params = self.params()
+        misfit = [150.0 - z for z in self.model.surface_at(params, [(100, 100)])]
+        self.assertEqual(misfit, [0.0])
+
+    def test_unchecked_labels_do_not_leak_in(self):
+        rows = self.params()["outcrops"] + [row(30, 170, 130, 120, 40, "attitude", "C")]
+        only_ab = self.model.surface_at(self.params(outcrops=rows), [(30, 30), (190, 20)])
+        with_c = self.model.surface_at(self.params(outcrops=rows, attitude_labels=["A", "B", "C"]), [(30, 30), (190, 20)])
+        without_c_rows = self.model.surface_at(self.params(), [(30, 30), (190, 20)])
+        np.testing.assert_allclose(only_ab, without_c_rows)
+        self.assertGreater(float(np.abs(with_c - only_ab).max()), 1.0)
+
+    def test_inputs_are_refused_with_row_number_and_next_action(self):
+        def refuse(rows, **changes):
+            with self.assertRaises(ModelInputError) as caught:
+                self.model.validate(self.params(outcrops=rows, **changes))
+            self.assertTrue(caught.exception.next_action)
+            return caught.exception.message
+
+        good = self.params()["outcrops"]
+        self.assertIn("2 行目", refuse([good[0], row(1, 1, 1, None, None, "attitude", "A")]))
+        self.assertIn("片方", refuse([good[0], row(1, 1, 1, 10, None, "", "A")]))
+        self.assertIn("対象境界「B/C」", refuse(good, target_boundary="B/C"))
+        self.assertIn("0 件", refuse(good, attitude_labels=["C"]))
+        self.assertIn("対象境界が選ばれていません", refuse(good, target_boundary=""))
+        self.assertIn("種別と区分が空", refuse([good[0], row(1, 1, 1, 10, 10, "", "")]))
+        self.assertIn("露頭がありません", refuse([]))
+        with self.assertRaises(ValueError):
+            self.model.validate(self.params(outcrops=[good[0], row(1, 1, 1, 10, 95, "attitude", "A")]))
+
+    def test_a_boundary_point_needs_no_attitude(self):
+        self.model.validate(self.params())  # the A/B row has no strike or dip
+
+    def test_diagnose_reports_a_reversed_reading(self):
+        rows = [
+            row(100, 100, 150, None, None, "boundary", "A/B"),
+            row(150, 100, 190, 0, 20, "attitude", "A"), row(60, 100, 200, 0, 20, "attitude", "A"),
+            row(20, 100, 105, 0, 20, "attitude", "B"), row(30, 150, 100, 0, 20, "attitude", "B"),
+            row(150, 150, 205, 0, 20, "attitude", "B"),  # a B reading high above the contact
+        ]
+        diagnosis = self.model.diagnose(self.params(outcrops=rows))
+        check = diagnosis["side_check"]
+        self.assertTrue(check["judged"])
+        self.assertEqual([r["no"] for r in check["reversed"]], [6])
+        self.assertTrue(any("反対側" in w for w in diagnosis["warnings"]))
+
+
+@unittest.skipUnless(os.path.isdir(TESTDATA), "testdata_matsumoto is not next to the plugin")
+class SampleDataTest(unittest.TestCase):
+    DEM = os.path.join(TESTDATA, "dem_detail", "dem_test_1m_6676.tif")
+
+    def load(self, name):
+        ds = gdal.Open(self.DEM)
+        band, gt = ds.GetRasterBand(1), ds.GetGeoTransform()
+        grid, nodata = band.ReadAsArray(), band.GetNoDataValue()
+        rows = []
+        with open(os.path.join(TESTDATA, name), encoding="utf-8") as handle:
+            for record in csv.DictReader(handle):
+                x, y = float(record["x"]), float(record["y"])
+                col, line = int((x - gt[0]) / gt[1]), int((y - gt[3]) / gt[5])
+                self.assertTrue(0 <= col < grid.shape[1] and 0 <= line < grid.shape[0], record)
+                self.assertNotEqual(grid[line, col], nodata, record)  # a valid DEM cell
+                strike = float(record["strike"]) if record["strike"] else None
+                dip = float(record["dip"]) if record["dip"] else None
+                rows.append([x, y, float(grid[line, col]), strike, dip, record["kind"], record["label"]])
+        return rows
+
+    def test_sample_file_is_consistent(self):
+        rows = self.load("outcrops_abc_sample.csv")
+        labels = sorted({r[6] for r in rows})
+        self.assertEqual(labels, ["A", "A/B", "A/C", "B", "B/C", "C"])
+        self.assertEqual(sum(1 for r in rows if r[5] == "boundary" and r[6] == "A/B"), 2)
+        for target, expected_upper in (("A/B", "A"), ("B/C", "B")):
+            params = {"outcrops": rows, "target_boundary": target}
+            model = get_model("boundary")
+            model.validate(params)
+            check = model.diagnose(params)["side_check"]
+            self.assertTrue(check["judged"], (target, check))
+            self.assertEqual(check["reversed"], [], (target, check))
+            self.assertEqual(check["upper"], expected_upper)
+
+    def test_reversed_file_warns(self):
+        rows = self.load("outcrops_abc_reversed.csv")
+        diagnosis = get_model("boundary").diagnose({"outcrops": rows, "target_boundary": "A/B"})
+        self.assertEqual(len(diagnosis["side_check"]["reversed"]), 1)
+        self.assertEqual(diagnosis["side_check"]["reversed"][0]["label"], "B")
+        self.assertTrue(diagnosis["warnings"])
+
+
+class BoundaryApiTest(ApiTestCase):
+    ROWS = [
+        [100, 100, 150, None, None, "boundary", "A/B"],
+        [150, 100, 175, 0, 20, "attitude", "A"],
+        [50, 100, 130, 0, 20, "attitude", "B"],
+    ]
+
+    def run_model(self, **kwargs):
+        return self.api.run_boundary_model(dem="TestDEM", outcrops=self.ROWS, contour_interval=20.0, **kwargs)
+
+    def test_run_is_json_safe_non_blocking_and_reports_the_checks(self):
+        with no_dialogs():
+            result = self.assert_ok(self.run_model(model_name="Bnd"))
+        self.assertEqual(result["mode"], "boundary")
+        self.assertEqual(result["target_boundary"], "A/B")
+        self.assertEqual(result["attitude_labels"], ["A", "B"])
+        self.assertEqual(result["executed_by"], "api")
+        self.assertEqual(result["misfit_m"]["max_abs"], 0.0)
+        self.assertEqual(len(result["misfit_m"]["per_outcrop"]), 1)  # the boundary point
+        self.assertTrue(result["side_check"]["judged"])
+        self.assertEqual(result["side_check"]["reversed"], [])
+        self.assertEqual(result["warnings"], [])
+
+    def test_trial_json_round_trip_and_reload_keep_one_array(self):
+        result = self.assert_ok(self.run_model(model_name="Rt"))
+        data = load_trial_json(result["json_path"])
+        self.assertEqual(data["mode"], "boundary")
+        self.assertEqual(data["executed_by"], "api")
+        self.assertEqual(len(data["params"]["outcrops"]), 3)
+        self.assertEqual(data["params"]["target_boundary"], "A/B")
+        self.assertEqual(data["params"]["attitude_labels"], ["A", "B"])
+        self.assertIn("declination_west_deg", data)
+        self.assertNotIn("boundary_points", data["params"])
+        reloaded = self.assert_ok(self.api.reload_trial(json_path=result["json_path"]))
+        self.assertEqual(reloaded["mode"], "boundary")
+        dock = self.plugin.dock_widget
+        self.assertEqual(dock._table_count(), 3)  # rows are not doubled
+        self.assertEqual(dock.bd_target.currentText(), "A/B")
+
+    def test_the_declination_is_applied_once(self):
+        plain = self.assert_ok(self.run_model(model_name="D0", declination_west_deg=0.0, save_json=True))
+        turned = self.assert_ok(self.run_model(model_name="D8", declination_west_deg=8.0, save_json=True))
+        stored = load_trial_json(turned["json_path"])
+        self.assertEqual(stored["declination_west_deg"], 8.0)
+        self.assertEqual(stored["params"]["outcrops"][1][3], 0.0)  # entered strike, not corrected
+        self.assertNotEqual(stored["azimuth_correction_deg"], load_trial_json(plain["json_path"])["azimuth_correction_deg"])
+
+    def test_errors_are_structured(self):
+        with no_dialogs():
+            no_target = self.api.run_boundary_model(
+                dem="TestDEM", outcrops=[*self.ROWS, [20, 20, 120, None, None, "boundary", "B/C"]]
+            )
+            self.assert_failed(no_target, "invalid_argument")
+            self.assertIn("B/C", no_target["next_action"])
+            bare = self.api.run_boundary_model(
+                dem="TestDEM", outcrops=[self.ROWS[0], [150, 100, 175, None, None, "attitude", "A"]]
+            )
+            self.assert_failed(bare, "invalid_argument")
+            self.assertIn("2 行目", bare["message"])
+            self.assertTrue(bare["next_action"])
+            none_left = self.api.run_boundary_model(dem="TestDEM", outcrops=self.ROWS, attitude_labels=["C"])
+            self.assertIn("0 件", self.assert_failed(none_left, "invalid_argument")["message"])
+            steep = self.api.run_boundary_model(
+                dem="TestDEM",
+                outcrops=[self.ROWS[0], [100, 100.5, 150, 0, 80, "attitude", "A"], [100, 99.5, 150, 180, 80, "attitude", "B"]],
+            )
+            self.assertIn("打ち消し合い", self.assert_failed(steep, "invalid_argument")["message"])
+
+    def test_describe_and_state_know_the_new_model(self):
+        operations = self.api.describe()["operations"]
+        self.assertIn("run_boundary_model", operations)
+        self.assertIn("target_boundary", operations["run_boundary_model"]["args"])
+        state = self.assert_ok(self.api.get_state())
+        self.assertEqual(state["boundary_choice"]["targets"], [])
+        self.run_model(model_name="S")
+        self.assertEqual(self.api.get_state()["boundary_choice"]["target"], "")  # the API leaves the table alone
+
+    def test_import_outcrops_carries_kind_and_label(self):
+        layer = QgsVectorLayer(
+            "Point?crs=EPSG:6676&field=label:string&field=strike:double&field=dip:double", "units", "memory"
+        )
+        feats = []
+        for x, vals in enumerate([("A/B", None, None), ("A", 10.0, 20.0)], start=1):
+            feature = QgsFeature(layer.fields())
+            feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(50 + 40 * x, 100)))
+            feature.setAttributes(list(vals))
+            feats.append(feature)
+        layer.dataProvider().addFeatures(feats)
+        self.project.addMapLayer(layer)
+        result = self.assert_ok(self.api.import_outcrops("units", dem="TestDEM"))
+        self.assertEqual(result["imported"], 2)
+        self.assertEqual([r[5:] for r in result["outcrops"]], [["boundary", "A/B"], ["attitude", "A"]])
+        self.assertIsNone(result["outcrops"][0][3])
+        dock = self.plugin.dock_widget
+        self.assertEqual(dock._cell(0, 7), "A/B")
+        self.assertEqual(dock._cell(0, 6), "境界")
+        self.assertEqual(dock.bd_target.currentText(), "A/B")
+        self.assertEqual(dock._selected_reference_labels(), ["A"])
+
+
+if __name__ == "__main__":
+    unittest.main()

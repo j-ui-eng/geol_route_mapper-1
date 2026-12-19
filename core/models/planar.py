@@ -15,7 +15,7 @@ class PlanarModel(StructureModel):
             raise ValueError("走向線モードは削除されました。基準露頭の平面を使ってください。")
         strike_dip_to_normal(params["strike_deg"], params["dip_deg"])  # raises on bad angles
 
-    def build(self, dem_path, output_path, params):
+    def build(self, dem_path, output_path, params, report=None):
         return create_planar_stratum_raster(
             dem_path,
             output_path,

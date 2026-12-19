@@ -6,12 +6,15 @@ import math
 from qgis.core import QgsCoordinateTransform, QgsPointXY, QgsProject, QgsWkbTypes
 
 from .attitude import CONVENTION_JAPANESE, parse_attitude
+from .boundary_rows import KIND_BOUNDARY, infer_kind
 
 FIELD_CANDIDATES = {
     "elevation": ("elevation", "elev", "z", "標高"),
     "strike": ("strike", "走向"),
     "dip": ("dip", "傾斜"),
     "attitude": ("attitude", "姿勢", "走向傾斜"),
+    "kind": ("kind", "種別"),
+    "label": ("label", "区分", "unit", "unit_label"),
 }
 
 
@@ -52,9 +55,15 @@ def read_outcrops(
         elevation_of: Optional ``f(x, y) -> z or None`` used when there is no
             elevation field or its value is empty.
 
+    A layer with a ``label`` or ``kind`` field gives 7-tuples ``(x, y, z, strike, dip,
+    kind, label)`` for the boundary model: a missing kind is inferred from the label
+    (``/`` means boundary), and a boundary may have no strike and dip (both None).
+    Without those fields the tuples have 5 items.
+
     Returns:
         tuple[list, list[str]]: Outcrops and one message per skipped feature.
     """
+    with_unit = bool(fields.get("label") or fields.get("kind"))
     transform = QgsCoordinateTransform(layer.crs(), target_crs, QgsProject.instance())
     outcrops, skipped = [], []
     for feat in sorted(features, key=lambda f: f.id()):
@@ -81,17 +90,20 @@ def read_outcrops(
                 z = float(text)
             if not math.isfinite(z):
                 raise ValueError("標高が不正です")
-            if fields.get("strike"):
-                strike, dip = parse_attitude(
-                    _text(feat[fields["strike"]]),
-                    _text(feat[fields["dip"]]) if fields.get("dip") else "",
-                    convention,
-                )
+            label = _text(feat[fields["label"]]).strip() if fields.get("label") else ""
+            kind = infer_kind(_text(feat[fields["kind"]]) if fields.get("kind") else "", label)
+            strike_text = _text(feat[fields["strike"]]) if fields.get("strike") else ""
+            dip_text = _text(feat[fields["dip"]]) if fields.get("dip") else ""
+            attitude_text = _text(feat[fields["attitude"]]) if fields.get("attitude") else ""
+            blank = not (strike_text.strip() or dip_text.strip() or attitude_text.strip())
+            if blank and kind == KIND_BOUNDARY:
+                strike = dip = None  # a boundary point is a position anchor
+            elif fields.get("strike"):
+                strike, dip = parse_attitude(strike_text, dip_text, convention)
             else:
-                strike, dip = parse_attitude(
-                    _text(feat[fields["attitude"]]), "", CONVENTION_JAPANESE
-                )
-            outcrops.append((point.x(), point.y(), z, strike, dip))
+                strike, dip = parse_attitude(attitude_text, "", CONVENTION_JAPANESE)
+            row = (point.x(), point.y(), z, strike, dip)
+            outcrops.append((*row, kind, label) if with_unit else row)
         except Exception as exc:
             skipped.append(f"地物 {feat.id()}: {exc}")
     return outcrops, skipped

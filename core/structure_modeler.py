@@ -10,18 +10,13 @@ Strike and Dip Convention (Right-Hand Rule, RHR):
 
 import math
 import os
-import re
 import tempfile
 
 import numpy as np
 import processing
 from osgeo import gdal
 from qgis.core import (
-    Qgis,
-    QgsFeature,
-    QgsGeometry,
     QgsLineSymbol,
-    QgsPointXY,
     QgsProject,
     QgsRectangle,
     QgsReferencedRectangle,

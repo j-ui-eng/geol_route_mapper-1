@@ -5,9 +5,7 @@ import preview, section line, progress and error highlighting.
 
 import inspect
 import json
-import math
 import re
-import tempfile
 import threading
 
 from qgis.PyQt.QtCore import QEventLoop, Qt, QTimer
@@ -15,13 +13,10 @@ from qgis.PyQt.QtGui import QColor
 from qgis.PyQt.QtWidgets import (
     QDialog,
     QDialogButtonBox,
-    QHBoxLayout,
     QInputDialog,
     QLabel,
     QListWidget,
-    QListWidgetItem,
     QProgressDialog,
-    QPushButton,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -30,9 +25,7 @@ from qgis.core import (
     Qgis,
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
-    QgsPointXY,
     QgsProject,
-    QgsVectorLayer,
     QgsWkbTypes,
 )
 from qgis.gui import QgsMapCanvas, QgsRubberBand
@@ -185,7 +178,8 @@ class ExtraToolsMixin:
         table.setHorizontalHeaderLabels(["X", "Y", "標高", "走向", "傾斜"])
         for r, row in enumerate(outcrops):
             for c, value in enumerate(row[:5]):
-                table.setItem(r, c, QTableWidgetItem(f"{value:.1f}"))
+                text = "" if value is None else f"{value:.1f}"  # a boundary may have no attitude
+                table.setItem(r, c, QTableWidgetItem(text))
         column.addWidget(table)
         if skipped:
             listing = QListWidget(dialog)

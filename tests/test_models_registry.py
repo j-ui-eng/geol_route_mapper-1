@@ -16,7 +16,7 @@ from qgis.core import QgsCoordinateReferenceSystem  # noqa: E402
 
 class RegistryTest(unittest.TestCase):
     def test_every_model_follows_the_contract(self):
-        self.assertEqual(set(MODELS), {"planar", "curved"})
+        self.assertEqual(set(MODELS), {"planar", "curved", "boundary"})
         for key, model in MODELS.items():
             self.assertIsInstance(model, StructureModel)
             self.assertEqual(model.id, key)

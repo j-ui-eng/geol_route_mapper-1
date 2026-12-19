@@ -25,6 +25,7 @@ from .field_inputs import FieldInputMixin
 from .tab_basemap import BasemapTabMixin
 from .tab_export import ExportTabMixin
 from .outcrop_import_ui import OutcropImportMixin
+from .outcrop_table import OutcropTableMixin
 from .tab_model import ModelTabMixin
 from .common import _style_primary
 from .theme import apply_theme, mark_status
@@ -55,6 +56,7 @@ class GeolRouteMapperDockWidget(
     FieldInputMixin,
     ModelTabMixin,
     OutcropImportMixin,
+    OutcropTableMixin,
     QDockWidget,
 ):
     """Main DockWidget providing Basemap, Structure Modeling, and Export tabs."""

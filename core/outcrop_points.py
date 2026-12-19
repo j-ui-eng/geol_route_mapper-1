@@ -18,6 +18,7 @@ from qgis.core import (
     QgsVectorLayerSimpleLabeling,
 )
 
+from .boundary_rows import normalise_rows, target_rows
 from .structure_modeler import _bilinear_sample
 
 
@@ -31,6 +32,9 @@ def trial_outcrops(trial_data):
         if params.get("line_xy"):
             return []
         return [tuple(params[key] for key in ("x0", "y0", "z0", "strike_deg", "dip_deg"))]
+    if trial_data["mode"] == "boundary":
+        rows = normalise_rows(params.get("outcrops") or [])
+        return [tuple(row[:5]) for row in target_rows(rows, params.get("target_boundary", ""))]
     attitudes = {
         (att[0], att[1]): (att[3], att[4])
         for att in params.get("outcrop_attitudes") or []
@@ -79,8 +83,11 @@ def _attitude_symbol():
     return symbol
 
 
-def create_outcrop_layer(outcrops, stratum_path, crs, name, grid_strikes=None):
+def create_outcrop_layer(outcrops, stratum_path, crs, name, grid_strikes=None, modeled=None):
     """Point layer of ``outcrops``; ``misfit_m`` is outcrop minus surface elevation.
+
+    ``modeled`` gives the surface elevations when a model can compute them exactly at
+    the points; otherwise they are read from the raster.
 
     Returns:
         tuple[QgsVectorLayer, float | None]: Layer and largest absolute misfit.
@@ -94,7 +101,7 @@ def create_outcrop_layer(outcrops, stratum_path, crs, name, grid_strikes=None):
     )
     layer.setCrs(QgsCoordinateReferenceSystem(crs))
     features, worst = [], None
-    surface = surface_elevations(stratum_path, outcrops)
+    surface = surface_elevations(stratum_path, outcrops) if modeled is None else modeled
     for number, ((x, y, z, strike, dip), modeled) in enumerate(
         zip(outcrops, surface), start=1
     ):

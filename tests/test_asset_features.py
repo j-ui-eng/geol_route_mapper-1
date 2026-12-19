@@ -216,9 +216,17 @@ class TestImportAndDock(unittest.TestCase):
                 dock._on_import_outcrops()
             self.assertEqual(dock._read_curved_rows(True)[1][1][3:], (90.0, 30.0))
             dock.st_radio_curved.setChecked(True)
+            from qgis.PyQt.QtWidgets import QTableWidgetItem as Item
+
+            dock.cv_table.setItem(0, 7, Item("A/B"))  # a boundary that also has an attitude
+            dock.cv_table.setItem(1, 7, Item("A"))
             data = run()
-            self.assertEqual(data["params"]["interpolation"], "dip_constrained")
+            self.assertEqual(data["mode"], "boundary")
+            self.assertEqual(data["params"]["target_boundary"], "A/B")
+            self.assertEqual(len(data["params"]["outcrops"]), 2)
             dock._apply_trial_data_to_ui(data)
+            self.assertEqual(dock._table_count(), 2)  # reloading does not duplicate rows
+            self.assertEqual(dock.bd_target.currentText(), "A/B")
             dock._execute_structure_trial(dem, data, save_json=False)
 
             # A combined notation typed into the strike column only.
