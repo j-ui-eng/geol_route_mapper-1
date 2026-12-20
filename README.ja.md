@@ -266,6 +266,7 @@ flowchart TD
 - `core/trials.py` — 試行番号と JSON（v3）の保存・読込。`core/trial_groups.py` — レイヤツリーのグループ
 - `core/azimuth.py` — 偏角と子午線収差角。`core/attitude.py` — 走向・傾斜の表記変換
 - `core/outcrop_import.py`, `core/geotrail_import.py` — 点レイヤ・CSV・GeoTrail の取込。`core/outcrop_entry.py` — 地図クリック入力の規則（種別・区分・走向傾斜の 4 方式の組み立て）
+- `core/trial_style.py` — 境界線（白い縁取り付き）と地層等高線（指標線に標高）の見た目
 - `core/outcrop_points.py` — 試行の `Outcrops_` / `Attitudes_` レイヤと T 字の色分け
 - `core/exporter.py` — GeoJSON / FlatGeobuf / MBTiles
 - `core/api.py` — スクリプト用 API。`core/utils.py` — ログ、通知、Processing の解決、UTM 再投影

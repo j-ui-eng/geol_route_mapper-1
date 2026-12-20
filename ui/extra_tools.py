@@ -170,7 +170,8 @@ class ExtraToolsMixin:
             )
             for symbol in symbols:
                 if symbol is not None:
-                    symbol.setColor(QColor(color))
+                    # the white casing (first layer) keeps its colour; only the line on it changes
+                    symbol.symbolLayer(symbol.symbolLayerCount() - 1).setColor(QColor(color))
             layer.triggerRepaint()
             self.iface.layerTreeView().refreshLayerSymbology(layer.id())
 

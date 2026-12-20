@@ -298,5 +298,28 @@ class MapTipsSettingTest(unittest.TestCase):
         self.assertTrue(action.checked)  # the user's own choice stays
 
 
+class TrialLineStyleTest(unittest.TestCase):
+    def test_boundary_has_casing_and_contours_label_every_fifth(self):
+        from qgis.core import QgsFeature, QgsGeometry, QgsPointXY, QgsVectorLayer
+        from geol_route_mapper.core.trial_style import contour_step, style_boundary, style_stratum_contours
+
+        lines = QgsVectorLayer("LineString?crs=EPSG:6676&field=STRAT_ELEV:double", "c", "memory")
+        for i, z in enumerate(range(500, 700, 20)):
+            f = QgsFeature(lines.fields())
+            f.setGeometry(QgsGeometry.fromPolylineXY([QgsPointXY(0, i), QgsPointXY(10, i)]))
+            f["STRAT_ELEV"] = float(z)
+            lines.dataProvider().addFeature(f)
+        self.assertEqual(contour_step(lines), 20.0)
+        style_stratum_contours(lines)
+        self.assertEqual([r.label() for r in lines.renderer().rootRule().children()],
+                         ["指標線（100 m ごと）", "地層等高線（20 m）"])
+        self.assertTrue(lines.labelsEnabled())
+
+        boundary = QgsVectorLayer("LineString?crs=EPSG:6676", "b", "memory")
+        style_boundary(boundary)
+        symbol = boundary.renderer().symbol()
+        self.assertEqual([symbol.symbolLayer(i).color().name().upper() for i in range(2)], ["#FFFFFF", "#D32F2F"])
+
+
 if __name__ == "__main__":
     unittest.main()

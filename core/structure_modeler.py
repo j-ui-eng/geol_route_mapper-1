@@ -16,11 +16,9 @@ import numpy as np
 import processing
 from osgeo import gdal
 from qgis.core import (
-    QgsLineSymbol,
     QgsProject,
     QgsRectangle,
     QgsReferencedRectangle,
-    QgsSingleSymbolRenderer,
     QgsVectorLayer,
 )
 
@@ -28,6 +26,7 @@ from . import trial_groups
 from .interpolation import check_no_duplicates, outcrops_xy
 from .dem import with_exact_range
 from .persistence import safe_stem
+from .trial_style import style_boundary, style_stratum_contours
 from .utils import log_error, log_info
 
 
@@ -352,17 +351,11 @@ def load_stratum_contour_layers(result, model_name="hypothesis"):
     )
 
     if sc_layer.isValid():
-        sc_sym = QgsLineSymbol.createSimple(
-            {"color": "#7B1FA2", "width": "0.35", "line_style": "dash"}
-        )
-        sc_layer.setRenderer(QgsSingleSymbolRenderer(sc_sym))
+        style_stratum_contours(sc_layer)
         sc_layer.triggerRepaint()
 
     if bd_layer.isValid():
-        bd_sym = QgsLineSymbol.createSimple(
-            {"color": "#D32F2F", "width": "0.85", "line_style": "solid"}
-        )
-        bd_layer.setRenderer(QgsSingleSymbolRenderer(bd_sym))
+        style_boundary(bd_layer)
         bd_layer.triggerRepaint()
 
     return {
