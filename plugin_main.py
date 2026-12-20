@@ -50,6 +50,10 @@ class GeolRouteMapperPlugin:
             self.dock_widget.visibilityChanged.connect(self._on_dock_visibility_changed)
             self.iface.addDockWidget(Qt.RightDockWidgetArea, self.dock_widget)
             self.dock_widget.hide()
+            # Point layers of readings show their label on hover only with "Show Map Tips" on.
+            map_tips = getattr(self.iface, "actionMapTips", None)
+            if map_tips is not None:
+                map_tips().setChecked(True)
         except Exception as exc:
             QgsMessageLog.logMessage(
                 f"Failed to initialize GeolRouteMapper GUI: {exc}",

@@ -214,5 +214,43 @@ class AttitudeModesTest(unittest.TestCase):
         self.assertEqual(memory.mode, "jp")
 
 
+class InputMarksTest(unittest.TestCase):
+    """T marks of the outcrops being entered, and of a point layer of readings."""
+
+    setUp = base.TestPersistenceAndPicking.setUp
+    _dock = base.TestPersistenceAndPicking._dock
+
+    def test_marks_follow_the_table_and_skip_unused_rows(self):
+        from geol_route_mapper.ui.outcrop_marks import tooltip_text
+
+        _, dock = self._dock()
+        dock.st_coord_mode.setCurrentIndex(1)
+        dock._append_row({0: "-43500", 1: "28000", 2: "950", 3: "30", 4: "20", 6: "姿勢", 7: "A"})
+        dock._append_row({0: "-43400", 1: "28100", 2: "960", 6: "境界", 7: "A/B"})
+        dock._append_row({0: "-43300", 1: "28200", 2: "970", 3: "10", 4: "20", 6: "姿勢", 7: "B"})
+        dock._set_row_enabled(2, False)
+        marks = dock._entered_marks()
+        self.assertEqual([m["label"] for m in marks], ["A", "A/B"])
+        self.assertEqual(marks[0]["strike"], 30.0)
+        self.assertIsNone(marks[1]["strike"])  # a boundary without an attitude is a dot
+        self.assertIn("A　姿勢　1 行目", tooltip_text(marks[0]))
+        self.assertIn("走向 30°　傾斜 20°", tooltip_text(marks[0]))
+        dock.st_declination.setValue(8.0)  # the symbol turns the way the model turns it
+        self.assertAlmostEqual(dock._entered_marks()[0]["strike"], 22.0)
+
+    def test_style_input_layer_adds_symbol_strike_rules_and_map_tip(self):
+        from qgis.core import QgsVectorLayer
+        from geol_route_mapper.core.outcrop_points import style_input_layer
+
+        layer = QgsVectorLayer(
+            "Point?crs=EPSG:6676&field=name:string&field=kind:string&field=label:string"
+            "&field=strike:double&field=dip:double", "t", "memory",
+        )
+        style_input_layer(layer)
+        self.assertGreaterEqual(layer.fields().indexFromName("symbol_strike"), 0)
+        self.assertEqual(len(layer.renderer().rootRule().children()), 2)
+        self.assertIn("label", layer.mapTipTemplate())
+
+
 if __name__ == "__main__":
     unittest.main()

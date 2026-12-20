@@ -3,10 +3,10 @@
 
 import json
 
-from qgis.core import QgsProject, QgsRectangle
-from qgis.gui import QgsMapCanvas, QgsVertexMarker
+from qgis.core import QgsCoordinateTransform, QgsPointXY, QgsProject, QgsRectangle
+from qgis.gui import QgsMapCanvas
 from qgis.PyQt.QtCore import QEvent
-from qgis.PyQt.QtGui import QColor, QKeySequence
+from qgis.PyQt.QtGui import QKeySequence
 from qgis.PyQt.QtWidgets import (
     QApplication,
     QComboBox,
@@ -30,10 +30,8 @@ from ..core.coordinates import parse_latlon
 
 SCOPE, KEY = "geol_route_mapper", "inputs"
 from .outcrop_table import PASTE_COLUMNS
-from ..core.boundary_rows import KIND_ATTITUDE, KIND_BOUNDARY, infer_kind
-
-# Map markers follow the colours of the Attitudes_ layer: boundary blue, attitude dark grey.
-MARKER_COLOURS = {KIND_BOUNDARY: "#1E5AA8", KIND_ATTITUDE: "#333333"}
+from ..core.boundary_rows import KIND_ATTITUDE, KIND_TEXT, infer_kind
+from .outcrop_marks import MarkHover, OutcropMarks
 
 MIN_ROWS = 3
 LARGE_DEM_CELLS = 25_000_000
@@ -78,7 +76,8 @@ class FieldInputMixin:
     def _setup_field_inputs(self):
         self._restoring = False
         self._applying_notation = False
-        self._markers = []
+        self._mark_item = None
+        self._mark_hover = None
         project = QgsProject.instance()
         project.writeProject.connect(self._save_inputs)
         project.readProject.connect(self._on_project_read)
@@ -408,57 +407,65 @@ class FieldInputMixin:
         self._on_input_edited()
 
     # -- show the outcrops being entered ----------------------------------
-    def _entered_points(self):
-        """``(x, y, kind)`` in the model CRS for every enabled row whose position can be read."""
+    def _entered_marks(self):
+        """One dict per enabled row whose position can be read, positions in the model CRS."""
         crs = self._model_crs()
         if crs is None:
             return []
-        points = []
+        marks = []
         for row in range(self.cv_table.rowCount()):
             first, second = self._cell(row, 0), self._cell(row, 1)
             if not (self._row_enabled(row) and first and second):
                 continue
             try:
-                if self._coord_mode == "latlon":
-                    x, y = self._latlon_to_xy(*parse_latlon(first, second), crs)
-                else:
-                    x, y = float(first), float(second)
-                kind = infer_kind(self._cell(row, 6), self._cell(row, 7))
+                marks.append(self._mark_of_row(row, first, second, crs))
             except ValueError:
                 continue  # half-typed values are not an error here
-            points.append((x, y, kind))
-        return points
+        return marks
+
+    def _mark_of_row(self, row, first, second, crs):
+        if self._coord_mode == "latlon":
+            x, y = self._latlon_to_xy(*parse_latlon(first, second), crs)
+        else:
+            x, y = float(first), float(second)
+        label = self._cell(row, 7)
+        kind = infer_kind(self._cell(row, 6), label) or KIND_ATTITUDE
+        strike = dip = None
+        if self._cell(row, 3) and self._cell(row, 4):
+            strike, dip = parse_attitude(self._cell(row, 3), self._cell(row, 4))
+        z = float(self._cell(row, 2)) if self._cell(row, 2) else 0.0
+        west = self.st_declination.value()  # the symbol is turned the way the model turns it
+        return {
+            "x": x, "y": y, "kind": kind, "kind_text": KIND_TEXT[kind], "label": label, "row": row + 1,
+            "dip": dip, "z": z, "strike_text": "" if strike is None else f"{strike:g}",
+            "strike": None if strike is None else (strike - west) % 360.0,
+        }
 
     def _clear_markers(self):
-        canvas = self.iface.mapCanvas()
-        for marker in self._markers:
-            canvas.scene().removeItem(marker)
-        self._markers = []
+        item, self._mark_item = self._mark_item, None
+        hover, self._mark_hover = self._mark_hover, None
+        if hover is not None:
+            hover.release()
+        if item is not None:
+            item.scene().removeItem(item)
 
     def _refresh_markers(self, *_):
         canvas = self.iface.mapCanvas()
         if not isinstance(canvas, QgsMapCanvas):
             return
-        self._clear_markers()
-        if not self.isVisible():
+        marks = self._entered_marks() if self.isVisible() else []
+        if not marks:
+            self._clear_markers()
             return
-        from qgis.core import QgsCoordinateTransform, QgsPointXY
-
-        crs = self._model_crs()
-        points = self._entered_points()
-        if not points:
-            return
+        if self._mark_item is None:
+            self._mark_item = OutcropMarks(canvas)
+            self._mark_hover = MarkHover(canvas, self._mark_item)
         transform = QgsCoordinateTransform(
-            crs, canvas.mapSettings().destinationCrs(), QgsProject.instance()
+            self._model_crs(), canvas.mapSettings().destinationCrs(), QgsProject.instance()
         )
-        for x, y, kind in points:
-            marker = QgsVertexMarker(canvas)
-            marker.setCenter(transform.transform(QgsPointXY(x, y)))
-            marker.setIconType(QgsVertexMarker.ICON_CIRCLE)
-            marker.setColor(QColor(MARKER_COLOURS.get(kind, MARKER_COLOURS[KIND_ATTITUDE])))
-            marker.setIconSize(10)
-            marker.setPenWidth(2)
-            self._markers.append(marker)
+        for mark in marks:
+            mark["point"] = transform.transform(QgsPointXY(mark["x"], mark["y"]))
+        self._mark_item.set_marks(marks)
 
     # -- what the run button will do --------------------------------------
     def _update_run_status(self, *_):

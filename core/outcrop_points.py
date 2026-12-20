@@ -2,10 +2,12 @@
 """The outcrops a trial was built from, with their misfit to the modeled surface."""
 
 import numpy as np
+from qgis.PyQt.QtCore import QVariant
 from qgis.PyQt.QtGui import QColor
 from osgeo import gdal
 from qgis.core import (
     Qgis,
+    QgsField,
     QgsRuleBasedRenderer,
     QgsTextBufferSettings,
     QgsTextFormat,
@@ -235,3 +237,30 @@ def create_outcrop_layer(outcrops, stratum_path, crs, name, grid_strikes=None, m
     layer.setLabeling(QgsVectorLayerSimpleLabeling(settings))
     layer.setLabelsEnabled(True)
     return layer, worst
+
+
+MAP_TIP = (
+    '<b>[% "label" %]</b>　[% "kind" %]<br>'
+    '走向 [% "strike" %]°　傾斜 [% "dip" %]°<br>[% coalesce("name", \'\') %]'
+)
+
+
+def style_input_layer(layer):
+    """T marks and a hover text for a point layer of readings (fields ``strike``, ``dip``, ``kind``, ``label``).
+
+    ``kind`` is ``boundary`` or ``attitude`` (or ``境界`` / ``姿勢``). The strike is shown as
+    it is stored; a virtual field ``symbol_strike`` carries it to the symbol. Returns the layer.
+    """
+    if layer.fields().indexFromName("symbol_strike") < 0:
+        layer.addExpressionField('"strike"', QgsField("symbol_strike", QVariant.Double))
+    root = QgsRuleBasedRenderer.Rule(None)
+    boundary = "\"kind\" IN ('boundary', '境界')"
+    for label, expression, colour, width in (
+        ("境界露頭", boundary, COLOUR_BOUNDARY, 0.8),
+        ("層内の姿勢", "ELSE", COLOUR_UNIT, 0.5),
+    ):
+        root.appendChild(QgsRuleBasedRenderer.Rule(_attitude_symbol(colour, width), 0, 0, expression, label))
+    layer.setRenderer(QgsRuleBasedRenderer(root))
+    layer.setMapTipTemplate(MAP_TIP)
+    layer.setDisplayExpression('"label"')
+    return layer
