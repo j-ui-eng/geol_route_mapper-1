@@ -667,18 +667,26 @@ class BoundaryApiTest(ApiTestCase):
         self.assertEqual(by_no[3]["flag"], "正常")
         self.assertEqual(by_no[1]["label"], "A/B 20°")
         rules = layer.renderer().rootRule().children()
-        self.assertEqual(len(rules), 3)
-        self.assertEqual([r.symbol().color().name().upper() for r in rules], ["#D95F02", "#1E5AA8", "#333333"])
+        self.assertEqual([r.label() for r in rules], ["外れ値・向きミス疑い", "境界露頭", "姿勢 A", "姿勢 B", "その他の姿勢"])
+        # the unit is told by colour: A blue, B green, a boundary black, a flagged reading orange
+        self.assertEqual(
+            [r.symbol().color().name().upper() for r in rules],
+            ["#D95F02", "#111111", "#0072B2", "#009E73", "#4D4D4D"],
+        )
         # exactly one rule draws each point: a flagged boundary reading is orange only
         context = QgsExpressionContext()
         context.appendScope(QgsExpressionContextUtils.layerScope(layer))
         for feature in layer.getFeatures():
             context.setFeature(feature)
-            drawn = [r.label() for r in rules if r.filterExpression() == "ELSE" or QgsExpression(r.filterExpression()).evaluate(context)]
-            expected = "外れ値・向きミス疑い" if feature["flag"] != "正常" else ("境界露頭の姿勢" if feature["kind"] == "境界" else "層内の姿勢")
-            self.assertEqual([d for d in drawn if d != "層内の姿勢"] or ["層内の姿勢"], [expected], feature["no"])
-        self.assertTrue(layer.labelsEnabled())
-        self.assertEqual(layer.labeling().settings().format().size(), 8)
+            drawn = [r.label() for r in rules if r.filterExpression() != "ELSE" and QgsExpression(r.filterExpression()).evaluate(context)]
+            if feature["flag"] != "正常":
+                expected = "外れ値・向きミス疑い"
+            else:
+                expected = "境界露頭" if feature["kind"] == "境界" else f"姿勢 {feature['unit']}"
+            self.assertEqual(drawn, [expected], feature["no"])
+        # numbers are in the hover text, not drawn on the map
+        self.assertFalse(layer.labelsEnabled())
+        self.assertIn("走向", layer.mapTipTemplate())
         self.assertEqual(load_trial_json(result["json_path"])["params"]["boundary_weight"], 3.0)
         self.assert_failed(self.api.run_boundary_model(
             dem="TestDEM", outcrops=rows, contour_interval=20.0, boundary_weight=0), "invalid_argument")

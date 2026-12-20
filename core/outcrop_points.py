@@ -1,16 +1,14 @@
 # -*- coding: utf-8 -*-
 """The outcrops a trial was built from, with their misfit to the modeled surface."""
 
+import zlib
+
 import numpy as np
 from qgis.PyQt.QtCore import QVariant
-from qgis.PyQt.QtGui import QColor
 from osgeo import gdal
 from qgis.core import (
-    Qgis,
     QgsField,
     QgsRuleBasedRenderer,
-    QgsTextBufferSettings,
-    QgsTextFormat,
     QgsCoordinateReferenceSystem,
     QgsFeature,
     QgsGeometry,
@@ -26,7 +24,7 @@ from qgis.core import (
 )
 
 from .boundary_rows import (
-    DIP, KIND, KIND_BOUNDARY, LABEL, STRIKE, TABLE_ROW, X, Y, Z,
+    DIP, KIND, LABEL, STRIKE, TABLE_ROW, X, Y, Z,
     default_attitude_labels, normalise_rows, reference_rows, target_rows,
 )
 from .structure_modeler import _bilinear_sample
@@ -97,7 +95,26 @@ def surface_elevations(raster_path, points):
 
 
 # Colours of the attitude marks: ordinary reading, boundary reading, flagged reading.
-COLOUR_UNIT, COLOUR_BOUNDARY, COLOUR_FLAGGED = "#333333", "#1E5AA8", "#D95F02"
+COLOUR_UNIT, COLOUR_BOUNDARY, COLOUR_FLAGGED = "#4D4D4D", "#111111", "#D95F02"
+# One colour per unit (colour-blind safe, none orange: orange means "check this reading").
+# The unit is told by colour, so A is always blue and B always green; a boundary is black.
+UNIT_PALETTE = ("#0072B2", "#009E73", "#CC79A7", "#56B4E9", "#7B3294", "#8C564B", "#B8860B", "#2C7FB8")
+
+
+def label_colour(label, kind=None):
+    """Colour of a reading: black for a boundary, else the unit's own colour (A blue, B green, ...)."""
+    label = str(label or "").strip()
+    if kind in ("boundary", "境界") or "/" in label:
+        return COLOUR_BOUNDARY
+    if not label:
+        return COLOUR_UNIT
+    first = label[0].upper()
+    index = ord(first) - ord("A") if "A" <= first <= "Z" else zlib.crc32(label.encode("utf-8"))
+    return UNIT_PALETTE[index % len(UNIT_PALETTE)]
+
+
+def _quoted(text):
+    return "'" + str(text).replace("'", "''") + "'"
 KIND_TEXT = {"boundary": "境界", "attitude": "姿勢"}
 FLAG_OK = "正常"
 
@@ -125,36 +142,27 @@ def _attitude_symbol(colour="#000000", width=0.5):
     return symbol
 
 
-def _attitude_renderer():
-    """Three rules: flagged (orange) first, then boundary readings (blue, thicker), then the rest."""
+def _attitude_renderer(units=()):
+    """Flagged readings (orange) first, then boundary readings (black), then one rule per unit."""
     root = QgsRuleBasedRenderer.Rule(None)
-    for label, expression, colour, width in (
+    rules = [
         ("外れ値・向きミス疑い", f'"flag" <> \'{FLAG_OK}\'', COLOUR_FLAGGED, 0.8),
         # Rules are all drawn when they match, so each one excludes the flagged readings.
-        ("境界露頭の姿勢", f'"kind" = \'{KIND_TEXT["boundary"]}\' AND "flag" = \'{FLAG_OK}\'', COLOUR_BOUNDARY, 0.8),
-        ("層内の姿勢", "ELSE", COLOUR_UNIT, 0.5),
-    ):
+        ("境界露頭", f'"kind" = \'{KIND_TEXT["boundary"]}\' AND "flag" = \'{FLAG_OK}\'', COLOUR_BOUNDARY, 0.8),
+    ]
+    for unit in sorted({u for u in units if "/" not in u}):  # boundary readings have their own rule
+        rules.append((f"姿勢 {unit}", f'"unit" = {_quoted(unit)} AND "kind" <> \'{KIND_TEXT["boundary"]}\' AND "flag" = \'{FLAG_OK}\'', label_colour(unit), 0.5))
+    rules.append(("その他の姿勢", "ELSE", COLOUR_UNIT, 0.5))
+    for label, expression, colour, width in rules:
         root.appendChild(QgsRuleBasedRenderer.Rule(_attitude_symbol(colour, width), 0, 0, expression, label))
     return QgsRuleBasedRenderer(root)
 
 
-def _attitude_labeling():
-    """Small labels with a halo, put around the point where there is room."""
-    settings = QgsPalLayerSettings()
-    settings.fieldName = "label"
-    settings.dist = 1.5
-    settings.placement = getattr(
-        getattr(Qgis, "LabelPlacement", None), "AroundPoint", None
-    ) or QgsPalLayerSettings.AroundPoint
-    text = QgsTextFormat()
-    text.setSize(8)
-    buffer = QgsTextBufferSettings()
-    buffer.setEnabled(True)
-    buffer.setSize(0.8)
-    buffer.setColor(QColor("#FFFFFF"))
-    text.setBuffer(buffer)
-    settings.setFormat(text)
-    return QgsVectorLayerSimpleLabeling(settings)
+ATTITUDE_TIP = (
+    '<b>[% "unit" %]</b>　[% "kind" %]　[% "no" %] 行目<br>'
+    '走向 [% "strike" %]°　傾斜 [% "dip" %]°　標高 [% round("elev_m", 1) %] m<br>'
+    '重み [% round("weight", 2) %]　[% "flag" %]'
+)
 
 
 def create_attitude_layer(marks, crs, name, outlier_checks=None):
@@ -186,9 +194,10 @@ def create_attitude_layer(marks, crs, name, outlier_checks=None):
         features.append(feature)
     layer.dataProvider().addFeatures(features)
     layer.updateExtents()
-    layer.setRenderer(_attitude_renderer())
-    layer.setLabeling(_attitude_labeling())
-    layer.setLabelsEnabled(True)
+    layer.setRenderer(_attitude_renderer(m["unit"] for m in marks))
+    layer.setLabelsEnabled(False)  # the numbers are in the hover text, the unit is the colour
+    layer.setMapTipTemplate(ATTITUDE_TIP)
+    layer.setDisplayExpression('"label"')
     return layer
 
 
@@ -255,10 +264,14 @@ def style_input_layer(layer):
         layer.addExpressionField('"strike"', QgsField("symbol_strike", QVariant.Double))
     root = QgsRuleBasedRenderer.Rule(None)
     boundary = "\"kind\" IN ('boundary', '境界')"
-    for label, expression, colour, width in (
-        ("境界露頭", boundary, COLOUR_BOUNDARY, 0.8),
-        ("層内の姿勢", "ELSE", COLOUR_UNIT, 0.5),
-    ):
+    labels = sorted({str(v) for v in layer.uniqueValues(layer.fields().indexFromName("label")) if v})
+    rules = [("境界露頭", boundary, COLOUR_BOUNDARY, 0.8)]
+    rules += [
+        (f"姿勢 {label}", f'"label" = {_quoted(label)} AND NOT ({boundary})', label_colour(label), 0.5)
+        for label in labels if "/" not in label
+    ]
+    rules.append(("その他の姿勢", "ELSE", COLOUR_UNIT, 0.5))
+    for label, expression, colour, width in rules:
         root.appendChild(QgsRuleBasedRenderer.Rule(_attitude_symbol(colour, width), 0, 0, expression, label))
     layer.setRenderer(QgsRuleBasedRenderer(root))
     layer.setMapTipTemplate(MAP_TIP)

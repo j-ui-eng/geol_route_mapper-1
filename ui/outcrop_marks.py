@@ -2,21 +2,23 @@
 """Map marks for the outcrops being entered: a dot, a strike bar and a dip tick, with a hover text.
 
 One canvas item draws every mark, so nothing is added to the project. Colours follow the
-``Attitudes_`` layer of a trial: boundary blue, attitude dark grey.
+``Attitudes_`` layer of a trial: one colour per unit (A blue, B green, ...), a boundary black.
 """
 
 import math
 
 from qgis.core import QgsPointXY
+
 from qgis.gui import QgsMapCanvasItem
 from qgis.PyQt.QtCore import QEvent, QObject, QPointF, QRectF
 from qgis.PyQt.QtGui import QColor, QPainter, QPen
 from qgis.PyQt.QtWidgets import QToolTip
 
+from ..core.outcrop_points import label_colour
+
 BAR_PX = 16.0  # strike bar, centred on the point
 TICK_PX = 7.0  # dip tick, towards the dip direction
 HOVER_PX = 10.0
-COLOURS = {"boundary": "#1E5AA8", "attitude": "#333333"}
 
 
 def tooltip_text(mark):
@@ -56,7 +58,7 @@ class OutcropMarks(QgsMapCanvasItem):
 
     def _paint_mark(self, painter, mark):
         centre = self.pixel(mark)
-        colour = QColor(COLOURS.get(mark["kind"], COLOURS["attitude"]))
+        colour = QColor(label_colour(mark["label"], mark["kind"]))
         if mark["strike"] is not None:
             azimuth = math.radians(mark["strike"] + self._canvas.rotation())
             along = QPointF(math.sin(azimuth), -math.cos(azimuth))

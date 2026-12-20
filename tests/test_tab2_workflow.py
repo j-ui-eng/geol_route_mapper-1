@@ -248,8 +248,19 @@ class InputMarksTest(unittest.TestCase):
         )
         style_input_layer(layer)
         self.assertGreaterEqual(layer.fields().indexFromName("symbol_strike"), 0)
+        # no features yet, so only the boundary rule and the fallback
         self.assertEqual(len(layer.renderer().rootRule().children()), 2)
         self.assertIn("label", layer.mapTipTemplate())
+
+    def test_label_colour_tells_unit_and_boundary(self):
+        from geol_route_mapper.core.outcrop_points import label_colour
+
+        self.assertEqual(label_colour("A"), "#0072B2")
+        self.assertEqual(label_colour("B"), "#009E73")
+        self.assertEqual(label_colour("A/B"), "#111111")
+        self.assertEqual(label_colour("A", "boundary"), "#111111")
+        self.assertNotEqual(label_colour("C"), label_colour("A"))
+        self.assertEqual(label_colour("沢"), label_colour("沢"))  # stable
 
 
 if __name__ == "__main__":
