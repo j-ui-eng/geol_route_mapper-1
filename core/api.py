@@ -137,7 +137,7 @@ OPERATIONS = {
         "returns": "filled_dem（レイヤ情報）、changed。NoData 値のない DEM は changed=False",
     },
     "generate_basemap": {
-        "summary": "等高線（計曲線・主曲線・補助曲線）と道路の Basemap グループを最上部に作る。",
+        "summary": "等高線（計曲線・主曲線・補助曲線）と道路の Basemap グループを（試行・取込グループの下、ユーザーのレイヤの上に）作る。",
         "args": {
             "dem": _DEM,
             "extent": _EXTENT,

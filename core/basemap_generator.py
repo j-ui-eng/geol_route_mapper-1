@@ -238,9 +238,9 @@ def generate_contours(
     label_mode=LABEL_INDEX,
     aux_interval=None,
 ):
-    """Generate styled contour lines from a DEM into a physical GeoPackage via gdal:contour.
+    """Generate styled contour lines from a DEM into a physical GeoPackage with the GDAL contour API.
 
-    One ``gdal:contour`` run at the smallest interval; the renderer then sorts the
+    One ``gdal.ContourGenerateEx`` run at the smallest interval; the renderer then sorts the
     lines into index, main and auxiliary contours. Always writes a ``.gpkg`` file
     (never a memory layer) so that several layer instances can share the source.
 

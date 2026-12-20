@@ -263,5 +263,40 @@ class InputMarksTest(unittest.TestCase):
         self.assertEqual(label_colour("沢"), label_colour("沢"))  # stable
 
 
+class MapTipsSettingTest(unittest.TestCase):
+    """The plugin leaves QGIS's "Show Map Tips" as it found it."""
+
+    class _Action:
+        def __init__(self, checked):
+            self.checked = checked
+
+        def isChecked(self):
+            return self.checked
+
+        def setChecked(self, value):
+            self.checked = value
+
+    def _plugin(self, was_on):
+        from geol_route_mapper.plugin_main import GeolRouteMapperPlugin
+
+        action = self._Action(was_on)
+        iface = type("Iface", (), {"actionMapTips": lambda self: action})()
+        plugin = GeolRouteMapperPlugin.__new__(GeolRouteMapperPlugin)
+        plugin.iface, plugin._map_tips_action = iface, None
+        return plugin, action
+
+    def test_switched_on_and_back_off_only_when_the_plugin_did_it(self):
+        plugin, action = self._plugin(was_on=False)
+        plugin._turn_on_map_tips()
+        self.assertTrue(action.checked)
+        plugin._restore_map_tips()
+        self.assertFalse(action.checked)
+
+        plugin, action = self._plugin(was_on=True)
+        plugin._turn_on_map_tips()
+        plugin._restore_map_tips()
+        self.assertTrue(action.checked)  # the user's own choice stays
+
+
 if __name__ == "__main__":
     unittest.main()
