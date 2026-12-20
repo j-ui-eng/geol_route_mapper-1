@@ -339,5 +339,43 @@ class AddBelowTest(unittest.TestCase):
         self.assertEqual(project.layerTreeRoot().children()[-1].name(), "stray")
 
 
+class ReviewFixesTest(unittest.TestCase):
+    setUp = base.TestPersistenceAndPicking.setUp
+    _dock = base.TestPersistenceAndPicking._dock
+
+    def test_reference_check_boxes_leave_at_once(self):
+        from qgis.PyQt.QtWidgets import QCheckBox
+
+        _, dock = self._dock()
+        for _ in range(3):
+            dock._rebuild_reference_checks([("attitude", "A", True), ("attitude", "B", True)], keep_choice=False)
+        self.assertEqual(sorted(b.text() for b in dock.bd_labels_box.findChildren(QCheckBox)), ["A", "B"])
+
+    def test_boundary_reload_asks_before_replacing_a_filled_table(self):
+        _, dock = self._dock()
+        dock._append_row({0: "-43500", 1: "28000", 2: "950", 3: "30", 4: "40", 6: "姿勢", 7: "A"})
+        data = {"mode": "boundary", "model_name": "m", "contour_interval": 10, "crs": self.dem.crs().authid(),
+                "params": {"outcrops": [[-43000.0, 28000.0, 900.0, 10.0, 20.0, "attitude", "B"]]}}
+        with patch.object(dock, "_confirm_table_replace", return_value=False) as ask:
+            self.assertFalse(dock._apply_trial_data_to_ui(data))
+            ask.assert_called_once()
+        self.assertEqual(dock._data_row_count(), 1)
+        self.assertEqual(dock._cell(0, 7), "A")  # untouched
+        with patch.object(dock, "_confirm_table_replace") as ask:
+            self.assertTrue(dock._apply_trial_data_to_ui(data, table_policy="append"))  # API: no dialog
+            ask.assert_not_called()
+
+    def test_dialog_drops_a_label_of_the_other_kind_and_hides_the_error(self):
+        from geol_route_mapper.ui.outcrop_entry_dialog import OutcropEntryDialog
+
+        dialog = OutcropEntryDialog(None, EntryMemory(), ["A", "B", "A/B"], 860.0, "1, 2")
+        dialog.label.setCurrentText("A")
+        dialog.kind_buttons[KIND_BOUNDARY].click()
+        self.assertEqual(dialog.label.currentText(), "")
+        dialog.error.show()
+        dialog._on_attitude_edited()
+        self.assertTrue(dialog.error.isHidden())
+
+
 if __name__ == "__main__":
     unittest.main()

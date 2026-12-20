@@ -815,6 +815,8 @@ class ModelTabMixin:
         if dem is None:
             notify_user(self.iface, "GeolRouteMapper", "再描画先のDEMレイヤを選択してください。")
             return
+        if not self._dem_usable(dem):
+            return
 
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
@@ -822,12 +824,13 @@ class ModelTabMixin:
             if not self._apply_trial_data_to_ui(trial_data):
                 return
             group_name = self._execute_structure_trial(dem, trial_data, save_json=False)
+            caution = self._no_boundary_note + self._show_run_warnings()
             notify_user(
                 self.iface,
                 "GeolRouteMapper",
-                f"試行JSONから「{group_name}」を再描画しました。" + self._no_boundary_note,
-                level=Qgis.Warning if self._no_boundary_note else Qgis.Success,
-                duration=5,
+                f"試行JSONから「{group_name}」を再描画しました。" + caution,
+                level=Qgis.Warning if caution else Qgis.Success,
+                duration=10 if caution else 5,
             )
         except CancelledError as exc:
             notify_user(self.iface, "GeolRouteMapper", str(exc), level=Qgis.Warning)
@@ -850,6 +853,8 @@ class ModelTabMixin:
         """
         p = trial_data.get("params", {})
         crs = trial_data.get("crs", "")
+        if trial_data.get("mode") != "planar" and table_policy == "ask" and not self._confirm_table_replace():
+            return False
         if trial_data.get("mode") == "planar":
             source = QgsCoordinateReferenceSystem(crs)
             if not source.isValid():
@@ -871,6 +876,17 @@ class ModelTabMixin:
                     p.get("suppress_outliers", True),
                 )
         return True
+
+    def _confirm_table_replace(self):
+        """True when the table is empty or the person agrees to replace it with the trial's outcrops."""
+        if self._data_row_count() == 0:
+            return True
+        answer = QMessageBox.question(
+            self, "露頭テーブルの置き換え",
+            "試行の露頭で、いま入力中の露頭テーブルを置き換えます。よろしいですか？",
+            QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel,
+        )
+        return answer == QMessageBox.Yes
 
     def _summarise(self, trial_data):
         """One line describing a trial in the list."""

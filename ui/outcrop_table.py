@@ -93,13 +93,22 @@ class OutcropTableMixin:
                 label = str(row[6] or "") if len(row) > 6 else ""
                 converted.append({0: coords[0], 1: coords[1], 2: values[0], 3: values[1],
                                   4: values[2], COL_KIND: kind, COL_LABEL: label})
-        self.cv_table.setRowCount(max(3, len(converted)))
-        self.cv_table.clearContents()
-        for r_idx in range(self.cv_table.rowCount()):
-            self._set_row_enabled(r_idx, True)
-        for r_idx, cells in enumerate(converted):
-            for c_idx, text in cells.items():
-                self.cv_table.setItem(r_idx, c_idx, QTableWidgetItem(text))
+        self.cv_table.blockSignals(True)  # one refresh at the end, not one per cell
+        try:
+            self.cv_table.setRowCount(max(3, len(converted)))
+            self.cv_table.clearContents()
+            for r_idx in range(self.cv_table.rowCount()):
+                self._set_row_enabled(r_idx, True)
+            for r_idx, cells in enumerate(converted):
+                for c_idx, text in cells.items():
+                    self.cv_table.setItem(r_idx, c_idx, QTableWidgetItem(text))
+        finally:
+            self.cv_table.blockSignals(False)
+        # what every cell edit would have triggered, once
+        self._refresh_boundary_choices()
+        self._refresh_reference()
+        self._show_row_attitude()
+        self._on_input_edited()
 
     def _remove_selected_table_row(self):
         row = self.cv_table.currentRow()
@@ -281,7 +290,10 @@ class OutcropTableMixin:
         layout = self.bd_labels_box.layout()
         before = {box.text(): box.isChecked() for box in self.bd_labels_box.findChildren(QCheckBox)}
         while layout.count():
-            layout.takeAt(0).widget().deleteLater()
+            old = layout.takeAt(0).widget()
+            old.hide()
+            old.setParent(None)  # gone from findChildren at once, not when the event loop returns
+            old.deleteLater()
         pseudo = [
             [0.0, 0.0, 0.0, 0.0 if has else None, 0.0 if has else None, kind, label]
             for kind, label, has in units

@@ -198,7 +198,7 @@ class TestImportAndDock(unittest.TestCase):
                 self.assertGreater(layer.featureCount(), 0, name)
 
             # Reload restores the settings.
-            dock._apply_trial_data_to_ui(data)
+            dock._apply_trial_data_to_ui(data, table_policy="append")
             dock._execute_structure_trial(dem, data, save_json=False)
 
             # Import from points, then both new curved methods.
@@ -224,7 +224,7 @@ class TestImportAndDock(unittest.TestCase):
             self.assertEqual(data["mode"], "boundary")
             self.assertEqual(data["params"]["target_boundary"], "A/B")
             self.assertEqual(len(data["params"]["outcrops"]), 2)
-            dock._apply_trial_data_to_ui(data)
+            dock._apply_trial_data_to_ui(data, table_policy="append")
             self.assertEqual(dock._table_count(), 2)  # reloading does not duplicate rows
             self.assertEqual(dock.bd_target.currentText(), "A/B")
             dock._execute_structure_trial(dem, data, save_json=False)

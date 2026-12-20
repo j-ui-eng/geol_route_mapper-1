@@ -25,7 +25,7 @@ def tooltip_text(mark):
     """Hover text of one mark: label and kind, the reading as measured, the table row."""
     head = f"{mark['label'] or '（区分なし）'}　{mark['kind_text']}　{mark['row']} 行目"
     if mark["dip"] is None:
-        return head
+        return f"{head}\n走向・傾斜なし　標高 {mark['z']:.1f} m"
     return f"{head}\n走向 {mark['strike_text']}°　傾斜 {mark['dip']:g}°　標高 {mark['z']:.1f} m"
 
 
@@ -39,6 +39,7 @@ class OutcropMarks(QgsMapCanvasItem):
         self.setZValue(50)
 
     def set_marks(self, marks):
+        self.prepareGeometryChange()
         self.marks = marks
         self.update()
 

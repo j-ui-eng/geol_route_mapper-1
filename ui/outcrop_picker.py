@@ -39,9 +39,11 @@ class OutcropPickerMixin:
 
     def _start_pick(self):
         self._finish_rect_pick()
-        if self.st_dem_combo.currentLayer() is None:
+        dem = self.st_dem_combo.currentLayer()
+        if dem is None or not self._dem_usable(dem):
             self.cv_pick_btn.setChecked(False)
-            self._notify_missing_dem()
+            if dem is None:
+                self._notify_missing_dem()
             return
         canvas = self.iface.mapCanvas()
         self._pick_prev_tool = canvas.mapTool()

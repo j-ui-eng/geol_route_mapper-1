@@ -144,7 +144,12 @@ class OutcropEntryDialog(QDialog):
 
     def _on_kind_changed(self, *_):
         kind = self._kind()
+        if hasattr(self, "error"):
+            self.error.hide()
         self.label.lineEdit().setPlaceholderText(f"例: {KIND_HINTS[kind][0]}")
+        text = self.label.currentText().strip()
+        if text and ("/" in text) != (kind == KIND_BOUNDARY):
+            self.label.setCurrentText("")  # "A" is not a boundary label, "A/B" is not a unit
         clear_layout(self.chips)
         fitting = [x for x in unique_labels(self._labels) if ("/" in x) == (kind == KIND_BOUNDARY)]
         for text in fitting[:MAX_CHIPS]:
@@ -251,6 +256,8 @@ class OutcropEntryDialog(QDialog):
         self._on_attitude_edited()
 
     def _on_attitude_edited(self, *_):
+        if hasattr(self, "error"):
+            self.error.hide()
         if self._mode() == MODE_JP:
             self._rebuild_directions()
         self._show_reading()

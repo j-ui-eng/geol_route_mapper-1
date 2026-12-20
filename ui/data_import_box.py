@@ -27,7 +27,7 @@ from ..core.geotrail_import import (
     read_geotrail_outcrops,
 )
 from ..core.outcrop_import import PointFile, guess_fields, read_outcrops, sample_dem, shift_to_table_basis
-from ..core.utils import ensure_projected_dem, log_error, notify_user
+from ..core.utils import ensure_projected_dem, log_error, log_info, notify_user
 from .common import _CurrentPageStack, _shrinkable
 from .import_dialog import ImportDialog
 
@@ -133,7 +133,8 @@ class DataImportMixin:
         if not path:
             return
         self.im_path.setText(path)
-        self._default_file_crs()
+        if not self.im_crs.crs().isValid():  # keep a CRS the person already chose
+            self._default_file_crs()
 
     def _browse_geotrail(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -247,11 +248,27 @@ class DataImportMixin:
             notify_user(self.iface, TITLE, f"読み込める露頭がありません: {skipped[0] if skipped else ''}", level=Qgis.Warning)
             return
         self._import_fields = {"strike": "rhr_strike", "dip": "dip"}
+        if not self._confirm_declination_shift():
+            return
         note = self._geotrail_declination_note()
         outcrops = shift_to_table_basis(outcrops, self.st_declination.value())
         if overturned:
             note += f" 逆転層を {overturned} 点含みます。"
         self._put_outcrops(outcrops, target, skipped, note)
+
+    def _confirm_declination_shift(self):
+        """GeoTrail is true north; with a declination set the strikes are shifted, so say so first."""
+        west = self.st_declination.value()
+        if not west:
+            return True
+        answer = QMessageBox.question(
+            self, "GeoTrail の走向（真北）",
+            f"GeoTrail の走向は真北基準です。いま磁気偏角（西 {west:g}°）が入っているため、"
+            f"走向に +{west:g}° を足して表に入れます（計算時に補正され、真北に戻ります）。\n"
+            "取り込んだあとに磁気偏角を変えると、この行だけ向きがずれます。続けますか？",
+            QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Yes,
+        )
+        return answer == QMessageBox.Yes
 
     def _geotrail_declination_note(self):
         west = self.st_declination.value()
@@ -284,5 +301,5 @@ class DataImportMixin:
         self._refresh_reference()
         message = f"{len(outcrops)} 点を読み込みました。" + (f" {len(skipped)} 点を除外（{skipped[0]}）。" if skipped else "")
         for reason in skipped:
-            log_error("Skipped outcrop", reason)
+            log_info(f"Skipped outcrop: {reason}")
         notify_user(self.iface, TITLE, f"{message} {note}".strip(), level=Qgis.Warning if skipped or note else Qgis.Success, duration=10 if note else 5)
