@@ -168,16 +168,23 @@ class ExportTabSectionTest(unittest.TestCase):
         dock.pr_paper.setCurrentText("A4")
         dock.pr_scale.setCurrentText("1:2500")
         whole = dock.pr_count_label.text()
-        dock.bm_range.set_extent((QgsRectangle(-43800, 27700, -43700, 27800), "EPSG:6676"))
+        dock.ex_range.set_extent((QgsRectangle(-43800, 27700, -43700, 27800), "EPSG:6676"))
         self.assertEqual(dock.pr_count_label.text(), "予定: 1 枚（縦 1 × 横 1）")
         self.assertNotEqual(whole, dock.pr_count_label.text())
         dock.pr_scale.setCurrentText("abc")
-        self.assertFalse(dock.pr_create_btn.isEnabled())
+        dock.ex_format.setCurrentIndex(2)
+        self.assertFalse(dock.ex_run_btn.isEnabled())
 
     def test_button_creates_and_opens_the_layout_and_confirms_many_pages(self):
         from geol_route_mapper.ui import tab_export
 
         _, dock = self._dock_with_dem()
+        dock.ex_format.setCurrentIndex(2)
+        with patch.object(tab_export, "notify_user") as notify:
+            dock._on_create_print_layout()  # nothing ticked: refused
+        dock.iface.openLayoutDesigner.assert_not_called()
+        self.assertIn("選ばれていません", notify.call_args[0][2])
+        dock._tick_export_layers(lambda item: item.data(tab_export.ROLE_KIND) == "raster")
         with patch.object(tab_export, "notify_user"):
             dock._on_create_print_layout()
         dock.iface.openLayoutDesigner.assert_called_once()

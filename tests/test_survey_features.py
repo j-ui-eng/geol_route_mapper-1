@@ -116,7 +116,7 @@ class DockToolsTest(unittest.TestCase):
         listing = self.dock.ex_layer_list
         self.assertEqual(listing.count(), 3)
         for i in range(listing.count()):
-            if listing.item(i).text() == "second":
+            if listing.item(i).text() == "[ベクタ] second":
                 listing.item(i).setCheckState(Qt.Checked)
         self.assertEqual([l.name() for l in self.dock._export_layers()], ["second"])
         self.dock._check_export_groups(("Trial_",))

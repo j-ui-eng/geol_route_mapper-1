@@ -109,7 +109,8 @@ class ExportChoiceTest(unittest.TestCase):
         dock._refresh_export_list()
         for i in range(dock.ex_layer_list.count()):
             item = dock.ex_layer_list.item(i)
-            item.setCheckState(Qt.Checked if item.text() in names else Qt.Unchecked)
+            name = item.text().split("] ", 1)[1].split(" / ")[-1]  # "[ベクタ] group / name"
+            item.setCheckState(Qt.Checked if name in names else Qt.Unchecked)
 
     def _layer(self, name):
         layer = QgsVectorLayer("Point?crs=EPSG:6676&field=id:integer", name, "memory")
@@ -153,6 +154,8 @@ class ExportChoiceTest(unittest.TestCase):
         dock.ex_mbtiles_path.setText(path)
         dock.ex_z_min.setValue(13)
         dock.ex_z_max.setValue(16)
+        self._layer("drawn")
+        self._tick(dock, {"drawn"})
         with patch_ui("export_to_mbtiles") as export, patch_ui("write_mbtiles_attribution"), patch_ui(
             "notify_user"
         ):
@@ -160,6 +163,7 @@ class ExportChoiceTest(unittest.TestCase):
         args, kwargs = export.call_args
         self.assertEqual(args[0], path)
         self.assertEqual((kwargs["min_zoom"], kwargs["max_zoom"]), (13, 16))
+        self.assertEqual([l.name() for l in kwargs["layers"]], ["drawn"])
 
 
 if __name__ == "__main__":

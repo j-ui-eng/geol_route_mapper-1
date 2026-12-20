@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""Tab 3: vector and MBTiles export."""
+"""Tab 3: pick layers, pick a format, run (vector, MBTiles or print layout)."""
 
-from qgis.PyQt.QtCore import Qt
+from qgis.PyQt.QtCore import Qt, QTimer
 from qgis.PyQt.QtWidgets import (
     QApplication,
     QComboBox,
@@ -15,7 +15,9 @@ from qgis.PyQt.QtWidgets import (
     QListWidgetItem,
     QLineEdit,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -23,15 +25,15 @@ from qgis.core import (
     Qgis,
     QgsCoordinateReferenceSystem,
     QgsProject,
-    QgsVectorLayer,
 )
-from ..core import print_layout, trial_groups
+from ..core import layer_select, print_layout, trial_groups
 from ..core.exporter import (
     export_layers_to_vector,
     export_to_mbtiles,
 )
 from ..core.roads import (
     credits_of,
+    is_road_layer,
     write_mbtiles_attribution,
 )
 from ..core.utils import (
@@ -41,22 +43,34 @@ from ..core.utils import (
 from .common import _style_primary
 from .theme import mark_hint
 
+KIND_TAG = {"vector": "[ベクタ]", "raster": "[ラスタ]"}
+FORMATS = (
+    ("vector", "ベクタ（GeoJSON / FlatGeobuf）", "選んだレイヤを出力"),
+    ("mbtiles", "MBTiles（オフライン地図）", "MBTiles を出力"),
+    ("print", "印刷レイアウト", "印刷レイアウトを作成"),
+)
+TRIAL_PREFIXES = ("Trial_", "試行_", "Model_")
+ROLE_ID, ROLE_GROUP, ROLE_KIND = Qt.UserRole, Qt.UserRole + 1, Qt.UserRole + 2
+
 
 class ExportTabMixin:
+    # ------------------------------------------------------------------
+    # Step 1: layer list (shared by every format)
+    # ------------------------------------------------------------------
     def _export_entries(self):
-        """``(label, layer, top-level group name)`` for every vector layer of the project."""
+        """``(label, layer, top-level group name)`` for every vector and raster layer."""
         entries = []
         root = QgsProject.instance().layerTreeRoot()
         for node in root.findLayers():
             layer = node.layer()
-            if not isinstance(layer, QgsVectorLayer):
+            if layer is None or layer_select.kind_of(layer) == "other":
                 continue
-            parent = node.parent()
-            top = parent
+            top = node.parent()
             while top is not None and top.parent() is not None and top.parent() is not root:
                 top = top.parent()
             group = top.name() if top is not None and top is not root else ""
-            entries.append((f"{group} / {layer.name()}" if group else layer.name(), layer, group))
+            name = f"{group} / {layer.name()}" if group else layer.name()
+            entries.append((f"{KIND_TAG[layer_select.kind_of(layer)]} {name}", layer, group))
         return entries
 
     def _refresh_export_list(self):
@@ -64,172 +78,252 @@ class ExportTabMixin:
         listing = getattr(self, "ex_layer_list", None)
         if listing is None:
             return
-        ticked = {
-            listing.item(i).data(Qt.UserRole)
-            for i in range(listing.count())
-            if listing.item(i).checkState() == Qt.Checked
-        }
+        ticked = self._ticked_ids()
+        listing.blockSignals(True)
         listing.clear()
         for label, layer, group in self._export_entries():
             item = QListWidgetItem(label, listing)
-            item.setData(Qt.UserRole, layer.id())
-            item.setData(Qt.UserRole + 1, group)
+            item.setData(ROLE_ID, layer.id())
+            item.setData(ROLE_GROUP, group)
+            item.setData(ROLE_KIND, layer_select.kind_of(layer))
             item.setCheckState(Qt.Checked if layer.id() in ticked else Qt.Unchecked)
+        listing.blockSignals(False)
+        self._update_export_state()
+
+    def _ticked_ids(self):
+        listing = self.ex_layer_list
+        return {
+            listing.item(i).data(ROLE_ID)
+            for i in range(listing.count())
+            if listing.item(i).checkState() == Qt.Checked
+        }
+
+    def _tick_export_layers(self, wanted):
+        """Tick the layers for which ``wanted(item)`` is true; untick the rest."""
+        listing = self.ex_layer_list
+        listing.blockSignals(True)
+        for i in range(listing.count()):
+            item = listing.item(i)
+            item.setCheckState(Qt.Checked if wanted(item) else Qt.Unchecked)
+        listing.blockSignals(False)
+        self._update_export_state()
 
     def _check_export_groups(self, prefixes):
         """Tick the layers of groups whose name starts with a prefix; untick the rest."""
-        listing = self.ex_layer_list
-        for i in range(listing.count()):
-            item = listing.item(i)
-            group = item.data(Qt.UserRole + 1) or ""
-            item.setCheckState(
-                Qt.Checked if prefixes and group.startswith(tuple(prefixes)) else Qt.Unchecked
-            )
+        self._tick_export_layers(
+            lambda item: bool(prefixes)
+            and (item.data(ROLE_GROUP) or "").startswith(tuple(prefixes))
+        )
 
-    def _export_layers(self):
-        """Vector layers the user ticked in the list (never implied by visibility)."""
-        self._refresh_export_list()  # no-op for the ticks; picks up new layers
+    def _shown_ids(self):
+        return {l.id() for l in layer_select.visible_layers(QgsProject.instance())}
+
+    def _check_visible_trials(self):
+        shown = self._shown_ids()
+        self._tick_export_layers(
+            lambda item: (item.data(ROLE_GROUP) or "").startswith(TRIAL_PREFIXES)
+            and item.data(ROLE_ID) in shown
+        )
+
+    def _check_visible_layers(self):
+        shown = self._shown_ids()
+        self._tick_export_layers(lambda item: item.data(ROLE_ID) in shown)
+
+    def _export_layers(self, kind=None):
+        """Layers the user ticked, top to bottom (never implied by visibility)."""
         project = QgsProject.instance()
-        layers = []
-        for i in range(self.ex_layer_list.count()):
-            item = self.ex_layer_list.item(i)
-            if item.checkState() == Qt.Checked:
-                layer = project.mapLayer(item.data(Qt.UserRole))
-                if layer is not None:
-                    layers.append(layer)
+        ticked = self._ticked_ids()
+        layers = [l for l in layer_select.tree_layers(project) if l.id() in ticked]
+        if kind is not None:
+            layers = [l for l in layers if layer_select.kind_of(l) == kind]
         return layers
 
+    def _update_export_state(self, *_):
+        """Summary line, road credit note, vector note and the run button."""
+        if not hasattr(self, "ex_run_btn"):
+            return
+        layers = self._export_layers()
+        vectors = sum(1 for l in layers if layer_select.kind_of(l) == "vector")
+        other = len(layers) - vectors
+        self.ex_summary.setText(f"選択中: {len(layers)} 件（ベクタ {vectors} / ラスタ {other}）")
+        self.ex_road_note.setVisible(any(is_road_layer(l) for l in layers))
+        self.ex_vector_note.setText(
+            "全地物を出力します（範囲では絞りません）。"
+            + (f" ラスタ {other} 件は対象外です。" if other else "")
+        )
+        self._update_print_count()
+
     # ------------------------------------------------------------------
-    # Tab 3: Mobile App Export (GeoJSON / FlatGeobuf & MBTiles)
+    # Build
     # ------------------------------------------------------------------
     def _build_export_tab(self):
         tab = QWidget()
         vbox = QVBoxLayout(tab)
         vbox.setSpacing(8)
-
-        # Step 2: Vector batch export
-        gj_box = QGroupBox("1. ベクタ出力", tab)
-        gj_box.setToolTip("EPSG:4326、UTF-8、スタイル属性付きで出力します。")
-        gj_layout = QVBoxLayout(gj_box)
-
-        gj_layout.addWidget(QLabel("出力するレイヤにチェックを入れてください。", gj_box))
-        self.ex_layer_list = QListWidget(gj_box)
-        self.ex_layer_list.setMinimumHeight(140)
-        gj_layout.addWidget(self.ex_layer_list)
-        pick_row = QHBoxLayout()
-        for text, prefixes in (
-            ("ベースマップ", ("Basemap",)),
-            ("試行", ("Trial_", "試行_", "Model_")),
-        ):
-            button = QPushButton(text + "を選択", gj_box)
-            button.clicked.connect(
-                lambda _=False, p=prefixes: self._check_export_groups(p)
-            )
-            pick_row.addWidget(button)
-        clear_button = QPushButton("全解除", gj_box)
-        clear_button.clicked.connect(lambda: self._check_export_groups(()))
-        pick_row.addWidget(clear_button)
-        gj_layout.addLayout(pick_row)
-
-        fmt_row = QHBoxLayout()
-        fmt_row.addWidget(QLabel("出力形式:", gj_box))
-        self.ex_vector_format = QComboBox(gj_box)
-        self.ex_vector_format.addItems(["GeoJSON", "FlatGeobuf"])
-        fmt_row.addWidget(self.ex_vector_format)
-        gj_layout.addLayout(fmt_row)
-
-        dir_row = QHBoxLayout()
-        self.ex_geojson_dir = QLineEdit(gj_box)
-        self.ex_geojson_dir.setPlaceholderText("出力先フォルダを選択...")
-        dir_btn = QPushButton("参照...", gj_box)
-        dir_btn.clicked.connect(self._browse_geojson_dir)
-        dir_row.addWidget(self.ex_geojson_dir)
-        dir_row.addWidget(dir_btn)
-        gj_layout.addLayout(dir_row)
-
-        self.ex_geojson_btn = QPushButton("チェックしたレイヤを出力", gj_box)
-        _style_primary(self.ex_geojson_btn)
-        self.ex_geojson_btn.clicked.connect(self._on_export_vector)
-        gj_layout.addWidget(self.ex_geojson_btn)
-        vbox.addWidget(gj_box)
-
-        # Step 3: MBTiles offline package export
-        mb_box = QGroupBox("2. MBTiles 出力", tab)
-        mb_form = QFormLayout(mb_box)
-
-        self.ex_range = self._make_range("出力する範囲", self.ex_mb_dem_combo, mb_box)
-        self.ex_range.add_action(
-            "ベースマップと同じ", lambda: self._use_basemap_extent(self.ex_range)
-        )
-        mb_form.addRow(self.ex_range)
-
-        self.ex_z_min = QSpinBox(mb_box)
-        self.ex_z_min.setRange(0, 22)
-        self.ex_z_min.setValue(12)
-        mb_form.addRow("最小ズーム (Z min):", self.ex_z_min)
-
-        self.ex_z_max = QSpinBox(mb_box)
-        self.ex_z_max.setRange(0, 22)
-        self.ex_z_max.setValue(20)
-        mb_form.addRow("最大ズーム (Z max):", self.ex_z_max)
-
-        mb_file_row = QHBoxLayout()
-        self.ex_mbtiles_path = QLineEdit(mb_box)
-        self.ex_mbtiles_path.setPlaceholderText("出力 .mbtiles ファイルパス...")
-        mb_btn = QPushButton("参照...", mb_box)
-        mb_btn.clicked.connect(self._browse_mbtiles_path)
-        mb_file_row.addWidget(self.ex_mbtiles_path)
-        mb_file_row.addWidget(mb_btn)
-        mb_form.addRow("出力先:", mb_file_row)
-
-        self.ex_mbtiles_btn = QPushButton("表示中レイヤをMBTiles出力", mb_box)
-        _style_primary(self.ex_mbtiles_btn)
-        self.ex_mbtiles_btn.clicked.connect(self._on_export_mbtiles)
-        mb_form.addRow(self.ex_mbtiles_btn)
-
-        vbox.addWidget(mb_box)
-
-        # Step 4: print layout
-        pr_box = QGroupBox("3. 印刷レイアウト", tab)
-        pr_box.setToolTip("白黒で印刷して現地で書き込むための、QGIS の印刷レイアウトを作ります。")
-        pr_form = QFormLayout(pr_box)
-        self.pr_paper = QComboBox(pr_box)
-        self.pr_paper.addItems(list(print_layout.PAPERS))
-        pr_form.addRow("用紙サイズ:", self.pr_paper)
-        self.pr_orientation = QComboBox(pr_box)
-        self.pr_orientation.addItem("縦", False)
-        self.pr_orientation.addItem("横", True)
-        pr_form.addRow("向き:", self.pr_orientation)
-        self.pr_scale = QComboBox(pr_box)
-        self.pr_scale.setEditable(True)
-        for value in print_layout.SCALES:
-            self.pr_scale.addItem(f"1:{value:,}", value)
-        self.pr_scale.setCurrentIndex(1)  # 1:5,000
-        pr_form.addRow("縮尺:", self.pr_scale)
-        self.pr_count_label = QLabel(pr_box)
-        pr_form.addRow(self.pr_count_label)
-        self.pr_create_btn = QPushButton("印刷レイアウトを作成", pr_box)
-        _style_primary(self.pr_create_btn)
-        self.pr_create_btn.clicked.connect(self._on_create_print_layout)
-        pr_form.addRow(self.pr_create_btn)
-        vbox.addWidget(pr_box)
-        for combo in (self.pr_paper, self.pr_orientation):
-            combo.currentIndexChanged.connect(self._update_print_count)
-        self.pr_scale.currentTextChanged.connect(self._update_print_count)
-        self.bm_range.changed.connect(self._update_print_count)
-        self.dem_combo.layerChanged.connect(self._update_print_count)
-        self.iface.mapCanvas().extentsChanged.connect(self._update_print_count)
-        self._update_print_count()
-
+        vbox.addWidget(self._build_layer_box(tab))
+        vbox.addWidget(self._build_format_box(tab))
         self.ex_credit_reminder = QLabel(
-            "出典（OSM・国土地理院・DEM）と磁気偏角を明記してください。",
-            tab,
+            "出典（OSM・国土地理院・DEM）と磁気偏角を明記してください。", tab
         )
         mark_hint(self.ex_credit_reminder)
         vbox.addWidget(self.ex_credit_reminder)
         vbox.addStretch(1)
+        self._connect_export_signals()
+        self._on_format_changed()
+        QTimer.singleShot(0, self._on_format_changed)  # again once the theme has set the fonts
         return tab
 
+    def _build_layer_box(self, tab):
+        box = QGroupBox("1. 出力するレイヤ", tab)
+        layout = QVBoxLayout(box)
+        self.ex_layer_list = QListWidget(box)
+        self.ex_layer_list.setMinimumHeight(140)
+        self.ex_layer_list.setMaximumHeight(200)
+        layout.addWidget(self.ex_layer_list)
+        row = QHBoxLayout()
+        for text, action in (
+            ("ベースマップ", lambda: self._check_export_groups(("Basemap",))),
+            ("表示中の試行", self._check_visible_trials),
+            ("全表示中", self._check_visible_layers),
+            ("全解除", lambda: self._check_export_groups(())),
+        ):
+            button = QPushButton(text, box)
+            button.clicked.connect(lambda _=False, a=action: a())
+            row.addWidget(button)
+        layout.addLayout(row)
+        self.ex_summary = QLabel(box)
+        layout.addWidget(self.ex_summary)
+        self.ex_road_note = QLabel(
+            "道路データを含みます。共有するときは、道路データの出典を明記してください。", box
+        )
+        mark_hint(self.ex_road_note)
+        layout.addWidget(self.ex_road_note)
+        return box
+
+    def _build_format_box(self, tab):
+        box = QGroupBox("2. 出力形式", tab)
+        layout = QVBoxLayout(box)
+        self.ex_format = QComboBox(box)
+        for key, label, _ in FORMATS:
+            self.ex_format.addItem(label, key)
+        layout.addWidget(self.ex_format)
+        # One range selector for MBTiles and print; it lives outside the stack.
+        self.ex_range = self._make_range("出力する範囲", self.ex_mb_dem_combo, box)
+        self.ex_range.add_action(
+            "ベースマップと同じ", lambda: self._use_basemap_extent(self.ex_range)
+        )
+        layout.addWidget(self.ex_range)
+        self.ex_pages = QStackedWidget(box)
+        self.ex_pages.addWidget(self._build_vector_page())
+        self.ex_pages.addWidget(self._build_mbtiles_page())
+        self.ex_pages.addWidget(self._build_print_page())
+        layout.addWidget(self.ex_pages)
+        self.ex_run_btn = QPushButton(box)
+        _style_primary(self.ex_run_btn)
+        layout.addWidget(self.ex_run_btn)
+        return box
+
+    def _build_vector_page(self):
+        page = QWidget()
+        form = QFormLayout(page)
+        self.ex_vector_format = QComboBox(page)
+        self.ex_vector_format.addItems(["GeoJSON", "FlatGeobuf"])
+        form.addRow("形式:", self.ex_vector_format)
+        dir_row = QHBoxLayout()
+        self.ex_geojson_dir = QLineEdit(page)
+        self.ex_geojson_dir.setPlaceholderText("出力先フォルダを選択...")
+        dir_btn = QPushButton("参照...", page)
+        dir_btn.clicked.connect(self._browse_geojson_dir)
+        dir_row.addWidget(self.ex_geojson_dir)
+        dir_row.addWidget(dir_btn)
+        form.addRow("出力先:", dir_row)
+        self.ex_vector_note = QLabel(page)
+        mark_hint(self.ex_vector_note)
+        form.addRow(self.ex_vector_note)
+        page.setToolTip("EPSG:4326、UTF-8、スタイル属性付きで出力します。")
+        return page
+
+    def _build_mbtiles_page(self):
+        page = QWidget()
+        form = QFormLayout(page)
+        self.ex_z_min = QSpinBox(page)
+        self.ex_z_min.setRange(0, 22)
+        self.ex_z_min.setValue(12)
+        form.addRow("最小ズーム (Z min):", self.ex_z_min)
+        self.ex_z_max = QSpinBox(page)
+        self.ex_z_max.setRange(0, 22)
+        self.ex_z_max.setValue(20)
+        form.addRow("最大ズーム (Z max):", self.ex_z_max)
+        row = QHBoxLayout()
+        self.ex_mbtiles_path = QLineEdit(page)
+        self.ex_mbtiles_path.setPlaceholderText("出力 .mbtiles ファイルパス...")
+        button = QPushButton("参照...", page)
+        button.clicked.connect(self._browse_mbtiles_path)
+        row.addWidget(self.ex_mbtiles_path)
+        row.addWidget(button)
+        form.addRow("出力先:", row)
+        return page
+
+    def _build_print_page(self):
+        page = QWidget()
+        page.setToolTip("白黒で印刷して現地で書き込むための、QGIS の印刷レイアウトを作ります。")
+        form = QFormLayout(page)
+        self.pr_paper = QComboBox(page)
+        self.pr_paper.addItems(list(print_layout.PAPERS))
+        form.addRow("用紙サイズ:", self.pr_paper)
+        self.pr_orientation = QComboBox(page)
+        self.pr_orientation.addItem("縦", False)
+        self.pr_orientation.addItem("横", True)
+        form.addRow("向き:", self.pr_orientation)
+        self.pr_scale = QComboBox(page)
+        self.pr_scale.setEditable(True)
+        for value in print_layout.SCALES:
+            self.pr_scale.addItem(f"1:{value:,}", value)
+        self.pr_scale.setCurrentIndex(1)  # 1:5,000
+        form.addRow("縮尺:", self.pr_scale)
+        self.pr_count_label = QLabel(page)
+        form.addRow(self.pr_count_label)
+        return page
+
+    def _connect_export_signals(self):
+        self.ex_layer_list.itemChanged.connect(self._update_export_state)
+        self.ex_format.currentIndexChanged.connect(self._on_format_changed)
+        self.ex_run_btn.clicked.connect(self._on_run_export)
+        for combo in (self.pr_paper, self.pr_orientation):
+            combo.currentIndexChanged.connect(self._update_print_count)
+        self.pr_scale.currentTextChanged.connect(self._update_print_count)
+        self.ex_range.changed.connect(self._update_print_count)
+        self.dem_combo.layerChanged.connect(self._update_print_count)
+        self.iface.mapCanvas().extentsChanged.connect(self._update_print_count)
+
+    def _current_format(self):
+        return self.ex_format.currentData()
+
+    def _on_format_changed(self, *_):
+        key = self._current_format()
+        index = [f[0] for f in FORMATS].index(key)
+        self.ex_pages.setCurrentIndex(index)
+        page = self.ex_pages.widget(index)
+        for i in range(self.ex_pages.count()):  # the stack is only as tall as its page
+            policy = QSizePolicy.Preferred if i == index else QSizePolicy.Ignored
+            self.ex_pages.widget(i).setSizePolicy(policy, policy)
+        layout = page.layout()
+        wide = layout.totalHeightForWidth(max(self.ex_pages.width(), 240)) if layout.hasHeightForWidth() else 0
+        self.ex_pages.setFixedHeight(max(page.sizeHint().height(), layout.totalSizeHint().height(), wide))
+        self.ex_range.setVisible(key != "vector")
+        self.ex_run_btn.setText(FORMATS[index][2])
+        self._update_print_count()
+
+    def _on_run_export(self):
+        {
+            "vector": self._on_export_vector,
+            "mbtiles": self._on_export_mbtiles,
+            "print": self._on_create_print_layout,
+        }[self._current_format()]()
+
+    # ------------------------------------------------------------------
+    # Print layout
+    # ------------------------------------------------------------------
     def _print_scale(self):
         """Scale denominator typed or chosen, or None if it is not a number."""
         text = self.pr_scale.currentText().replace(",", "").replace("，", "")
@@ -243,12 +337,12 @@ class ExportTabMixin:
     def _print_area(self):
         """``((xmin, ymin, xmax, ymax), crs)`` in metres to cover, or None.
 
-        The target range if set, else the whole DEM, else the map view.
+        The shared range if set, else the whole DEM, else the map view.
         """
         canvas = self.iface.mapCanvas()
         return print_layout.resolve_print_area(
             self.dem_combo.currentLayer(),
-            self.bm_range.extent,
+            self.ex_range.extent,
             (canvas.extent(), canvas.mapSettings().destinationCrs()),
         )
 
@@ -263,6 +357,8 @@ class ExportTabMixin:
         )
 
     def _update_print_count(self, *_):
+        if not hasattr(self, "ex_run_btn"):
+            return
         try:
             plan = self._print_plan()
         except Exception:  # no usable range yet (no DEM, odd CRS): only the label is affected
@@ -270,26 +366,44 @@ class ExportTabMixin:
         self.pr_count_label.setText(
             "予定: 範囲または縮尺を確認してください" if plan is None else print_layout.plan_text(*plan)
         )
-        self.pr_create_btn.setEnabled(plan is not None)
+        self.ex_run_btn.setEnabled(self._current_format() != "print" or plan is not None)
+
+    def _confirm_many_pages(self, plan):
+        QApplication.restoreOverrideCursor()
+        try:
+            answer = QMessageBox.question(
+                self,
+                "印刷レイアウト",
+                f"{plan[0] * plan[1]} 枚になります。作成しますか？\n"
+                "縮尺を小さくするか、範囲を絞ると枚数が減ります。",
+            )
+        finally:
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+        return answer == QMessageBox.Yes
+
+    def _need_layers(self, layers, what):
+        if layers:
+            return True
+        notify_user(
+            self.iface,
+            "GeolRouteMapper",
+            f"{what}レイヤが選ばれていません。「1. 出力するレイヤ」でチェックを入れてください。",
+            level=Qgis.Warning,
+        )
+        return False
 
     def _on_create_print_layout(self):
+        layers = self._export_layers()
+        if not self._need_layers(layers, "印刷する"):
+            return
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             area, scale = self._print_area(), self._print_scale()
             plan = self._print_plan()
             if plan is None:
                 raise ValueError("対象範囲と縮尺を確認してください。")
-            if print_layout.needs_confirmation(*plan):
-                QApplication.restoreOverrideCursor()
-                answer = QMessageBox.question(
-                    self,
-                    "印刷レイアウト",
-                    f"{plan[0] * plan[1]} 枚になります。作成しますか？\n"
-                    "縮尺を小さくするか、範囲を絞ると枚数が減ります。",
-                )
-                if answer != QMessageBox.Yes:
-                    return
-                QApplication.setOverrideCursor(Qt.WaitCursor)
+            if print_layout.needs_confirmation(*plan) and not self._confirm_many_pages(plan):
+                return
             layout = print_layout.create_print_layout(
                 QgsProject.instance(),
                 area[0],
@@ -297,6 +411,7 @@ class ExportTabMixin:
                 self.pr_paper.currentText(),
                 self.pr_orientation.currentData(),
                 scale,
+                layers=layers,
             )
             self.iface.openLayoutDesigner(layout)
             notify_user(
@@ -316,6 +431,9 @@ class ExportTabMixin:
         finally:
             QApplication.restoreOverrideCursor()
 
+    # ------------------------------------------------------------------
+    # Vector and MBTiles
+    # ------------------------------------------------------------------
     def _browse_geojson_dir(self):
         d = QFileDialog.getExistingDirectory(
             self, "ベクタ出力先フォルダを選択", self._project_dir()
@@ -346,27 +464,30 @@ class ExportTabMixin:
         if not out_dir:
             notify_user(self.iface, "GeolRouteMapper", "出力先フォルダを指定してください。")
             return
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        try:
-            visible_vectors = self._export_layers()
-            if not visible_vectors:
-                notify_user(
-                    self.iface,
-                    "GeolRouteMapper",
-                    "出力するレイヤが選ばれていません。一覧でチェックを入れてください。",
-                )
-                return
-            driver = self.ex_vector_format.currentText()
-            paths = export_layers_to_vector(
-                visible_vectors,
-                out_dir,
-                driver_name=driver,
-                stratum_names=self._stratum_names(visible_vectors),
-            )
+        vectors, skipped = layer_select.split_by_kind(self._export_layers(), "vector")
+        if not vectors:
+            reason = "ラスタはベクタ出力の対象外です。" if skipped else "一覧でチェックを入れてください。"
             notify_user(
                 self.iface,
                 "GeolRouteMapper",
-                f"{len(paths)} 件の {driver} を出力しました。",
+                f"出力できるベクタレイヤが選ばれていません。{reason}",
+                level=Qgis.Warning,
+            )
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            driver = self.ex_vector_format.currentText()
+            paths = export_layers_to_vector(
+                vectors,
+                out_dir,
+                driver_name=driver,
+                stratum_names=self._stratum_names(vectors),
+            )
+            extra = f"（ラスタ {skipped} 件は対象外）" if skipped else ""
+            notify_user(
+                self.iface,
+                "GeolRouteMapper",
+                f"{len(paths)} 件の {driver} を出力しました。{extra}",
                 level=Qgis.Success,
                 duration=5,
             )
@@ -381,37 +502,37 @@ class ExportTabMixin:
         finally:
             QApplication.restoreOverrideCursor()
 
+    def _mbtiles_area(self):
+        """``(extent, crs)`` of the shared range, else the DEM, else the map view."""
+        dem = self.ex_mb_dem_combo.currentLayer()
+        if self.ex_range.extent is not None:
+            extent, authid = self.ex_range.extent
+            return extent, QgsCoordinateReferenceSystem(authid)
+        if dem is not None:
+            return dem.extent(), dem.crs()
+        canvas = self.iface.mapCanvas()
+        return canvas.extent(), canvas.mapSettings().destinationCrs()
+
     def _on_export_mbtiles(self):
         out_path = self.ex_mbtiles_path.text().strip()
         if not out_path:
             notify_user(self.iface, "GeolRouteMapper", "MBTiles出力先を指定してください。")
             return
+        layers = self._export_layers()
+        if not self._need_layers(layers, "MBTiles に描く"):
+            return
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            dem = self.ex_mb_dem_combo.currentLayer()
-            if self.ex_range.extent is not None:
-                extent, authid = self.ex_range.extent
-                crs = QgsCoordinateReferenceSystem(authid)
-            elif dem is not None:
-                extent = dem.extent()
-                crs = dem.crs()
-            else:
-                canvas = self.iface.mapCanvas()
-                extent = canvas.extent()
-                crs = canvas.mapSettings().destinationCrs()
-
+            extent, crs = self._mbtiles_area()
             export_to_mbtiles(
                 out_path,
                 extent=extent,
                 crs=crs,
                 min_zoom=self.ex_z_min.value(),
                 max_zoom=self.ex_z_max.value(),
+                layers=layers,
             )
-            root = QgsProject.instance().layerTreeRoot()
-            write_mbtiles_attribution(
-                out_path,
-                credits_of([n.layer() for n in root.findLayers() if n.isVisible() and n.layer()]),
-            )
+            write_mbtiles_attribution(out_path, credits_of(layers))
             notify_user(
                 self.iface,
                 "GeolRouteMapper",
