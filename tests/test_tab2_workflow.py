@@ -12,6 +12,7 @@ from ui_patch import patch_ui  # noqa: E402
 import test_persistence_and_picking as base  # noqa: E402  (starts QGIS)
 
 from qgis.gui import QgsCollapsibleGroupBox  # noqa: E402
+from qgis.PyQt.QtWidgets import QMessageBox  # noqa: E402
 
 from geol_route_mapper.core.api import GeolRouteMapperAPI  # noqa: E402
 from geol_route_mapper.core.boundary_rows import KIND_ATTITUDE, KIND_BOUNDARY  # noqa: E402
@@ -375,6 +376,54 @@ class ReviewFixesTest(unittest.TestCase):
         dialog.error.show()
         dialog._on_attitude_edited()
         self.assertTrue(dialog.error.isHidden())
+
+
+class AgreedPolicyTest(unittest.TestCase):
+    setUp = base.TestPersistenceAndPicking.setUp
+    _dock = base.TestPersistenceAndPicking._dock
+
+    def test_dem_switch_offers_to_convert_projected_rows(self):
+        from qgis.core import QgsCoordinateReferenceSystem
+
+        _, dock = self._dock()
+        dock.st_coord_mode.setCurrentIndex(dock.st_coord_mode.findData("projected"))
+        dock._append_row({0: "-43500", 1: "28000", 2: "950"})
+        before = dock._model_crs()
+        for answer, changed in ((QMessageBox.No, False), (QMessageBox.Yes, True)):
+            dock._table_crs = QgsCoordinateReferenceSystem("EPSG:6677")  # the table was in another system
+            with patch("geol_route_mapper.ui.tab_model.QMessageBox.question", return_value=answer) as ask:
+                dock._on_dem_changed()
+                ask.assert_called_once()
+            self.assertEqual(dock._cell(0, 0) != "-43500", changed)
+            self.assertEqual(dock._table_crs, before)
+        dock._table_crs = before  # same system: no question
+        with patch("geol_route_mapper.ui.tab_model.QMessageBox.question") as ask:
+            dock._on_dem_changed()
+            ask.assert_not_called()
+
+    def test_old_curved_reload_also_asks(self):
+        _, dock = self._dock()
+        dock._append_row({0: "-43500", 1: "28000", 2: "950", 3: "30", 4: "40", 6: "姿勢", 7: "A"})
+        data = {"mode": "curved", "model_name": "m", "contour_interval": 10, "crs": self.dem.crs().authid(),
+                "params": {"outcrops": [[-43000.0, 28000.0, 900.0, 10.0, 20.0]]}}
+        with patch.object(dock, "_confirm_table_replace", return_value=False) as ask:
+            self.assertFalse(dock._apply_trial_data_to_ui(data))
+            ask.assert_called_once()
+
+    def test_geotrail_package_unpacks_into_the_project_geol_folder(self):
+        from qgis.core import QgsProject
+
+        import tempfile
+
+        _, dock = self._dock()
+        with tempfile.TemporaryDirectory() as folder:
+            project_file = os.path.join(folder, "site.qgz")
+            with patch.object(QgsProject.instance(), "fileName", return_value=project_file):
+                path = dock._geotrail_dir("C:/x/my_export.zip")
+            self.assertEqual(
+                os.path.normpath(path),
+                os.path.normpath(os.path.join(folder, "site_geol", "geotrail_imports", "my_export")),
+            )
 
 
 if __name__ == "__main__":

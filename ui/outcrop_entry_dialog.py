@@ -173,6 +173,9 @@ class OutcropEntryDialog(QDialog):
         self.reading = QLabel(self)
         mark_hint(self.reading)
         block.addWidget(self.reading)
+        saved = QLabel("測定値として保存します（計算時に偏角を補正）", self)
+        mark_hint(saved)
+        block.addWidget(saved)
         self.mode_buttons.get(mode, self.mode_buttons[MODE_JP]).setChecked(True)
         self._on_mode_changed()
         return block
@@ -340,7 +343,7 @@ class OutcropEntryDialog(QDialog):
         else:
             self.z.setSpecialValueText("入力してください")
             self.z.setValue(Z_MIN)
-            note = QLabel("DEM が空白です。標高を入力してください", self)
+            note = QLabel("DEM が空白です。Tab 1 の空白埋めを実行するか、標高を入力してください", self)
         mark_hint(note)
         row.addWidget(self.z)
         row.addWidget(note, 1)

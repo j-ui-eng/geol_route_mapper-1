@@ -7,7 +7,9 @@ import tempfile
 
 from qgis.core import Qgis, QgsMapLayerProxyModel, QgsProject
 from qgis.gui import QgsCollapsibleGroupBox, QgsMapLayerComboBox, QgsProjectionSelectionWidget
+from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QFileDialog,
@@ -27,6 +29,7 @@ from ..core.geotrail_import import (
     read_geotrail_outcrops,
 )
 from ..core.outcrop_import import PointFile, guess_fields, read_outcrops, sample_dem, shift_to_table_basis
+from ..core.persistence import outputs_dir
 from ..core.utils import ensure_projected_dem, log_error, log_info, notify_user
 from .common import _CurrentPageStack, _shrinkable
 from .import_dialog import ImportDialog
@@ -175,7 +178,11 @@ class DataImportMixin:
             return
         with PointFile(path, self.im_crs.crs().authid()) as source:
             layer = source.layer
-            features = list(layer.getFeatures())
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                features = list(layer.getFeatures())
+            finally:
+                QApplication.restoreOverrideCursor()  # the dialogs below need the normal cursor
             if not features:
                 notify_user(self.iface, TITLE, "ファイルに点がありません。", level=Qgis.Warning)
                 return
@@ -209,9 +216,13 @@ class DataImportMixin:
         scratch = None if add_group else QgsProject()  # layers read here stay out of the project
         folder = None if add_group else tempfile.mkdtemp(prefix="geol_gt_")
         try:
-            result = import_geotrail_package(
-                path, project=scratch, extract_dir=self._geotrail_dir(path) if add_group else folder
-            )
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                result = import_geotrail_package(
+                    path, project=scratch, extract_dir=self._geotrail_dir(path) if add_group else folder
+                )
+            finally:
+                QApplication.restoreOverrideCursor()
             layer = result["structures_layer"]
             if layer is None:
                 raise ValueError("GeoTrail のパッケージに structures レイヤがありません。")
@@ -221,11 +232,10 @@ class DataImportMixin:
                 shutil.rmtree(folder, ignore_errors=True)
 
     def _geotrail_dir(self, zip_path):
-        """Where an added package is unpacked: next to the project when it is saved."""
-        project_file = QgsProject.instance().fileName()
+        """Where an added package is unpacked: in ``<project>_geol/`` when the project is saved."""
         stem = os.path.splitext(os.path.basename(zip_path))[0] or "geotrail"
-        if project_file:
-            return os.path.join(os.path.dirname(project_file), "geotrail_imports", stem)
+        if QgsProject.instance().fileName():
+            return os.path.join(outputs_dir(""), "geotrail_imports", stem)  # <project>_geol/
         return tempfile.mkdtemp(prefix=f"{stem}_")
 
     def _read_geotrail(self, layer):

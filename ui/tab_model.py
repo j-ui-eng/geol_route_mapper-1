@@ -174,7 +174,8 @@ class ModelTabMixin:
 
         self._coord_mode = COORD_LATLON
         self.st_coord_mode.currentIndexChanged.connect(self._on_coord_mode_changed)
-        self.st_dem_combo.layerChanged.connect(lambda *_: self._update_coord_widgets())
+        self._table_crs = self._model_crs()  # the system the table's X/Y are written in
+        self.st_dem_combo.layerChanged.connect(self._on_dem_changed)
         self._update_coord_widgets()
 
         # Sub-tab 2: Post-run hypothesis comparison & cross-section
@@ -452,6 +453,39 @@ class ModelTabMixin:
         else:
             text = f"X は東向き、Y は北向き（{crs.authid()}）。"
         self.st_coord_label.setText(text)
+
+    def _on_dem_changed(self, *_):
+        """A DEM in another system: offer to convert the X/Y already in the table (UI only)."""
+        old, new = self._table_crs, self._model_crs()
+        self._update_coord_widgets()
+        self._table_crs = new
+        if self._coord_mode != COORD_PROJECTED or old is None or new is None or old == new:
+            return
+        rows = [r for r in range(self.cv_table.rowCount()) if self._cell(r, 0) and self._cell(r, 1)]
+        if not rows:
+            return
+        answer = QMessageBox.question(
+            self, "座標系の変更",
+            f"入力 DEM の座標系が {old.authid()} から {new.authid()} に変わりました。\n"
+            "表の X・Y を新しい座標系へ変換しますか？（「いいえ」は数値をそのまま残します）",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        transform = QgsCoordinateTransform(old, new, QgsProject.instance())
+        try:
+            points = [(r, transform.transform(QgsPointXY(float(self._cell(r, 0)), float(self._cell(r, 1))))) for r in rows]
+        except Exception as exc:  # a half-typed cell or a failed transform
+            notify_user(self.iface, "GeolRouteMapper", f"座標を変換できませんでした: {exc}", level=Qgis.Warning)
+            return
+        self.cv_table.blockSignals(True)
+        try:
+            for r, point in points:
+                self.cv_table.setItem(r, 0, QTableWidgetItem(f"{point.x():.2f}"))
+                self.cv_table.setItem(r, 1, QTableWidgetItem(f"{point.y():.2f}"))
+        finally:
+            self.cv_table.blockSignals(False)
+        self._on_input_edited()
 
     def _on_coord_mode_changed(self, *_):
         """Convert the values already typed; refuse the switch if that fails."""
