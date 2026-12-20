@@ -9,7 +9,7 @@ import os
 import tempfile
 import zipfile
 
-from qgis.core import QgsProject, QgsVectorLayer
+from qgis.core import QgsCoordinateTransform, QgsProject, QgsVectorLayer
 
 from . import trial_groups
 from .attitude import CONVENTION_RHR
@@ -118,10 +118,11 @@ def read_geotrail_outcrops(
         else:
             usable.append(feature)
     fields = {"elevation": None, "strike": "rhr_strike", "dip": "dip"}
+    transform = QgsCoordinateTransform(layer.crs(), target_crs, QgsProject.instance())  # one for all
     outcrops = []
     for feature in usable:
         rows, failed = read_outcrops(
-            layer, [_Record(feature)], target_crs, fields, CONVENTION_RHR, elevation_of
+            layer, [_Record(feature)], target_crs, fields, CONVENTION_RHR, elevation_of, transform
         )
         outcrops += rows
         skipped += failed
@@ -161,6 +162,19 @@ def _safe_extract_zip(zip_path, target_dir):
                 dst.write(src.read())
 
 
+def _release_layers_in(project, folder):
+    """Take layers read from ``folder`` out of ``project``, so unpacking over them does not hit locked files.
+
+    An earlier import of the same package keeps its files open (Windows refuses to overwrite
+    them); its group is emptied here and replaced by the new import.
+    """
+    root = os.path.normcase(os.path.abspath(folder))
+    for layer_id, layer in list(project.mapLayers().items()):
+        source = os.path.normcase(os.path.abspath(layer.source().split("|")[0]))
+        if source.startswith(root + os.sep):
+            project.removeMapLayer(layer_id)
+
+
 def _collect_geojson_files(root_dir):
     found = []
     for dirpath, _, filenames in os.walk(root_dir):
@@ -191,6 +205,7 @@ def import_geotrail_package(path, project=None, group_name=None, extract_dir=Non
         stem = os.path.splitext(os.path.basename(path))[0] or "geotrail"
         target_dir = extract_dir or tempfile.mkdtemp(prefix=f"{stem}_")
         os.makedirs(target_dir, exist_ok=True)
+        _release_layers_in(project or QgsProject.instance(), target_dir)
         _safe_extract_zip(path, target_dir)
         scan_dir = target_dir
     elif os.path.isdir(path):

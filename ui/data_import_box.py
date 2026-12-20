@@ -5,7 +5,7 @@ import os
 import shutil
 import tempfile
 
-from qgis.core import Qgis, QgsMapLayerProxyModel, QgsProject
+from qgis.core import Qgis, QgsCoordinateReferenceSystem, QgsMapLayerProxyModel, QgsProject
 from qgis.gui import QgsCollapsibleGroupBox, QgsMapLayerComboBox, QgsProjectionSelectionWidget
 from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtWidgets import (
@@ -28,7 +28,7 @@ from ..core.geotrail_import import (
     import_geotrail_package,
     read_geotrail_outcrops,
 )
-from ..core.outcrop_import import PointFile, guess_fields, read_outcrops, sample_dem, shift_to_table_basis
+from ..core.outcrop_import import PointFile, guess_fields, read_outcrops, sample_dem, shift_to_table_basis, sniff_point_file
 from ..core.persistence import outputs_dir
 from ..core.utils import ensure_projected_dem, log_error, log_info, notify_user
 from .common import _CurrentPageStack, _shrinkable
@@ -138,6 +138,28 @@ class DataImportMixin:
         self.im_path.setText(path)
         if not self.im_crs.crs().isValid():  # keep a CRS the person already chose
             self._default_file_crs()
+        self._check_file_crs(path)
+
+    def _check_file_crs(self, path):
+        """lat/lon columns with a projected CRS would read degrees as metres: switch or warn."""
+        try:
+            guessed = sniff_point_file(path)
+        except (OSError, ValueError):
+            return  # the real read reports it
+        if not (guessed and guessed[2]):
+            return
+        current = self.im_crs.crs()
+        if current.isGeographic():
+            return
+        if current == self._model_crs():  # still the default: the person has not chosen it
+            self.im_crs.setCrs(QgsCoordinateReferenceSystem("EPSG:4326"))
+            notify_user(self.iface, TITLE, "緯度・経度の列なので、点ファイルの座標系を EPSG:4326 にしました。違うときは変えてください。")
+        else:
+            notify_user(
+                self.iface, TITLE,
+                f"緯度・経度の列ですが、座標系は {current.authid()}（投影）です。度がメートルとして読まれます。",
+                level=Qgis.Warning,
+            )
 
     def _browse_geotrail(self):
         path, _ = QFileDialog.getOpenFileName(

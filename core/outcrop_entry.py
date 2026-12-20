@@ -57,7 +57,10 @@ def check_elevation(z):
             "標高がありません。DEM の範囲外か空白（NoData）です。"
             "空白埋めを実行するか、標高を入力してください。"
         )
-    value = float(z)
+    try:
+        value = float(z)
+    except (TypeError, ValueError):
+        raise ValueError(f"標高が数値ではありません: {z!r}") from None
     if not math.isfinite(value):
         raise ValueError("標高が有限の数値ではありません。")
     return value
@@ -84,6 +87,9 @@ def build_entry(kind, label, attitude_text, z):
     return {"kind": kind, "label": label, "strike": strike, "dip": dip, "z": z}
 
 
+COL_KIND, COL_LABEL = 6, 7  # the table's kind and label columns (ui/outcrop_table.py)
+
+
 def entry_cells(entry, first, second):
     """Table cell texts ``{column: text}`` of ``entry`` at coordinates ``first, second``."""
     strike, dip = entry["strike"], entry["dip"]
@@ -93,8 +99,8 @@ def entry_cells(entry, first, second):
         2: f"{entry['z']:.2f}",
         3: "" if strike is None else f"{strike:g}",
         4: "" if dip is None else f"{dip:g}",
-        6: KIND_TEXT[entry["kind"]],
-        7: entry["label"],
+        COL_KIND: KIND_TEXT[entry["kind"]],
+        COL_LABEL: entry["label"],
     }
 
 
@@ -160,7 +166,10 @@ def compose_attitude(mode, values):
     if mode == MODE_RHR:
         return f"{_number(first, '走向'):g} {dip_value:g}"
     if mode == MODE_DIPDIR:
-        return f"{(_number(first, '傾斜方位') - 90.0) % 360.0:g} {dip_value:g}"
+        azimuth = _number(first, "傾斜方位")
+        if not 0.0 <= azimuth <= 360.0:
+            raise ValueError(f"傾斜方位は 0〜360° で入力してください（入力: {azimuth:g}°）。")
+        return f"{(azimuth - 90.0) % 360.0:g} {dip_value:g}"
     angle, side = _number(first, "走向"), values.get("side", "E")
     direction = values.get("direction", "")
     if dip_value > 0 and not direction:

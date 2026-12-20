@@ -39,12 +39,17 @@ def sample_dem(dem_layer, x, y, crs):
     point = QgsCoordinateTransform(crs, dem_layer.crs(), QgsProject.instance()).transform(
         QgsPointXY(x, y)
     )
+    return _sample_at(dem_layer, point)
+
+
+def _sample_at(dem_layer, point):
+    """Cell value at ``point`` (already in the DEM's CRS), or None for NoData."""
     value, ok = dem_layer.dataProvider().sample(point, 1)
     return float(value) if ok and math.isfinite(value) else None
 
 
 def read_outcrops(
-    layer, features, target_crs, fields, convention, elevation_of=None
+    layer, features, target_crs, fields, convention, elevation_of=None, transform=None
 ):
     """Convert point features to RHR outcrops in ``target_crs``.
 
@@ -64,7 +69,8 @@ def read_outcrops(
         tuple[list, list[str]]: Outcrops and one message per skipped feature.
     """
     with_unit = bool(fields.get("label") or fields.get("kind"))
-    transform = QgsCoordinateTransform(layer.crs(), target_crs, QgsProject.instance())
+    if transform is None:  # a caller that reads feature by feature passes one for all
+        transform = QgsCoordinateTransform(layer.crs(), target_crs, QgsProject.instance())
     outcrops, skipped = [], []
     for feat in sorted(features, key=lambda f: f.id()):
         try:
@@ -80,7 +86,7 @@ def read_outcrops(
                 point = geom.asPoint()
             point = transform.transform(point)
 
-            text = _text(feat[fields["elevation"]]) if fields.get("elevation") else ""
+            text = _text(feat[fields["elevation"]]).strip() if fields.get("elevation") else ""
             if text == "" and elevation_of is not None:
                 z = elevation_of(point.x(), point.y())
                 if z is None:
@@ -125,6 +131,25 @@ def guess_xy(field_names):
     y = next((lower[c] for c in Y_NAMES if c in lower), None)
     geographic = bool(x and x.lower() in GEOGRAPHIC_NAMES)
     return x, y, geographic
+
+
+def _header_names(text):
+    """Column names of the first line; a quoted name may contain the delimiter."""
+    import csv
+
+    if not text.strip():
+        return []
+    first = text.splitlines()[0]
+    return [n.strip() for n in next(csv.reader([first], delimiter=_delimiter(text)))]
+
+
+def sniff_point_file(path):
+    """``(x_field, y_field, geographic)`` guessed from a text file's header; None for other formats."""
+    if not path.lower().endswith(TEXT_SUFFIXES):
+        return None
+    with open(path, "rb") as handle:
+        text, _ = decode_text(handle.read(65536))
+    return guess_xy(_header_names(text))
 
 
 def decode_text(raw):
@@ -174,15 +199,18 @@ class PointFile:
         import os
         import tempfile
 
+        from qgis.core import QgsCoordinateReferenceSystem
         from qgis.PyQt.QtCore import QUrl
 
+        if not (crs and QgsCoordinateReferenceSystem(crs).isValid()):
+            raise ValueError("点ファイルの座標系を指定してください（例: EPSG:6676、緯度経度なら EPSG:4326）。")
         with open(path, "rb") as handle:
             text, self.encoding = decode_text(handle.read())
         self._folder = tempfile.mkdtemp(prefix="geol_csv_")
         copy = os.path.join(self._folder, "points.csv")  # plain UTF-8, ASCII path
         with open(copy, "w", encoding="utf-8", newline="") as handle:
             handle.write(text)
-        names = [n.strip().strip('"') for n in text.splitlines()[0].split(_delimiter(text))] if text else []
+        names = _header_names(text)
         guessed_x, guessed_y, _ = guess_xy(names)
         x_field, y_field = x_field or guessed_x, y_field or guessed_y
         if not (x_field and y_field):
@@ -193,7 +221,7 @@ class PointFile:
             "xField": x_field,
             "yField": y_field,
             "detectTypes": "no",  # keep labels like "A" and "1" as written
-            "crs": crs or "EPSG:4326",
+            "crs": crs,
         }
         # The provider wants delimiter and crs as written; only field names are encoded.
         for key in ("xField", "yField"):
@@ -239,5 +267,5 @@ def locate_on_dem(dem_layer, x, y, crs):
     point = QgsCoordinateTransform(crs, dem_layer.crs(), QgsProject.instance()).transform(QgsPointXY(x, y))
     if not dem_layer.extent().contains(point):
         return "outside", None
-    z = sample_dem(dem_layer, x, y, crs)
+    z = _sample_at(dem_layer, point)
     return ("ok", z) if z is not None else ("nodata", None)

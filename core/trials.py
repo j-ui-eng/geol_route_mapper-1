@@ -41,7 +41,7 @@ def normalize_trial_data(trial_data):
     payload["schema_version"] = TRIAL_SCHEMA_VERSION
     # One key for the declination: west positive, 0 for a corrected clinometer.
     west = payload.pop("magnetic_declination_deg", None)
-    if "declination_west_deg" not in payload:
+    if payload.get("declination_west_deg") is None:
         payload["declination_west_deg"] = float(west or 0.0)
     for key in _DROPPED_KEYS:
         payload.pop(key, None)
@@ -49,8 +49,10 @@ def normalize_trial_data(trial_data):
     for key in _DROPPED_PARAMS:
         params.pop(key, None)
     payload["params"] = params
-    if "mode" in payload and params:
-        get_model(payload["mode"]).validate(params)
+    if "mode" in payload:
+        model = get_model(payload["mode"])  # refuses a model that no longer exists, even with no params
+        if params:
+            model.validate(params)
     payload.setdefault("trial_id", payload.get("group_name", ""))
     # Files written before the field existed were made in the panel.
     payload.setdefault("executed_by", "ui")
@@ -65,7 +67,7 @@ def save_trial_json(trial_data, trials_dir=None, trial_index=None):
     if trial_index is None:
         numbers = [
             int(m.group(1))
-            for m in (re.match(r"^trial_(\d+)\.json$", name) for name in os.listdir(out_dir))
+            for m in (re.match(r"^trial_(\d+)\.json$", name, re.IGNORECASE) for name in os.listdir(out_dir))
             if m
         ]
         trial_index = max(numbers, default=0) + 1
@@ -85,8 +87,11 @@ def save_trial_json(trial_data, trials_dir=None, trial_index=None):
 
 def load_trial_json(json_path):
     """Load a trial file; ValueError (Japanese message) if it cannot be used."""
-    with open(json_path, "r", encoding="utf-8") as f:
-        data = json.load(f)
+    try:
+        with open(json_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"試行 JSON を読めません（{exc.lineno} 行目付近が不正）: {json_path}") from exc
     if not isinstance(data, dict) or "mode" not in data:
         raise ValueError(f"試行 JSON の形式が不正です: {json_path}")
     return normalize_trial_data(data)
