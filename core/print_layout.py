@@ -8,6 +8,8 @@ so the scale of every map item is exact.
 
 import math
 
+from . import layer_select
+
 # Paper in mm, portrait (width, height). B4 is JIS B4.
 PAPERS = {"A4": (210.0, 297.0), "B4": (257.0, 364.0), "A3": (297.0, 420.0)}
 SCALES = (2500, 5000, 10000)
@@ -137,7 +139,7 @@ def layout_name(paper, landscape, scale):
 
 
 def create_print_layout(
-    project, extent, crs, paper="A4", landscape=False, scale=5000, name=None
+    project, extent, crs, paper="A4", landscape=False, scale=5000, name=None, layers=None
 ):
     """Build a layout with one page per tile and register it in the project.
 
@@ -150,6 +152,9 @@ def create_print_layout(
         landscape (bool): Page orientation.
         scale (int): Scale denominator.
         name (str, optional): Layout name; a number is added if it exists.
+        layers (list, optional): Layers every map item draws, fixed in the layout
+            (front first, like the layer tree). ``None`` follows the visible
+            layers; an empty list is an error.
 
     Returns:
         QgsPrintLayout: The registered layout.
@@ -169,6 +174,8 @@ def create_print_layout(
     from qgis.PyQt.QtCore import Qt
     from qgis.PyQt.QtGui import QColor, QFont
 
+    if layers is not None and not layers:
+        raise ValueError("印刷するレイヤが 1 つも指定されていません。")
     if not crs.isValid() or crs.isGeographic():
         raise ValueError("印刷レイアウトには、メートル単位の投影座標系が必要です。")
     pages = page_extents(extent, scale, paper, landscape)
@@ -176,6 +183,7 @@ def create_print_layout(
     page_w, page_h = page_size_mm(paper, landscape)
     map_w, map_h = map_size_mm(paper, landscape)
 
+    fixed_layers = None if layers is None else layer_select.order_like_tree(project, layers)
     manager = project.layoutManager()
     base = name or layout_name(paper, landscape, scale)
     final, number = base, 2
@@ -205,6 +213,9 @@ def create_print_layout(
         map_item.setCrs(crs)
         map_item.setExtent(QgsRectangle(*rect))
         map_item.setScale(float(scale))
+        if fixed_layers is not None:
+            map_item.setLayers(fixed_layers)
+            map_item.setKeepLayerSet(True)
         map_item.setFrameEnabled(True)
         map_item.setFrameStrokeWidth(_mm(0.2))
         map_item.setFrameStrokeColor(QColor("#666666"))

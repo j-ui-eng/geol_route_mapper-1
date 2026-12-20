@@ -167,6 +167,11 @@ def set_credit(layer):
         layer.setMetadata(metadata)
 
 
+def is_road_layer(layer):
+    """True for the road layers of the Basemap (``Roads_GSI``, ``Roads_OSM``, ``Roads_Local``)."""
+    return layer.name().startswith("Roads_")
+
+
 def credit_of(layer):
     """The recorded credit, or an empty string."""
     return "; ".join(layer.metadata().rights())

@@ -24,7 +24,8 @@ from qgis.core import (
     QgsVectorLayer,
 )
 
-from . import print_layout, trial_groups
+from . import layer_select, print_layout, trial_groups
+from .layer_select import visible_layers
 from .attitude_field import DEFAULT_SMOOTHNESS, SMOOTHNESS, check_smoothness
 from .boundary_rows import boundary_labels, default_attitude_labels, normalise_rows
 from .errors import ModelInputError
@@ -118,6 +119,7 @@ def _arg(type_, default=None, description="", unit=None, allowed=None):
 _DEM = _arg("layer | id | name | None", None, "入力 DEM。None はパネルで選択中の DEM")
 _EXTENT = _arg("[xmin, ymin, xmax, ymax] | None", None, "対象範囲。None は DEM 全体", unit="CRS の単位（通常 m）")
 _CRS = _arg("str | None", None, "extent の座標系（例 EPSG:6676）。None は DEM の座標系")
+_LAYERS_HELP = "照合順: レイヤ → ID → 名前（一意、大文字小文字は問わない）→ グループ名。"
 _DECL = _arg("float | None", None, "磁気偏角（西偏が正）。補正済みのクリノメータなら 0", unit="deg", allowed="-90..90")
 
 OPERATIONS = {
@@ -256,13 +258,13 @@ OPERATIONS = {
         "summary": "レイヤを EPSG:4326 の GeoJSON か FlatGeobuf に書く。",
         "args": {
             "output_dir": _arg("str", None, "出力フォルダ"),
-            "layers": _arg("[layer | id | name | group name]", None, "グループ名（Basemap、Trial_01_… など）はその中のベクタすべて"),
+            "layers": _arg("[layer | id | name | group name]", None, _LAYERS_HELP + " グループ名はその中のベクタすべて。ラスタは対象外（warnings に件数）"),
             "driver": _arg("str", "GeoJSON", "形式", allowed=["GeoJSON", "FlatGeobuf"]),
         },
         "returns": "paths",
     },
     "export_mbtiles": {
-        "summary": "表示中のレイヤを MBTiles に書く。",
+        "summary": "レイヤを MBTiles に書く。layers を省略すると表示中のレイヤ。",
         "args": {
             "output_path": _arg("str", None, ".mbtiles のパス"),
             "dem": _DEM,
@@ -270,6 +272,7 @@ OPERATIONS = {
             "crs": _CRS,
             "min_zoom": _arg("int | None", None, "最小ズーム", allowed="0..22"),
             "max_zoom": _arg("int | None", None, "最大ズーム", allowed="0..22"),
+            "layers": _arg("[layer | id | name | group name] | None", None, _LAYERS_HELP + " None は表示中のレイヤ、[] はエラー。実行中だけ可視状態を変え、終わると戻す"),
         },
         "returns": "path",
     },
@@ -296,6 +299,7 @@ OPERATIONS = {
             "crs": _CRS,
             "allow_large": _arg("bool", False, f"{print_layout.CONFIRM_ABOVE} 枚を超えても作る"),
             "open_designer": _arg("bool", False, "レイアウトデザイナを開く"),
+            "layers": _arg("[layer | id | name | group name] | None", None, _LAYERS_HELP + " None は表示中のレイヤ、[] はエラー。指定すると地図アイテムに固定（前面から背面はレイヤツリーの順）"),
         },
         "errors": [f"too_many_pages: {print_layout.CONFIRM_ABOVE} 枚超。planned に見積もりを返し、何も作らない"],
     },
@@ -981,42 +985,33 @@ class GeolRouteMapperAPI:
     # ------------------------------------------------------------------
     # Export
     # ------------------------------------------------------------------
-    def _export_layers(self, items):
-        """Vector layers from objects, IDs, names, or group names (all vectors inside)."""
-        project = QgsProject.instance()
-        root = project.layerTreeRoot()
-        selected = {}
-        for item in items:
-            is_layer = isinstance(item, QgsMapLayer) or project.mapLayer(str(item)) is not None
-            group = None if is_layer else root.findGroup(str(item))
-            if group is not None:
-                found = [n.layer() for n in group.findLayers() if n.layer()]
-                if not found:
-                    raise ValueError(f"グループ「{item}」にレイヤがありません。")
-            else:
-                found = [self._find_layer(item)]
-            for layer in found:
-                if isinstance(layer, QgsVectorLayer):
-                    selected[layer.id()] = layer
-        if not selected:
-            raise ValueError("書き出すベクタレイヤがありません。")
-        return list(selected.values())
+    @staticmethod
+    def _picked_layers(items):
+        """Layers for ``items`` (see ``layer_select.resolve_layers``); ``None`` stays ``None``."""
+        if items is None:
+            return None
+        return layer_select.resolve_layers(QgsProject.instance(), items)
 
     @_operation
     def export_vector(self, output_dir, layers, driver="GeoJSON"):
-        if not layers:
-            raise ValueError("書き出すレイヤ（またはグループ名）を layers に渡してください。")
         if driver not in ("GeoJSON", "FlatGeobuf"):
             raise ValueError("driver は 'GeoJSON' か 'FlatGeobuf' です。")
+        picked = layer_select.resolve_layers(QgsProject.instance(), layers)
+        selected, skipped = layer_select.split_by_kind(picked, "vector")
+        if not selected:
+            raise ValueError("書き出せるベクタレイヤがありません（ラスタはベクタ出力の対象外です）。")
         dock = self._dock()
-        selected = self._export_layers(layers)
         paths = export_layers_to_vector(
             selected, output_dir, driver_name=driver, stratum_names=dock._stratum_names(selected)
         )
-        return {"paths": list(paths), "count": len(paths), "driver": driver}
+        warnings = [f"ベクタ以外のレイヤ {skipped} 件は対象外にしました。"] if skipped else []
+        return {"paths": list(paths), "count": len(paths), "driver": driver, "warnings": warnings}
 
     @_operation
-    def export_mbtiles(self, output_path, dem=None, extent=None, crs=None, min_zoom=None, max_zoom=None):
+    def export_mbtiles(
+        self, output_path, dem=None, extent=None, crs=None, min_zoom=None, max_zoom=None, layers=None
+    ):
+        picked = self._picked_layers(layers)
         dock = self._dock()
         canvas = dock.iface.mapCanvas()
         if extent is not None:
@@ -1033,13 +1028,17 @@ class GeolRouteMapperAPI:
             rect, target_crs = canvas.extent(), canvas.mapSettings().destinationCrs()
         z_min = int(min_zoom) if min_zoom is not None else dock.ex_z_min.value()
         z_max = int(max_zoom) if max_zoom is not None else dock.ex_z_max.value()
-        export_to_mbtiles(output_path, extent=rect, crs=target_crs, min_zoom=z_min, max_zoom=z_max)
-        root = QgsProject.instance().layerTreeRoot()
-        write_mbtiles_attribution(
-            output_path,
-            credits_of([n.layer() for n in root.findLayers() if n.isVisible() and n.layer()]),
+        export_to_mbtiles(
+            output_path, extent=rect, crs=target_crs, min_zoom=z_min, max_zoom=z_max, layers=picked
         )
-        return {"path": output_path, "min_zoom": z_min, "max_zoom": z_max}
+        drawn = picked if picked is not None else visible_layers(QgsProject.instance())
+        write_mbtiles_attribution(output_path, credits_of(drawn))
+        return {
+            "path": output_path,
+            "min_zoom": z_min,
+            "max_zoom": z_max,
+            "layers": [layer.name() for layer in drawn],
+        }
 
     # ------------------------------------------------------------------
     # Print layout
@@ -1095,7 +1094,9 @@ class GeolRouteMapperAPI:
         crs=None,
         allow_large=False,
         open_designer=False,
+        layers=None,
     ):
+        picked = self._picked_layers(layers)
         dock = self._dock()
         plan, area, scale = self._print_plan(dock, paper, landscape, scale, dem, extent, crs)
         if plan["needs_confirmation"] and not allow_large:
@@ -1106,7 +1107,7 @@ class GeolRouteMapperAPI:
                 planned=plan,
             )
         layout = print_layout.create_print_layout(
-            QgsProject.instance(), area[0], area[1], paper, bool(landscape), scale
+            QgsProject.instance(), area[0], area[1], paper, bool(landscape), scale, layers=picked
         )
         if open_designer:
             dock.iface.openLayoutDesigner(layout)
