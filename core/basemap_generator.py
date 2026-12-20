@@ -452,7 +452,7 @@ def build_basemap(
     check_dem(dem)
     folder = folder or outputs_dir(default_trials_dir())
     os.makedirs(folder, exist_ok=True)
-    filled = None
+    source, filled = dem, None  # ``source`` stays the layer the person chose
     if fill_distance:
         used = fill_nodata(dem, fill_distance, output_dir=folder, iface=iface)
         if used is not dem:
@@ -462,4 +462,4 @@ def build_basemap(
         proj_dem = clip_layer(proj_dem, extent)
     result = generate_basemap(proj_dem, options, folder, iface, road_picker)
     remember_basemap_extent(proj_dem)
-    return BasemapRun(result=result, dem=dem, filled_dem=filled, proj_dem=proj_dem)
+    return BasemapRun(result=result, dem=source, filled_dem=filled, proj_dem=proj_dem)

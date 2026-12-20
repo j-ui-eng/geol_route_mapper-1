@@ -84,15 +84,20 @@ def fill_nodata(dem_layer, distance=FILL_DISTANCE_DEFAULT, output_dir=None, ifac
     return layer
 
 
-def add_below(project, layer, source):
-    """Add ``layer`` to ``project`` right under ``source`` in the layer tree (end of the tree if ``source`` is not there)."""
+def add_below(project, layer, source, visible=True):
+    """Add ``layer`` to ``project`` right under ``source`` in the layer tree (end of the tree if ``source`` is not there).
+
+    ``visible=False`` adds it switched off (a derived DEM would otherwise cover the map).
+    """
     project.addMapLayer(layer, False)
     node = project.layerTreeRoot().findLayer(source.id()) if source is not None else None
     if node is None or node.parent() is None:
-        project.layerTreeRoot().addLayer(layer)
-        return
-    parent = node.parent()
-    parent.insertLayer(parent.children().index(node) + 1, layer)
+        added = project.layerTreeRoot().addLayer(layer)
+    else:
+        parent = node.parent()
+        added = parent.insertLayer(parent.children().index(node) + 1, layer)
+    if added is not None:
+        added.setItemVisibilityChecked(visible)
 
 
 def check_dem(dem_layer):

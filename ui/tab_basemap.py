@@ -234,7 +234,7 @@ class BasemapTabMixin:
             )
             result = run.result
             if run.filled_dem is not None:
-                add_below(QgsProject.instance(), run.filled_dem, run.dem)
+                add_below(QgsProject.instance(), run.filled_dem, run.dem, visible=False)
                 self.bm_dem_combo.setLayer(run.filled_dem)
             notify_user(
                 self.iface,

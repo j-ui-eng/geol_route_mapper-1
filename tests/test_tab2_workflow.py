@@ -335,6 +335,10 @@ class AddBelowTest(unittest.TestCase):
         add_below(project, derived, layers[1])
         names = [c.name() for c in project.layerTreeRoot().children()]
         self.assertEqual(names.index("dem_filled"), names.index("dem") + 1)
+        self.assertTrue(project.layerTreeRoot().findLayer(derived.id()).itemVisibilityChecked())  # visible by default
+        hidden = QgsVectorLayer("Point?crs=EPSG:6676", "hidden", "memory")
+        add_below(project, hidden, layers[1], visible=False)
+        self.assertFalse(project.layerTreeRoot().findLayer(hidden.id()).itemVisibilityChecked())
         stray = QgsVectorLayer("Point?crs=EPSG:6676", "stray", "memory")
         add_below(project, stray, None)
         self.assertEqual(project.layerTreeRoot().children()[-1].name(), "stray")

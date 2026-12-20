@@ -501,7 +501,7 @@ class GeolRouteMapperAPI:
                 "filled_dem": _layer_info(layer),
                 "warnings": ["この DEM には NoData 値がないため、変更していません。"],
             }
-        add_below(QgsProject.instance(), filled, layer)
+        add_below(QgsProject.instance(), filled, layer, visible=False)
         dock.dem_combo.setLayer(filled)
         return {"changed": True, "filled_dem": {**_layer_info(filled), "path": filled.source()}}
 
@@ -579,7 +579,7 @@ class GeolRouteMapperAPI:
             folder=outputs_dir(default_trials_dir()),
         )
         if run.filled_dem is not None:
-            add_below(QgsProject.instance(), run.filled_dem, run.dem)
+            add_below(QgsProject.instance(), run.filled_dem, run.dem, visible=False)
             dock.dem_combo.setLayer(run.filled_dem)
         group = QgsProject.instance().layerTreeRoot().findGroup("Basemap")
         layers = [_layer_info(n.layer()) for n in group.findLayers() if n.layer()] if group else []
