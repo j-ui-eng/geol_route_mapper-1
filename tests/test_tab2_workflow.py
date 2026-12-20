@@ -149,5 +149,56 @@ class UnifiedTab2UiTest(unittest.TestCase):
             ask.assert_called_once()
 
 
+class AttitudeModesTest(unittest.TestCase):
+    """The GeoTrail-style input modes and the dialog that uses them."""
+
+    def test_modes_give_the_same_plane(self):
+        from geol_route_mapper.core.outcrop_entry import (
+            MODE_DIPDIR, MODE_JP, MODE_RHR, MODE_TEXT, compose_attitude,
+        )
+
+        texts = [
+            compose_attitude(MODE_JP, {"angle": "30", "side": "W", "dip": "50", "direction": "NE"}),
+            compose_attitude(MODE_RHR, {"strike": "330", "dip": "50"}),
+            compose_attitude(MODE_DIPDIR, {"azimuth": "60", "dip": "50"}),
+            compose_attitude(MODE_TEXT, {"text": "N30W 50NE"}),
+        ]
+        self.assertEqual({parse_attitude_text(t) for t in texts}, {(330.0, 50.0)})
+
+    def test_blank_and_half_filled(self):
+        from geol_route_mapper.core.outcrop_entry import MODE_JP, MODE_RHR, compose_attitude
+
+        self.assertEqual(compose_attitude(MODE_RHR, {}), "")  # a boundary may have none
+        with self.assertRaises(ValueError):
+            compose_attitude(MODE_RHR, {"strike": "30"})
+        with self.assertRaises(ValueError):
+            compose_attitude(MODE_JP, {"angle": "30", "side": "E", "dip": "50"})  # no direction
+        self.assertEqual(
+            compose_attitude(MODE_JP, {"angle": "30", "side": "E", "dip": "0"}), "N30E 0"
+        )
+
+    def test_dialog_offers_only_fitting_directions_and_remembers_mode(self):
+        from geol_route_mapper.ui.outcrop_entry_dialog import OutcropEntryDialog
+
+        memory = EntryMemory()
+        dialog = OutcropEntryDialog(None, memory, ["A", "B", "A/B"], 860.0, "36.0, 138.0")
+        dialog.jp_angle.setText("30")
+        dialog.jp_dip.setText("50")
+        directions = [
+            dialog.jp_dirs.itemAt(i).widget().text()
+            for i in range(dialog.jp_dirs.count())
+            if dialog.jp_dirs.itemAt(i).widget() is not None and hasattr(dialog.jp_dirs.itemAt(i).widget(), "isCheckable")
+        ]
+        self.assertEqual(sorted(directions), ["NW", "SE"])
+        dialog.label.setCurrentText("A")
+        dialog._accept()
+        self.assertIsNone(dialog.entry)  # direction not chosen yet
+        dialog.jp_dirs.itemAt(1).widget().click()
+        dialog._accept()
+        self.assertEqual(dialog.entry["kind"], KIND_ATTITUDE)
+        self.assertEqual(dialog.entry["dip"], 50.0)
+        self.assertEqual(memory.mode, "jp")
+
+
 if __name__ == "__main__":
     unittest.main()

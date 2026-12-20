@@ -91,7 +91,7 @@ class OutcropPickerMixin:
     def _add_clicked_outcrop(self, first, second, z):
         """Ask for the outcrop at ``(first, second)``; add it to the table when accepted."""
         labels = [label for _, label, _ in self._table_units()]
-        where = f"位置: {first}, {second}" + ("" if z is not None else "（DEM が空白: 標高を入力してください）")
+        where = f"{first}, {second}"
         dialog = OutcropEntryDialog(self, self._entry_memory, labels, z, where)
         if dialog.exec_() != QDialog.Accepted:
             return

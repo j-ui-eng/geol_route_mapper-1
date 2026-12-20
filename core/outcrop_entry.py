@@ -47,7 +47,7 @@ def describe_attitude(text):
         strike, dip = parse_attitude_text(text)
     except ValueError as exc:
         return False, str(exc)
-    return True, f"走向 {strike:g}°、傾斜 {dip:g}°（測定値として保存。計算時に偏角を補正）"
+    return True, f"走向 {strike:g}°、傾斜 {dip:g}°（測定値のまま保存。偏角は計算時に補正）"
 
 
 def check_elevation(z):
@@ -114,6 +114,7 @@ class EntryMemory:
     def __init__(self):
         self.kind = KIND_ATTITUDE
         self.label = ""
+        self.mode = MODE_JP  # the attitude input mode of the last entry
 
     def remember(self, entry):
         self.kind, self.label = entry["kind"], entry["label"]
@@ -122,3 +123,46 @@ class EntryMemory:
 def can_be_reference(record):
     """True for a row a plane can be drawn from: it has a strike and a dip (any kind)."""
     return record.get("strike") is not None and record.get("dip") is not None
+
+
+# ---------------------------------------------------------------------------
+# Attitude input modes (as in GeoTrail: Japanese N-E/W, right-hand rule, dip direction)
+# ---------------------------------------------------------------------------
+MODE_JP, MODE_RHR, MODE_DIPDIR, MODE_TEXT = "jp", "rhr", "dipdir", "text"
+
+
+def _number(text, name):
+    try:
+        value = float(unicodedata.normalize("NFKC", str(text)).strip())
+    except ValueError:
+        raise ValueError(f"{name}は数値で入力してください。") from None
+    if not math.isfinite(value):
+        raise ValueError(f"{name}は有限の数値で入力してください。")
+    return value
+
+
+def compose_attitude(mode, values):
+    """Text that ``parse_attitude_text`` reads, from the fields of one input mode.
+
+    ``values`` keys by mode: ``jp`` angle, side, dip, direction; ``rhr`` strike, dip;
+    ``dipdir`` azimuth, dip; ``text`` text. Everything blank gives ``""`` (a boundary may
+    have no attitude); a half-filled mode raises ``ValueError``.
+    """
+    if mode == MODE_TEXT:
+        return str(values.get("text", "")).strip()
+    first_key = {MODE_JP: "angle", MODE_RHR: "strike", MODE_DIPDIR: "azimuth"}[mode]
+    first, dip = str(values.get(first_key, "")).strip(), str(values.get("dip", "")).strip()
+    if not first and not dip:
+        return ""
+    if not (first and dip):
+        raise ValueError("向きと傾斜の両方を入力してください。")
+    dip_value = _number(dip, "傾斜")
+    if mode == MODE_RHR:
+        return f"{_number(first, '走向'):g} {dip_value:g}"
+    if mode == MODE_DIPDIR:
+        return f"{(_number(first, '傾斜方位') - 90.0) % 360.0:g} {dip_value:g}"
+    angle, side = _number(first, "走向"), values.get("side", "E")
+    direction = values.get("direction", "")
+    if dip_value > 0 and not direction:
+        raise ValueError("傾斜方向を選んでください。")
+    return f"N{angle:g}{side} {dip_value:g}{direction if dip_value > 0 else ''}"
