@@ -57,8 +57,8 @@ def style_stratum_contours(layer):
     major = step * INDEX_EVERY
     root = QgsRuleBasedRenderer.Rule(None)
     for label, expression, colour, width in (
-        (f"指標線（{major:g} m ごと）", _is_index(major), CONTOUR_COLOUR, "0.4"),
-        (f"地層等高線（{step:g} m）", "ELSE", "#B98FCB", "0.15"),
+        (f"Index contour ({major:g} m)", _is_index(major), CONTOUR_COLOUR, "0.4"),
+        (f"Stratum contour ({step:g} m)", "ELSE", "#B98FCB", "0.15"),
     ):
         symbol = QgsLineSymbol.createSimple({"color": colour, "width": width})
         root.appendChild(QgsRuleBasedRenderer.Rule(symbol, 0, 0, expression, label))

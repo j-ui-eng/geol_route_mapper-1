@@ -146,13 +146,13 @@ def _attitude_renderer(units=()):
     """Flagged readings (orange) first, then boundary readings (black), then one rule per unit."""
     root = QgsRuleBasedRenderer.Rule(None)
     rules = [
-        ("外れ値・向きミス疑い", f'"flag" <> \'{FLAG_OK}\'', COLOUR_FLAGGED, 0.8),
+        ("Flagged (outlier / direction)", f'"flag" <> \'{FLAG_OK}\'', COLOUR_FLAGGED, 0.8),
         # Rules are all drawn when they match, so each one excludes the flagged readings.
-        ("境界露頭", f'"kind" = \'{KIND_TEXT["boundary"]}\' AND "flag" = \'{FLAG_OK}\'', COLOUR_BOUNDARY, 0.8),
+        ("Boundary outcrop", f'"kind" = \'{KIND_TEXT["boundary"]}\' AND "flag" = \'{FLAG_OK}\'', COLOUR_BOUNDARY, 0.8),
     ]
     for unit in sorted({u for u in units if "/" not in u}):  # boundary readings have their own rule
-        rules.append((f"姿勢 {unit}", f'"unit" = {_quoted(unit)} AND "kind" <> \'{KIND_TEXT["boundary"]}\' AND "flag" = \'{FLAG_OK}\'', label_colour(unit), 0.5))
-    rules.append(("その他の姿勢", "ELSE", COLOUR_UNIT, 0.5))
+        rules.append((f"Attitude {unit}", f'"unit" = {_quoted(unit)} AND "kind" <> \'{KIND_TEXT["boundary"]}\' AND "flag" = \'{FLAG_OK}\'', label_colour(unit), 0.5))
+    rules.append(("Other attitudes", "ELSE", COLOUR_UNIT, 0.5))
     for label, expression, colour, width in rules:
         root.appendChild(QgsRuleBasedRenderer.Rule(_attitude_symbol(colour, width), 0, 0, expression, label))
     return QgsRuleBasedRenderer(root)
@@ -271,12 +271,12 @@ def style_input_layer(layer):
     root = QgsRuleBasedRenderer.Rule(None)
     boundary = "\"kind\" IN ('boundary', '境界')"
     labels = sorted({str(v) for v in layer.uniqueValues(layer.fields().indexFromName("label")) if v})
-    rules = [("境界露頭", boundary, COLOUR_BOUNDARY, 0.8)]
+    rules = [("Boundary outcrop", boundary, COLOUR_BOUNDARY, 0.8)]
     rules += [
-        (f"姿勢 {label}", f'"label" = {_quoted(label)} AND NOT ({boundary})', label_colour(label), 0.5)
+        (f"Attitude {label}", f'"label" = {_quoted(label)} AND NOT ({boundary})', label_colour(label), 0.5)
         for label in labels if "/" not in label
     ]
-    rules.append(("その他の姿勢", "ELSE", COLOUR_UNIT, 0.5))
+    rules.append(("Other attitudes", "ELSE", COLOUR_UNIT, 0.5))
     for label, expression, colour, width in rules:
         root.appendChild(QgsRuleBasedRenderer.Rule(_attitude_symbol(colour, width), 0, 0, expression, label))
     layer.setRenderer(QgsRuleBasedRenderer(root))

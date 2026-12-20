@@ -313,7 +313,7 @@ class TrialLineStyleTest(unittest.TestCase):
         self.assertEqual(contour_step(lines), 20.0)
         style_stratum_contours(lines)
         self.assertEqual([r.label() for r in lines.renderer().rootRule().children()],
-                         ["指標線（100 m ごと）", "地層等高線（20 m）"])
+                         ["Index contour (100 m)", "Stratum contour (20 m)"])
         self.assertTrue(lines.labelsEnabled())
 
         boundary = QgsVectorLayer("LineString?crs=EPSG:6676", "b", "memory")

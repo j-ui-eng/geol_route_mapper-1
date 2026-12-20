@@ -667,7 +667,7 @@ class BoundaryApiTest(ApiTestCase):
         self.assertEqual(by_no[3]["flag"], "正常")
         self.assertEqual(by_no[1]["label"], "A/B 20°")
         rules = layer.renderer().rootRule().children()
-        self.assertEqual([r.label() for r in rules], ["外れ値・向きミス疑い", "境界露頭", "姿勢 A", "姿勢 B", "その他の姿勢"])
+        self.assertEqual([r.label() for r in rules], ["Flagged (outlier / direction)", "Boundary outcrop", "Attitude A", "Attitude B", "Other attitudes"])
         # the unit is told by colour: A blue, B green, a boundary black, a flagged reading orange
         self.assertEqual(
             [r.symbol().color().name().upper() for r in rules],
@@ -680,9 +680,9 @@ class BoundaryApiTest(ApiTestCase):
             context.setFeature(feature)
             drawn = [r.label() for r in rules if r.filterExpression() != "ELSE" and QgsExpression(r.filterExpression()).evaluate(context)]
             if feature["flag"] != "正常":
-                expected = "外れ値・向きミス疑い"
+                expected = "Flagged (outlier / direction)"
             else:
-                expected = "境界露頭" if feature["kind"] == "境界" else f"姿勢 {feature['unit']}"
+                expected = "Boundary outcrop" if feature["kind"] == "境界" else f"Attitude {feature['unit']}"
             self.assertEqual(drawn, [expected], feature["no"])
         # numbers are in the hover text, not drawn on the map
         self.assertFalse(layer.labelsEnabled())
