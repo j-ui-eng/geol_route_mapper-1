@@ -65,6 +65,7 @@ def style_stratum_contours(layer):
     layer.setRenderer(QgsRuleBasedRenderer(root))
     layer.setLabeling(_contour_labeling(major))
     layer.setLabelsEnabled(True)
+    layer.setMapTipTemplate('地層等高線　標高 <b>[% "STRAT_ELEV" %]</b> m')
     return layer
 
 
@@ -79,4 +80,5 @@ def style_boundary(layer):
     """Red line on a white casing, so it reads over any contours."""
     symbol = QgsLineSymbol([_line_layer("#FFFFFF", 1.7), _line_layer(BOUNDARY_COLOUR, 0.85)])
     layer.setRenderer(QgsSingleSymbolRenderer(symbol))
+    layer.setMapTipTemplate('<b>地質境界</b>　[% @layer_name %]<br>長さ [% round($length) %] m')
     return layer

@@ -34,6 +34,7 @@ from ..core.basemap_generator import (
 )
 from ..core.roads import LOCAL_ROAD_FILE_FILTER
 from ..core.dem import (
+    add_below,
     FILL_DISTANCE_DEFAULT,
     FILL_DISTANCE_MAX,
     check_dem,
@@ -233,7 +234,7 @@ class BasemapTabMixin:
             )
             result = run.result
             if run.filled_dem is not None:
-                QgsProject.instance().addMapLayer(run.filled_dem)
+                add_below(QgsProject.instance(), run.filled_dem, run.dem)
                 self.bm_dem_combo.setLayer(run.filled_dem)
             notify_user(
                 self.iface,

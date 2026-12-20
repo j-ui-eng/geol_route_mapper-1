@@ -84,6 +84,17 @@ def fill_nodata(dem_layer, distance=FILL_DISTANCE_DEFAULT, output_dir=None, ifac
     return layer
 
 
+def add_below(project, layer, source):
+    """Add ``layer`` to ``project`` right under ``source`` in the layer tree (end of the tree if ``source`` is not there)."""
+    project.addMapLayer(layer, False)
+    node = project.layerTreeRoot().findLayer(source.id()) if source is not None else None
+    if node is None or node.parent() is None:
+        project.layerTreeRoot().addLayer(layer)
+        return
+    parent = node.parent()
+    parent.insertLayer(parent.children().index(node) + 1, layer)
+
+
 def check_dem(dem_layer):
     """Raise ValueError (Japanese, with the next action) when the DEM cannot be used."""
     if dem_layer is None:

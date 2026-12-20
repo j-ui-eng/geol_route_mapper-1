@@ -158,6 +158,12 @@ def _attitude_renderer(units=()):
     return QgsRuleBasedRenderer(root)
 
 
+OUTCROP_TIP = (
+    '<b>露頭 [% "no" %] 行目</b><br>走向 [% coalesce("strike", \'―\') %]°　傾斜 [% coalesce("dip", \'―\') %]°<br>'
+    '標高 [% round("elev_m", 1) %] m　モデル面 [% coalesce(round("surface_m", 1), \'―\') %] m'
+    '　差 [% coalesce(round("misfit_m", 2), \'―\') %] m'
+)
+
 ATTITUDE_TIP = (
     '<b>[% "unit" %]</b>　[% "kind" %]　[% "no" %] 行目<br>'
     '走向 [% "strike" %]°　傾斜 [% "dip" %]°　標高 [% round("elev_m", 1) %] m<br>'
@@ -227,9 +233,7 @@ def create_outcrop_layer(outcrops, stratum_path, crs, name, grid_strikes=None, m
         misfit = float(z - modeled) if known else None
         if known:
             worst = abs(misfit) if worst is None else max(worst, abs(misfit))
-        label = str(number)
-        if strike is not None:
-            label += f": {strike:.0f}/{dip:.0f}"
+        label = str(number)  # the numbers are in the hover text
         feature = QgsFeature(layer.fields())
         feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(x, y)))
         grid = strike if grid_strikes is None else grid_strikes[number - 1]
@@ -245,6 +249,8 @@ def create_outcrop_layer(outcrops, stratum_path, crs, name, grid_strikes=None, m
     settings.fieldName = "label"
     layer.setLabeling(QgsVectorLayerSimpleLabeling(settings))
     layer.setLabelsEnabled(True)
+    layer.setMapTipTemplate(OUTCROP_TIP)
+    layer.setDisplayExpression('"no"')
     return layer, worst
 
 

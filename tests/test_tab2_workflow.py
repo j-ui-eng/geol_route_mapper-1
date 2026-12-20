@@ -321,5 +321,23 @@ class TrialLineStyleTest(unittest.TestCase):
         self.assertEqual([symbol.symbolLayer(i).color().name().upper() for i in range(2)], ["#FFFFFF", "#D32F2F"])
 
 
+class AddBelowTest(unittest.TestCase):
+    def test_derived_layer_goes_right_under_its_source(self):
+        from qgis.core import QgsProject, QgsVectorLayer
+        from geol_route_mapper.core.dem import add_below
+
+        project = QgsProject()
+        layers = [QgsVectorLayer("Point?crs=EPSG:6676", n, "memory") for n in ("top", "dem", "bottom")]
+        for layer in layers:
+            project.addMapLayer(layer)
+        derived = QgsVectorLayer("Point?crs=EPSG:6676", "dem_filled", "memory")
+        add_below(project, derived, layers[1])
+        names = [c.name() for c in project.layerTreeRoot().children()]
+        self.assertEqual(names.index("dem_filled"), names.index("dem") + 1)
+        stray = QgsVectorLayer("Point?crs=EPSG:6676", "stray", "memory")
+        add_below(project, stray, None)
+        self.assertEqual(project.layerTreeRoot().children()[-1].name(), "stray")
+
+
 if __name__ == "__main__":
     unittest.main()

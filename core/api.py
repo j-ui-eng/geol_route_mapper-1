@@ -38,7 +38,7 @@ from .basemap_generator import (
     BasemapOptions,
     build_basemap,
 )
-from .dem import FILL_DISTANCE_DEFAULT, FILL_DISTANCE_MAX, check_dem, fill_nodata, nodata_value
+from .dem import FILL_DISTANCE_DEFAULT, FILL_DISTANCE_MAX, add_below, check_dem, fill_nodata, nodata_value
 from .exporter import export_layers_to_vector, export_to_mbtiles
 from .geotrail_import import check_schema, import_geotrail_package, read_geotrail_outcrops
 from .outcrop_import import PointFile, guess_fields, read_outcrops, sample_dem, shift_to_table_basis
@@ -501,7 +501,7 @@ class GeolRouteMapperAPI:
                 "filled_dem": _layer_info(layer),
                 "warnings": ["この DEM には NoData 値がないため、変更していません。"],
             }
-        QgsProject.instance().addMapLayer(filled)
+        add_below(QgsProject.instance(), filled, layer)
         dock.dem_combo.setLayer(filled)
         return {"changed": True, "filled_dem": {**_layer_info(filled), "path": filled.source()}}
 
@@ -579,7 +579,7 @@ class GeolRouteMapperAPI:
             folder=outputs_dir(default_trials_dir()),
         )
         if run.filled_dem is not None:
-            QgsProject.instance().addMapLayer(run.filled_dem)
+            add_below(QgsProject.instance(), run.filled_dem, run.dem)
             dock.dem_combo.setLayer(run.filled_dem)
         group = QgsProject.instance().layerTreeRoot().findGroup("Basemap")
         layers = [_layer_info(n.layer()) for n in group.findLayers() if n.layer()] if group else []
