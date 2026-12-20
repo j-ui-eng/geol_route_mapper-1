@@ -60,10 +60,11 @@ def clear_layout(layout):
 
 
 def chip(text, parent, checked=False):
-    """A small checkable button (a "chip")."""
+    """A small checkable button (a "chip"); shown at once, also when added after the dialog opened."""
     button = QPushButton(text, parent)
     button.setCheckable(True)
     button.setChecked(checked)
+    button.show()
     return button
 
 
@@ -150,6 +151,7 @@ class OutcropEntryDialog(QDialog):
             button = QPushButton(text, self)
             button.clicked.connect(lambda _checked, t=text: self.label.setCurrentText(t))
             self.chips.addWidget(button)
+            button.show()
         self.chips.addStretch(1)
         if hasattr(self, "reading"):
             self._show_reading()
@@ -212,6 +214,7 @@ class OutcropEntryDialog(QDialog):
         self.jp_dirs = QHBoxLayout()
         layout.addLayout(self.jp_dirs)
         self.jp_direction = ""
+        self._rebuild_directions()
 
     def _rhr_page(self):
         layout = self._page(MODE_RHR)
@@ -256,7 +259,7 @@ class OutcropEntryDialog(QDialog):
         return "W" if self.jp_sides["W"].isChecked() else "E"
 
     def _rebuild_directions(self):
-        """Offer the two dip directions that fit the strike (and nothing when it is unreadable)."""
+        """The dip direction row: the two sides that fit the strike, or a hint until it is typed."""
         clear_layout(self.jp_dirs)
         try:
             choices = dip_direction_choices(float(self.jp_angle.text()), self._jp_side())
@@ -264,13 +267,20 @@ class OutcropEntryDialog(QDialog):
             choices = []
         if self.jp_direction not in choices:
             self.jp_direction = ""
-        if choices:
-            self.jp_dirs.addWidget(QLabel("傾斜方向", self))
+        self._add_direction_widget(QLabel("傾斜方向", self))
         for text in choices:
             button = chip(text, self, text == self.jp_direction)
             button.clicked.connect(lambda _c, t=text: self._choose_direction(t))
-            self.jp_dirs.addWidget(button)
+            self._add_direction_widget(button)
+        if not choices:
+            hint = QLabel("走向（0–90）を入れると選べます", self)
+            mark_hint(hint)
+            self._add_direction_widget(hint)
         self.jp_dirs.addStretch(1)
+
+    def _add_direction_widget(self, widget):
+        self.jp_dirs.addWidget(widget)
+        widget.show()
 
     def _choose_direction(self, direction):
         self.jp_direction = direction

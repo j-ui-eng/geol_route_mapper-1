@@ -182,6 +182,10 @@ class AttitudeModesTest(unittest.TestCase):
 
         memory = EntryMemory()
         dialog = OutcropEntryDialog(None, memory, ["A", "B", "A/B"], 860.0, "36.0, 138.0")
+        self.assertTrue(any(
+            dialog.jp_dirs.itemAt(i).widget() is not None and "入れると" in getattr(dialog.jp_dirs.itemAt(i).widget(), "text", lambda: "")()
+            for i in range(dialog.jp_dirs.count())
+        ))
         dialog.jp_angle.setText("30")
         dialog.jp_dip.setText("50")
         directions = [
@@ -190,6 +194,16 @@ class AttitudeModesTest(unittest.TestCase):
             if dialog.jp_dirs.itemAt(i).widget() is not None and hasattr(dialog.jp_dirs.itemAt(i).widget(), "isCheckable")
         ]
         self.assertEqual(sorted(directions), ["NW", "SE"])
+        for i in range(dialog.jp_dirs.count()):
+            widget = dialog.jp_dirs.itemAt(i).widget()
+            if widget is not None and hasattr(widget, "isCheckable"):
+                self.assertFalse(widget.isHidden(), widget.text())
+        dialog.kind_buttons["boundary"].click()
+        self.assertTrue(all(
+            not dialog.chips.itemAt(i).widget().isHidden()
+            for i in range(dialog.chips.count()) if dialog.chips.itemAt(i).widget() is not None
+        ))
+        dialog.kind_buttons["attitude"].click()
         dialog.label.setCurrentText("A")
         dialog._accept()
         self.assertIsNone(dialog.entry)  # direction not chosen yet
