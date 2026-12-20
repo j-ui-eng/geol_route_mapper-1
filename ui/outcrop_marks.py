@@ -10,14 +10,17 @@ import math
 from qgis.core import QgsPointXY
 
 from qgis.gui import QgsMapCanvasItem
-from qgis.PyQt.QtCore import QEvent, QObject, QPointF, QRectF
+from qgis.PyQt.QtCore import QEvent, QObject, QPointF, QRectF, Qt
 from qgis.PyQt.QtGui import QColor, QPainter, QPen
 from qgis.PyQt.QtWidgets import QToolTip
 
 from ..core.outcrop_points import label_colour
 
-BAR_PX = 16.0  # strike bar, centred on the point
-TICK_PX = 7.0  # dip tick, towards the dip direction
+# Same millimetres as the Attitudes_ symbol (core/outcrop_points.py), so the two lie on top of each other.
+BAR_MM = 7.0  # strike bar, centred on the point
+TICK_MM = 2.5  # dip tick, from the point towards the dip direction
+DOT_MM = 2.0
+LINE_MM = {"boundary": 0.8, "attitude": 0.5}
 HOVER_PX = 10.0
 
 
@@ -58,25 +61,19 @@ class OutcropMarks(QgsMapCanvasItem):
             self._paint_mark(painter, mark)
 
     def _paint_mark(self, painter, mark):
+        mm = self._canvas.mapSettings().outputDpi() / 25.4  # pixels per millimetre
         centre = self.pixel(mark)
         colour = QColor(label_colour(mark["label"], mark["kind"]))
         if mark["strike"] is not None:
             azimuth = math.radians(mark["strike"] + self._canvas.rotation())
             along = QPointF(math.sin(azimuth), -math.cos(azimuth))
             across = QPointF(-along.y(), along.x())  # to the right of the strike: the dip side
-            painter.setPen(QPen(QColor("#FFFFFF"), 4.0))
-            self._draw_t(painter, centre, along, across)
-            painter.setPen(QPen(colour, 2.0))
-            self._draw_t(painter, centre, along, across)
-        painter.setPen(QPen(QColor("#FFFFFF"), 1.5))
+            painter.setPen(QPen(colour, LINE_MM.get(mark["kind"], 0.5) * mm, Qt.SolidLine, Qt.FlatCap))
+            painter.drawLine(centre - along * (BAR_MM * mm / 2), centre + along * (BAR_MM * mm / 2))
+            painter.drawLine(centre, centre + across * (TICK_MM * mm))
+        painter.setPen(QPen(QColor("#FFFFFF"), 0.3 * mm))
         painter.setBrush(colour)
-        painter.drawEllipse(centre, 3.5, 3.5)
-
-    @staticmethod
-    def _draw_t(painter, centre, along, across):
-        half = BAR_PX / 2
-        painter.drawLine(centre - along * half, centre + along * half)
-        painter.drawLine(centre, centre + across * TICK_PX)
+        painter.drawEllipse(centre, DOT_MM * mm / 2, DOT_MM * mm / 2)
 
 
 class MarkHover(QObject):

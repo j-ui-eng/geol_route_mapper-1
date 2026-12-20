@@ -232,12 +232,12 @@ class InputMarksTest(unittest.TestCase):
         dock._set_row_enabled(2, False)
         marks = dock._entered_marks()
         self.assertEqual([m["label"] for m in marks], ["A", "A/B"])
-        self.assertEqual(marks[0]["strike"], 30.0)
+        self.assertAlmostEqual(marks[0]["strike"], 30.0, delta=1.0)  # grid convergence is small
         self.assertIsNone(marks[1]["strike"])  # a boundary without an attitude is a dot
         self.assertIn("A　姿勢　1 行目", tooltip_text(marks[0]))
         self.assertIn("走向 30°　傾斜 20°", tooltip_text(marks[0]))
         dock.st_declination.setValue(8.0)  # the symbol turns the way the model turns it
-        self.assertAlmostEqual(dock._entered_marks()[0]["strike"], 22.0)
+        self.assertAlmostEqual(dock._entered_marks()[0]["strike"], 22.0, delta=1.0)
 
     def test_style_input_layer_adds_symbol_strike_rules_and_map_tip(self):
         from qgis.core import QgsVectorLayer

@@ -30,6 +30,7 @@ from ..core.coordinates import parse_latlon
 
 SCOPE, KEY = "geol_route_mapper", "inputs"
 from .outcrop_table import PASTE_COLUMNS
+from ..core.azimuth import azimuth_correction
 from ..core.boundary_rows import KIND_ATTITUDE, KIND_TEXT, infer_kind
 from .outcrop_marks import MarkHover, OutcropMarks
 
@@ -434,11 +435,12 @@ class FieldInputMixin:
         if self._cell(row, 3) and self._cell(row, 4):
             strike, dip = parse_attitude(self._cell(row, 3), self._cell(row, 4))
         z = float(self._cell(row, 2)) if self._cell(row, 2) else 0.0
-        west = self.st_declination.value()  # the symbol is turned the way the model turns it
+        # turned the way the model turns it, so the trial's Attitudes_ symbol lies right on top
+        turn = azimuth_correction(self.st_declination.value(), x, y, crs)
         return {
             "x": x, "y": y, "kind": kind, "kind_text": KIND_TEXT[kind], "label": label, "row": row + 1,
             "dip": dip, "z": z, "strike_text": "" if strike is None else f"{strike:g}",
-            "strike": None if strike is None else (strike - west) % 360.0,
+            "strike": None if strike is None else (strike + turn) % 360.0,
         }
 
     def _clear_markers(self):
