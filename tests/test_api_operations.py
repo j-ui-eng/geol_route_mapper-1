@@ -396,6 +396,21 @@ class ModelAndTrialApiTest(ApiTestCase):
             result = self.api.run_planar_model(dem="TestDEM", **{**self.PLANAR, "dip_deg": 90.0})
         self.assert_failed(result, "invalid_argument")
 
+    def test_a_file_path_given_as_layer_points_to_path(self):
+        csv = os.path.join(self.tmp.name, "pts.csv")
+        with open(csv, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write("x,y,strike,dip\n50,50,10,30\n")
+        refused = self.assert_failed(self.api.import_outcrops(csv, dem="TestDEM"), "not_found")
+        self.assertIn("path=", refused["message"])
+        with no_dialogs():
+            self.assert_ok(self.api.import_outcrops(path=csv, dem="TestDEM"))
+
+    def test_a_missing_layer_name_gets_no_path_hint(self):
+        refused = self.assert_failed(self.api.import_outcrops("no_such_layer"), "not_found")
+        self.assertNotIn("path=", refused["message"])
+        missing = os.path.join(self.tmp.name, "absent.csv")  # not a file: no hint either
+        self.assertNotIn("path=", self.assert_failed(self.api.import_outcrops(missing), "not_found")["message"])
+
     def test_import_outcrops_reads_a_point_layer(self):
         points = QgsVectorLayer("Point?crs=EPSG:6676&field=strike:double&field=dip:double", "pts", "memory")
         feats = []

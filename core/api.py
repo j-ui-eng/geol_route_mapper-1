@@ -166,10 +166,10 @@ OPERATIONS = {
         "errors": ["invalid_argument: 間隔・モード", "road_unavailable: on_road_error='error' で道路なし"],
     },
     "import_outcrops": {
-        "summary": "点レイヤまたは点ファイル（CSV / GPKG / GeoJSON / SHP）から露頭（x, y, z, 走向, 傾斜）を読み、露頭テーブルに入れる。layer か path のどちらかを渡す。",
+        "summary": "点レイヤまたは点ファイル（CSV / GPKG / GeoJSON / SHP）から露頭（x, y, z, 走向, 傾斜）を読み、露頭テーブルに入れる。layer（読込済みレイヤ）か path（ファイル）のどちらか一方だけを渡す。",
         "args": {
-            "layer": _arg("layer | id | name | None", None, "点レイヤ。path を使うときは None"),
-            "path": _arg("str | None", None, "点ファイルのパス。CSV は UTF-8（BOM 可）か Shift_JIS を自動判別"),
+            "layer": _arg("layer | id | name | None", None, "読込済みの点レイヤ（オブジェクト・ID・名前）。ファイルのパスは受け付けない（path= を使う）。path と同時には渡せない"),
+            "path": _arg("str | None", None, "点ファイルのパス。layer と同時には渡せない。CSV は UTF-8（BOM 可）か Shift_JIS を自動判別"),
             "crs": _arg("str | None", None, "path の CSV の座標系（例 EPSG:6676）。None は DEM の座標系。GPKG などは自身の座標系"),
             "x_field": _arg("str | None", None, "CSV の X（経度）の列。None は列名から推測"),
             "y_field": _arg("str | None", None, "CSV の Y（緯度）の列。None は列名から推測"),
@@ -695,6 +695,12 @@ class GeolRouteMapperAPI:
         x_field=None,
         y_field=None,
     ):
+        """Fill the outcrop table from a point layer or a point file.
+
+        Give exactly one of ``layer`` (a layer already in the project: object, ID or name) and
+        ``path`` (a CSV / GPKG / GeoJSON / SHP file). A file path given as ``layer`` is not read;
+        it fails with ``not_found`` and a message that points to ``path=``.
+        """
         dock = self._dock()
         if convention not in CONVENTIONS:
             raise ValueError(f"convention は {CONVENTIONS} のどれかです。")
@@ -713,7 +719,15 @@ class GeolRouteMapperAPI:
             "fill_table": fill_table,
         }
         if path is None:
-            return self._import_points(dock, self._find_layer(layer, QgsVectorLayer), dem_layer, target, args)
+            try:
+                points = self._find_layer(layer, QgsVectorLayer)
+            except KeyError as exc:
+                if isinstance(layer, (str, os.PathLike)) and os.path.isfile(layer):
+                    raise KeyError(
+                        f"{exc.args[0]} 「{layer}」はファイルです。ファイルのパスは path= で指定してください（layer= は読込済みのレイヤ用）。"
+                    ) from None
+                raise
+            return self._import_points(dock, points, dem_layer, target, args)
         with PointFile(path, crs or target.authid(), x_field, y_field) as source:
             return self._import_points(dock, source.layer, dem_layer, target, args)
 
