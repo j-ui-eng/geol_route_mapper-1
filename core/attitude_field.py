@@ -362,7 +362,7 @@ def stratum_elevation(anchors, field, x, y, steps=INTEGRATION_STEPS):
 
 POISSON_NODES = 40  # grid nodes along the longer side of the domain
 POISSON_MU = 2500.0  # weight of the anchor constraints (a near-hard constraint)
-POISSON_MARGIN = 0.05  # domain padding, as a share of the longer side
+POISSON_MARGIN = 0.5  # domain padding, as a share of the longer side of the readings' extent
 
 INTEGRATIONS = {"line": "直線積分", "poisson": "Poisson 積分"}
 DEFAULT_INTEGRATION = "line"
@@ -375,76 +375,105 @@ def check_integration(name):
     return name
 
 
-def poisson_elevation(anchors, field, x, y):
-    """Surface elevation at ``(x, y)`` by global least squares on a grid (Poisson integration).
+class PoissonSurface:
+    """Surface by global least squares on a grid (Poisson integration).
 
-    Minimises ``1/2 sum_edges (s_v - s_u - h g(m_e).e)^2 + mu/2 sum_k (c_k.s - z_k)^2``: the
-    grid surface follows the smoothed gradient field everywhere at once, so no path is
-    involved. ``c_k`` are bilinear weights at the anchors. The grid covers the anchors,
-    the readings and the query points; values between nodes are bilinear.
+    Minimises ``1/2 sum_edges (s_v - s_u - h g(m_e).e)^2 + mu/2 sum_k (c_k.s - z_k)^2``:
+    the grid surface follows the smoothed gradient field everywhere at once, so no path is
+    involved. Every residual is a height step in metres. ``c_k`` are bilinear weights at the
+    boundary points. The grid depends on the boundary points and the readings only, never on
+    where the surface is asked for, so every caller gets the same surface. Inside the grid
+    the values are bilinear; outside it the surface continues from the nearest grid point
+    along the smoothed gradient there: ``s(clamp) + g(clamp) . (x - clamp)``.
     """
-    anchors = [tuple(float(v) for v in a[:3]) for a in anchors]
-    x = np.asarray(x, dtype=np.float64).ravel()
-    y = np.asarray(y, dtype=np.float64).ravel()
-    xs_all = np.concatenate([x, field.xy[:, 0], [a[0] for a in anchors]])
-    ys_all = np.concatenate([y, field.xy[:, 1], [a[1] for a in anchors]])
-    x0, x1, y0, y1 = xs_all.min(), xs_all.max(), ys_all.min(), ys_all.max()
-    pad = POISSON_MARGIN * max(x1 - x0, y1 - y0, 1.0)
-    x0, y0, x1, y1 = x0 - pad, y0 - pad, x1 + pad, y1 + pad
-    h = max(x1 - x0, y1 - y0) / (POISSON_NODES - 1)
-    nx = int(math.ceil((x1 - x0) / h)) + 1
-    ny = int(math.ceil((y1 - y0) / h)) + 1
-    index = np.arange(nx * ny).reshape(ny, nx)  # index[i, j]: i along y, j along x
-    gx_nodes = x0 + h * np.arange(nx)
-    gy_nodes = y0 + h * np.arange(ny)
 
-    # horizontal edges (u -> v along +x) and vertical edges (along +y)
-    hu, hv = index[:, :-1].ravel(), index[:, 1:].ravel()
-    hx = np.broadcast_to(gx_nodes[:-1] + 0.5 * h, (ny, nx - 1)).ravel()
-    hy = np.broadcast_to(gy_nodes[:, None], (ny, nx - 1)).ravel()
-    vu, vv = index[:-1, :].ravel(), index[1:, :].ravel()
-    vx = np.broadcast_to(gx_nodes[None, :], (ny - 1, nx)).ravel()
-    vy = np.broadcast_to((gy_nodes[:-1] + 0.5 * h)[:, None], (ny - 1, nx)).ravel()
-    gxh, _ = field.gradient(hx, hy)
-    _, gyv = field.gradient(vx, vy)
-    u = np.concatenate([hu, vu])
-    v = np.concatenate([hv, vv])
-    rhs = h * np.concatenate([gxh, gyv])
+    def __init__(self, anchors, field):
+        anchors = [tuple(float(v) for v in a[:3]) for a in anchors]
+        self.field = field
+        before = field.clamped
+        xs = np.concatenate([field.xy[:, 0], [a[0] for a in anchors]])
+        ys = np.concatenate([field.xy[:, 1], [a[1] for a in anchors]])
+        lo_x, hi_x, lo_y, hi_y = xs.min(), xs.max(), ys.min(), ys.max()
+        floor = max(field.radius or 0.0, RADIUS_FLOOR_M)  # a lone reading still gets a domain
+        margin = max(POISSON_MARGIN * max(hi_x - lo_x, hi_y - lo_y), floor)
+        self.x0, self.y0 = lo_x - margin, lo_y - margin
+        extent_x, extent_y = hi_x - lo_x + 2.0 * margin, hi_y - lo_y + 2.0 * margin
+        h = self.h = max(extent_x, extent_y) / (POISSON_NODES - 1)
+        nx = self.nx = int(math.ceil(extent_x / h - 1e-9)) + 1
+        ny = self.ny = int(math.ceil(extent_y / h - 1e-9)) + 1
+        index = np.arange(nx * ny).reshape(ny, nx)  # index[i, j]: i along y, j along x
+        gx_nodes = self.x0 + h * np.arange(nx)
+        gy_nodes = self.y0 + h * np.arange(ny)
 
-    count = nx * ny
-    lhs = np.zeros((count, count))
-    np.add.at(lhs, (u, u), 1.0)
-    np.add.at(lhs, (v, v), 1.0)
-    np.add.at(lhs, (u, v), -1.0)
-    np.add.at(lhs, (v, u), -1.0)
-    b = np.zeros(count)
-    np.add.at(b, v, rhs)
-    np.add.at(b, u, -rhs)
-    for ax, ay, az in anchors:
-        fx = float(np.clip((ax - x0) / h, 0.0, nx - 1.000001))
-        fy = float(np.clip((ay - y0) / h, 0.0, ny - 1.000001))
-        j, i = int(fx), int(fy)
+        # horizontal edges (u -> v along +x) and vertical edges (along +y)
+        hu, hv = index[:, :-1].ravel(), index[:, 1:].ravel()
+        hx = np.broadcast_to(gx_nodes[:-1] + 0.5 * h, (ny, nx - 1)).ravel()
+        hy = np.broadcast_to(gy_nodes[:, None], (ny, nx - 1)).ravel()
+        vu, vv = index[:-1, :].ravel(), index[1:, :].ravel()
+        vx = np.broadcast_to(gx_nodes[None, :], (ny - 1, nx)).ravel()
+        vy = np.broadcast_to((gy_nodes[:-1] + 0.5 * h)[:, None], (ny - 1, nx)).ravel()
+        gxh, _ = field.gradient(hx, hy)
+        _, gyv = field.gradient(vx, vy)
+        u = np.concatenate([hu, vu])
+        v = np.concatenate([hv, vv])
+        rhs = h * np.concatenate([gxh, gyv])
+
+        count = nx * ny
+        lhs = np.zeros((count, count))
+        np.add.at(lhs, (u, u), 1.0)
+        np.add.at(lhs, (v, v), 1.0)
+        np.add.at(lhs, (u, v), -1.0)
+        np.add.at(lhs, (v, u), -1.0)
+        b = np.zeros(count)
+        np.add.at(b, v, rhs)
+        np.add.at(b, u, -rhs)
+        for ax, ay, az in anchors:
+            fx = float(np.clip((ax - self.x0) / h, 0.0, nx - 1.000001))
+            fy = float(np.clip((ay - self.y0) / h, 0.0, ny - 1.000001))
+            j, i = int(fx), int(fy)
+            tx, ty = fx - j, fy - i
+            nodes = [index[i, j], index[i, j + 1], index[i + 1, j], index[i + 1, j + 1]]
+            weights = np.array([(1 - tx) * (1 - ty), tx * (1 - ty), (1 - tx) * ty, tx * ty])
+            lhs[np.ix_(nodes, nodes)] += POISSON_MU * np.outer(weights, weights)
+            b[nodes] += POISSON_MU * az * weights
+        self.values = np.linalg.solve(lhs, b).reshape(ny, nx)
+        self.solve_clamped = field.clamped - before  # slope cut-backs met while solving
+
+    def bounds(self):
+        """``(x_min, x_max, y_min, y_max)`` of the grid."""
+        return (self.x0, self.x0 + (self.nx - 1) * self.h, self.y0, self.y0 + (self.ny - 1) * self.h)
+
+    def __call__(self, x, y):
+        """Elevation at the points (flat arrays)."""
+        x = np.asarray(x, dtype=np.float64).ravel()
+        y = np.asarray(y, dtype=np.float64).ravel()
+        x_min, x_max, y_min, y_max = self.bounds()
+        cx, cy = np.clip(x, x_min, x_max), np.clip(y, y_min, y_max)
+        fx = np.minimum((cx - self.x0) / self.h, self.nx - 1.000001)
+        fy = np.minimum((cy - self.y0) / self.h, self.ny - 1.000001)
+        j, i = fx.astype(int), fy.astype(int)
         tx, ty = fx - j, fy - i
-        nodes = [index[i, j], index[i, j + 1], index[i + 1, j], index[i + 1, j + 1]]
-        weights = np.array([(1 - tx) * (1 - ty), tx * (1 - ty), (1 - tx) * ty, tx * ty])
-        lhs[np.ix_(nodes, nodes)] += POISSON_MU * np.outer(weights, weights)
-        b[nodes] += POISSON_MU * az * weights
-    surface = np.linalg.solve(lhs, b).reshape(ny, nx)
+        grid = self.values
+        value = (
+            grid[i, j] * (1 - tx) * (1 - ty)
+            + grid[i, j + 1] * tx * (1 - ty)
+            + grid[i + 1, j] * (1 - tx) * ty
+            + grid[i + 1, j + 1] * tx * ty
+        )
+        outside = (cx != x) | (cy != y)
+        if outside.any():
+            gx, gy = self.field.gradient(cx[outside], cy[outside])
+            value[outside] += gx * (x[outside] - cx[outside]) + gy * (y[outside] - cy[outside])
+        return value
 
-    fx = np.clip((x - x0) / h, 0.0, nx - 1.000001)
-    fy = np.clip((y - y0) / h, 0.0, ny - 1.000001)
-    j, i = fx.astype(int), fy.astype(int)
-    tx, ty = fx - j, fy - i
-    return (
-        surface[i, j] * (1 - tx) * (1 - ty)
-        + surface[i, j + 1] * tx * (1 - ty)
-        + surface[i + 1, j] * (1 - tx) * ty
-        + surface[i + 1, j + 1] * tx * ty
-    )
+
+def poisson_elevation(anchors, field, x, y):
+    """One-off Poisson surface at ``(x, y)`` (see ``PoissonSurface``)."""
+    return PoissonSurface(anchors, field)(x, y)
 
 
 def surface_elevation(integration, anchors, field, x, y):
-    """Elevation by the chosen integration (``line`` or ``poisson``)."""
+    """Elevation by the chosen integration (``line`` or ``poisson``), solved afresh."""
     if check_integration(integration) == "poisson":
         return poisson_elevation(anchors, field, x, y)
     return stratum_elevation(anchors, field, x, y)

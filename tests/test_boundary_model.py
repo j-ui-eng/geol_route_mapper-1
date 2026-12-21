@@ -174,6 +174,48 @@ class FieldMathTest(unittest.TestCase):
         poisson = af.poisson_elevation([(200, 200, 500.0)], field, xs, ys)
         self.assertLess(float(np.abs(line - poisson).max()), 5.0)
 
+    def test_poisson_domain_depends_on_the_model_only(self):
+        field = af.AttitudeField([(0, 0, 30, 20), (400, 0, 40, 25), (0, 400, 35, 22)], "smooth")
+        anchors = [(200, 200, 500.0)]
+        first, second = af.PoissonSurface(anchors, field), af.PoissonSurface(anchors, field)
+        self.assertEqual(first.bounds(), second.bounds())
+        np.testing.assert_array_equal(first.values, second.values)
+        xs, ys = np.array([10.0, 250.0, 380.0, 900.0]), np.array([30.0, 100.0, 390.0, -700.0])
+        together = first(xs, ys)
+        alone = np.array([first([x], [y])[0] for x, y in zip(xs, ys)])  # the query set changes nothing
+        np.testing.assert_array_equal(together, alone)
+
+    def test_poisson_domain_does_not_collapse_for_one_reading_or_collinear_readings(self):
+        cases = {
+            "one reading": ([(50, 50, 30, 20)], [(50, 50, 100.0)]),
+            "collinear": ([(0, 0, 30, 20), (100, 0, 30, 20), (300, 0, 30, 20)], [(150, 0, 100.0)]),
+            "same y and a lone anchor": ([(0, 5, 30, 20), (10, 5, 30, 20)], [(5, 5, 100.0)]),
+        }
+        for name, (readings, anchors) in cases.items():
+            surface = af.PoissonSurface(anchors, af.AttitudeField(readings))
+            x_min, x_max, y_min, y_max = surface.bounds()
+            self.assertGreater(x_max - x_min, 0.0, name)
+            self.assertGreater(y_max - y_min, 0.0, name)
+            self.assertGreaterEqual(min(surface.nx, surface.ny), 3, name)
+            self.assertTrue(np.isfinite(surface.values).all(), name)
+            self.assertAlmostEqual(float(surface([anchors[0][0]], [anchors[0][1]])[0]), 100.0, delta=1e-3, msg=name)
+
+    def test_poisson_surface_has_no_step_across_the_domain_edge(self):
+        readings = [(0, 0, 30, 20), (400, 0, 40, 25), (0, 400, 35, 22), (400, 400, 38, 24)]
+        surface = af.PoissonSurface([(200, 200, 500.0)], af.AttitudeField(readings, "smooth"))
+        x_min, x_max, y_min, y_max = surface.bounds()
+        along = np.linspace(y_min, y_max, 50)
+        eps = 1.0e-6
+        for edge in (x_min, x_max):
+            inside = surface(np.full(50, edge + (eps if edge == x_min else -eps)), along)
+            outside = surface(np.full(50, edge + (-eps if edge == x_min else eps)), along)
+            np.testing.assert_allclose(inside, outside, atol=1e-3)
+        # beyond the edge the surface continues at the field's slope, with no jump or fold
+        line_x = np.linspace(x_max - 20.0, x_max + 20.0, 41)
+        values = surface(line_x, np.full(41, 200.0))
+        steps = np.diff(values)
+        self.assertLess(float(np.abs(np.diff(steps)).max()), 0.5 * float(np.abs(steps).max()) + 1.0)
+
     def test_integration_names(self):
         self.assertEqual(af.DEFAULT_INTEGRATION, "line")
         with self.assertRaises(ValueError):
@@ -435,6 +477,32 @@ class ModelTest(unittest.TestCase):
         self.assertNotIn("Poisson", self.model.summary(base))
         with self.assertRaises(ValueError):
             self.model.validate({**base, "integration": "spline"})
+
+    def test_build_and_surface_at_agree_for_poisson_even_without_the_cache(self):
+        from geol_route_mapper.core.models import boundary as boundary_module
+
+        dem = self.path("agree.tif")
+        write_dem(dem, 40, 5.0, lambda x, y: 100.0 + 0.2 * x + 0.1 * y)
+        rows = [
+            row(100, 100, 150, None, None, "boundary", "A/B"),
+            row(40, 160, 120, 35, 20, "attitude", "A"),
+            row(160, 40, 130, 50, 25, "attitude", "B"),
+            row(30, 40, 140, 20, 15, "attitude", "A"),
+            row(170, 150, 125, 60, 22, "attitude", "B"),
+        ]
+        params = {"outcrops": rows, "target_boundary": "A/B", "integration": "poisson"}
+        raster = self.path("agree_out.tif")
+        boundary_module.clear_cache()
+        self.model.build(dem, raster, params)
+        grid = read_raster(raster)
+        cells = [(r, c) for r in range(0, 40, 5) for c in range(1, 40, 6)]
+        points = [(5.0 * (c + 0.5), 200.0 - 5.0 * (r + 0.5)) for r, c in cells]  # pixel centres
+        cached = np.array(self.model.surface_at(params, points))
+        boundary_module.clear_cache()
+        fresh = np.array(self.model.surface_at(params, points))
+        np.testing.assert_array_equal(cached, fresh)
+        pixels = np.array([grid[r, c] for r, c in cells])
+        self.assertLess(float(np.abs(pixels - cached).max()), 0.1)
 
     def test_a_dem_larger_than_the_coarse_grid_is_still_exact_to_the_edges(self):
         dem = self.path("big.tif")

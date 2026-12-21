@@ -17,7 +17,9 @@
         (default True); they are reported either way.
 """
 
+import json
 import math
+from collections import OrderedDict
 from types import SimpleNamespace
 
 import numpy as np
@@ -27,6 +29,7 @@ from ..attitude_field import (
     DEFAULT_SMOOTHNESS,
     SMOOTHNESS,
     AttitudeField,
+    PoissonSurface,
     check_integration,
     check_smoothness,
     outlier_report,
@@ -34,7 +37,7 @@ from ..attitude_field import (
     robust_fit,
     coarse_axes,
     side_check,
-    surface_elevation,
+    stratum_elevation,
     upsample,
 )
 from ..boundary_rows import (
@@ -79,6 +82,15 @@ def boundary_weight(params):
     if not math.isfinite(value) or value <= 0:
         raise ValueError(f"boundary_weight は 0 より大きい有限の数です（入力値: {value}）。")
     return value
+
+
+ANALYSIS_CACHE_SIZE = 8
+_ANALYSES = OrderedDict()
+
+
+def clear_cache():
+    """Forget the solved runs (tests; a run is rebuilt from ``params`` on demand)."""
+    _ANALYSES.clear()
 
 
 def _is_target_boundary(row, target):
@@ -140,6 +152,33 @@ class BoundaryAttitudeModel(StructureModel):
             )
 
     def _analysis(self, params):
+        """The run of ``params``, shared by ``build``, ``surface_at`` and ``diagnose``.
+
+        Keyed by everything in ``params`` (rows with their corrected strikes, labels,
+        smoothness, outlier switch, weight, integration), so equal input gives the same
+        field and the same solved surface; the last few runs are kept.
+        """
+        key = json.dumps(params, sort_keys=True, default=repr)
+        run = _ANALYSES.get(key)
+        if run is None:
+            run = self._compute(params)
+            _ANALYSES[key] = run
+            while len(_ANALYSES) > ANALYSIS_CACHE_SIZE:
+                _ANALYSES.popitem(last=False)
+        else:
+            _ANALYSES.move_to_end(key)
+        return run
+
+    @staticmethod
+    def _elevation(run, x, y):
+        """Elevation of the run's surface at the points, by its integration."""
+        if run.integration == "poisson":
+            if run.surface is None:
+                run.surface = PoissonSurface(run.anchors, run.field)
+            return run.surface(x, y)
+        return stratum_elevation(run.anchors, run.field, x, y)
+
+    def _compute(self, params):
         """Everything a run needs: rows, choice, robust fit, field and anchors."""
         rows, target, labels = _rows_and_choice(params)
         smoothness = params.get("smoothness") or DEFAULT_SMOOTHNESS
@@ -160,6 +199,7 @@ class BoundaryAttitudeModel(StructureModel):
             field=AttitudeField(readings, smoothness, fit.weights),
             anchors=[r[:3] for r in target_rows(rows, target)],
             integration=params.get("integration") or DEFAULT_INTEGRATION,
+            surface=None,
         )
 
     def build(self, dem_path, output_path, params, report=None):
@@ -172,7 +212,11 @@ class BoundaryAttitudeModel(StructureModel):
         uu, vv = np.meshgrid(u, v)
         x = gt[0] + uu * gt[1] + vv * gt[2]
         y = gt[3] + uu * gt[4] + vv * gt[5]
-        coarse = surface_elevation(run.integration, anchors, field, x.ravel(), y.ravel()).reshape(x.shape)
+        if run.integration == "poisson" and run.surface is None:
+            run.surface = PoissonSurface(run.anchors, field)
+        # this run's own slope cut-backs (those met while solving, plus the new ones), not an earlier call's
+        field.clamped = 0 if run.surface is None else run.surface.solve_clamped
+        coarse = self._elevation(run, x.ravel(), y.ravel()).reshape(x.shape)
         _mask_and_write_stratum(output_path, terrain, nodata, gt, proj, upsample(coarse, rows, cols))
         if report is not None:
             report.setdefault("warnings", []).extend(field.warnings())
@@ -181,15 +225,13 @@ class BoundaryAttitudeModel(StructureModel):
 
     def surface_at(self, params, points):
         run = self._analysis(params)
-        return surface_elevation(
-            run.integration, run.anchors, run.field, [p[0] for p in points], [p[1] for p in points]
-        )
+        return self._elevation(run, [p[0] for p in points], [p[1] for p in points])
 
     def diagnose(self, params):
         run = self._analysis(params)
         check = side_check(
             run.rows, run.target, run.labels,
-            lambda xs, ys: surface_elevation(run.integration, run.anchors, run.field, xs, ys),
+            lambda xs, ys: self._elevation(run, xs, ys),
         )
         outliers = outlier_report(run.fit, run.references)
         warnings = outlier_warnings(outliers)  # the clamp note comes from build()
