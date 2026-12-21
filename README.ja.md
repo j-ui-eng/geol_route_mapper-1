@@ -276,7 +276,7 @@ flowchart TD
 - `core/exporter.py` — GeoJSON / FlatGeobuf / MBTiles
 - `core/api.py` — スクリプト用 API。`core/utils.py` — ログ、通知、Processing の解決、UTM 再投影
 - `ui/theme.py` — 見た目の QSS（個別の `setStyleSheet` は使わない）。`ui/outcrop_picker.py`, `ui/outcrop_entry_dialog.py` — 地図クリック入力とそのダイアログ。`ui/data_import_box.py`, `ui/import_dialog.py` — 「データから読込」。`ui/outcrop_marks.py` — 入力中の T 字とホバー。
-- `ui/main_dock.py` — ドックの骨組み。`ui/tab_basemap.py`, `ui/tab_model.py`, `ui/tab_export.py` — 3 つのタブ。`ui/common.py` — 共通の定数。`ui/guide.py` — DEM の手順
+- `ui/main_dock.py` — ドックの骨組み。`ui/tab_basemap.py`, `ui/tab_model.py`, `ui/tab_export.py` — 3 つのタブ。`ui/common.py` — 共通の定数
 - `tests/` — 単体テスト。`reinstall.bat`, `reinstall.ps1` — テスト・配備・ZIP 作成
 
 ## ライセンス

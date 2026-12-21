@@ -94,7 +94,7 @@ This runs the unit tests, deploys the plugin to `%APPDATA%\QGIS\QGIS3\profiles\<
 - `core/outcrop_import.py`, `core/geotrail_import.py`: point and GeoTrail import.
 - `core/exporter.py`: GeoJSON / FlatGeobuf / MBTiles.
 - `core/api.py`: scripting API. `core/utils.py`: logging, notices, Processing resolver, UTM reprojection.
-- `ui/main_dock.py`: dock shell. `ui/tab_basemap.py`, `ui/tab_model.py`, `ui/tab_export.py`: the three tabs. `ui/common.py`: shared constants. `ui/guide.py`: DEM guide.
+- `ui/main_dock.py`: dock shell. `ui/tab_basemap.py`, `ui/tab_model.py`, `ui/tab_export.py`: the three tabs. `ui/common.py`: shared constants.
 - `tests/`: unit tests. `reinstall.bat`, `reinstall.ps1`: test, deploy, and ZIP scripts.
 
 ## License

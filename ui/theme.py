@@ -13,8 +13,6 @@ RADIUS = 4  # px; the only corner radius
 HAIRLINE = "1px solid palette(mid)"
 
 PRIMARY_BUTTON_NAME = "primaryButton"
-HELP_NAME = "helpButton"
-HELP_SIZE = 28  # px; a square
 HINT_NAME = "hint"
 STATUS_NAME = "statusBar"
 
@@ -88,10 +86,6 @@ QPushButton#{PRIMARY_BUTTON_NAME}:disabled {{
     background: palette(mid);
     color: palette(window);
 }}
-QPushButton#{HELP_NAME} {{
-    padding: 0;
-    font-weight: 600;
-}}
 QLabel#{HINT_NAME} {{
     color: palette(placeholder-text);
 }}
@@ -134,13 +128,3 @@ def mark_hint(label):
 def mark_status(label):
     """A one-line state box with a hairline border."""
     label.setObjectName(STATUS_NAME)
-
-
-def mark_help(button, tooltip):
-    """Turn ``button`` into a small square ``?`` that opens a how-to."""
-    button.setText("?")
-    button.setObjectName(HELP_NAME)
-    button.setFixedSize(HELP_SIZE, HELP_SIZE)
-    button.setToolTip(tooltip)
-    button.setAccessibleName(tooltip)
-    button.setCursor(Qt.PointingHandCursor)

@@ -14,8 +14,6 @@ from qgis.PyQt.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QGroupBox,
-    QHBoxLayout,
-    QPushButton,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -45,9 +43,7 @@ from ..core.utils import (
     log_error,
     notify_user,
 )
-from .guide import DemGuideDialog
 from .common import _shrinkable
-from .theme import mark_help
 
 
 class BasemapTabMixin:
@@ -58,14 +54,6 @@ class BasemapTabMixin:
         tab = QWidget()
         vbox = QVBoxLayout(tab)
         vbox.setSpacing(8)
-
-        help_row = QHBoxLayout()
-        help_row.addStretch(1)
-        self.bm_guide_btn = QPushButton(tab)
-        mark_help(self.bm_guide_btn, "使い方 / DEM の追加手順")
-        self.bm_guide_btn.clicked.connect(self._show_dem_guide)
-        help_row.addWidget(self.bm_guide_btn)
-        vbox.addLayout(help_row)
 
         # Step 1: Primary data & extent
         src_box = QGroupBox("1. 対象範囲・データ取得", tab)
@@ -157,9 +145,6 @@ class BasemapTabMixin:
         *corners, authid = stored.split(",", 4)  # a WKT has commas
         selector.set_extent((QgsRectangle(*map(float, corners)), authid))
 
-    def _show_dem_guide(self):
-        DemGuideDialog(self).exec_()
-
     def _dem_usable(self, dem):
         """False (after telling the user what to do) when the DEM is broken or missing."""
         try:
@@ -170,15 +155,8 @@ class BasemapTabMixin:
         return True
 
     def _notify_missing_dem(self):
-        """Tell the user to pick a DEM, with a button that opens the guide."""
-        bar = self.iface.messageBar() if self.iface is not None else None
-        if bar is None:
-            return
-        item = bar.createMessage("GeolRouteMapper", "DEMレイヤを選択してください。")
-        button = QPushButton("DEM の追加方法を見る")
-        button.clicked.connect(self._show_dem_guide)
-        item.layout().addWidget(button)
-        bar.pushWidget(item, Qgis.Warning, 10)
+        """Tell the user to pick a DEM (how to get one is in the README)."""
+        notify_user(self.iface, "GeolRouteMapper", "DEMレイヤを選択してください。", level=Qgis.Warning)
 
     def _pick_local_road_file(self):
         settings = QSettings()
