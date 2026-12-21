@@ -10,9 +10,11 @@ what was done (trial files, ``trial_NN.json``, stay schema 4).
 """
 
 import datetime
+import gc
 import json
 import os
 import re
+import shutil
 import tempfile
 
 import numpy as np
@@ -36,6 +38,11 @@ from .trial_style import style_fault
 from .utils import log_info
 
 COMPOSITION_SCHEMA = 1
+
+
+class CompositionCancelled(Exception):
+    """The ``progress`` callback asked to stop; nothing was added to the project or written."""
+
 LATTICE_MAX = 160  # surfaces are solved on at most this many nodes per side, then interpolated
 OUT_NODATA = -9999.0
 _FILE = re.compile(r"^composition_(\d+)\.json$", re.IGNORECASE)
@@ -432,7 +439,9 @@ def _contact_report(label, contact, result, finite):
     }
 
 
-def run_composition(dem_layer, strat, rows, crs, options, folder, trials_dir, executed_by="ui", save_json=True):
+def run_composition(
+    dem_layer, strat, rows, crs, options, folder, trials_dir, executed_by="ui", save_json=True, progress=None
+):
     """Compose, draw and register one ``Composite_NN`` group; returns a JSON-ready dict.
 
     Args:
@@ -443,9 +452,12 @@ def run_composition(dem_layer, strat, rows, crs, options, folder, trials_dir, ex
         options: ``smoothness``, ``integration``, ``contour_interval``,
             ``declination_west_deg`` and ``azimuth_correction_deg``.
         folder: where the vector layers are saved; ``trials_dir``: where the JSON goes.
+        progress: optional ``progress(done, total, text) -> bool`` called before each contact is
+            drawn; ``False`` stops the run (``CompositionCancelled``) before anything is saved or added.
 
     Raises:
         ValueError: the plan has errors (the messages, one per line).
+        CompositionCancelled: ``progress`` returned False.
     """
     rows = normalise_rows(rows)
     plan, corrected = plan_for(strat, rows, options)
@@ -457,18 +469,26 @@ def run_composition(dem_layer, strat, rows, crs, options, folder, trials_dir, ex
     root = QgsProject.instance().layerTreeRoot()
     index = next_composition_index(trials_dir, trial_groups.all_group_names(root))
     group_name = f"Composite_{index:02d}"
-    outcome = _draw(dem_layer, strat, rows, corrected, crs, options, composed, (terrain, gt, proj), group_name, folder)
+    outcome = _draw(
+        dem_layer, strat, rows, corrected, crs, options, composed, (terrain, gt, proj), group_name, folder, progress
+    )
     record = _record(dem_layer, strat, rows, crs, options, composed, plan, outcome, group_name, index, executed_by)
     path = save_composition_json(record, trials_dir, index) if save_json else None
     return {**outcome["summary"], "group_name": group_name, "composition_path": path, "warnings": record["warnings"]}
 
 
-def _draw(dem_layer, strat, rows, corrected, crs, options, composed, raster, group_name, folder):
+def _draw(dem_layer, strat, rows, corrected, crs, options, composed, raster, group_name, folder, progress=None):
     terrain, gt, proj = raster
     contacts = {c["label"]: c for c in strat["contacts"]}
     work_dir = tempfile.mkdtemp(prefix="geol_comp_")
     per_contact, reports = {}, []
-    for label, result in composed["contacts"].items():
+    total = len(composed["contacts"])
+    for done, (label, result) in enumerate(composed["contacts"].items()):
+        if progress is not None and progress(done, total, f"境界「{label}」を作図中（{done + 1}/{total}）") is False:
+            per_contact.clear()  # the layers hold their files open; drop them before the folder goes
+            gc.collect()
+            shutil.rmtree(work_dir, ignore_errors=True)
+            raise CompositionCancelled("作図を中止しました。何も追加していません。")
         reports.append(_contact_report(label, contacts[label], result, np.isfinite(terrain).sum()))
         if not result["valid"].any():
             composed["warnings"].append(f"境界「{label}」は全域が切断されたため、線がありません。")

@@ -7,7 +7,7 @@ and runs it after one confirmation. The API calls the same methods without any d
 
 from qgis.core import Qgis
 from qgis.PyQt.QtCore import Qt
-from qgis.PyQt.QtWidgets import QApplication, QFileDialog, QMessageBox
+from qgis.PyQt.QtWidgets import QApplication, QFileDialog, QMessageBox, QProgressDialog
 
 from ..core import composition
 from ..core.attitude_field import DEFAULT_INTEGRATION, DEFAULT_SMOOTHNESS
@@ -56,12 +56,13 @@ class CompositionMixin:
         plan, _ = composition.plan_for(strat, rows, options)
         return plan
 
-    def run_composition_for(self, dem, executed_by="ui", save_json=True, **choices):
+    def run_composition_for(self, dem, executed_by="ui", save_json=True, progress=None, **choices):
         """Plan and draw; ``ValueError`` (the messages, one per line) when the plan has errors."""
         proj_dem, strat, rows, options = self.composition_inputs(dem, **choices)
         result = composition.run_composition(
             proj_dem, strat, rows, proj_dem.crs().authid(), options,
             outputs_dir(default_trials_dir()), self._trials_dir(), executed_by=executed_by, save_json=save_json,
+            progress=progress,
         )
         self._last_composition = result
         self.sync_hypothesis_groups()
@@ -110,8 +111,10 @@ class CompositionMixin:
             if not self._confirm_composition(plan):
                 return
             QApplication.setOverrideCursor(Qt.WaitCursor)
-            result = self.run_composition_for(dem)
-            self._announce_composition(result)
+            self._compose_with_progress(dem)
+        except composition.CompositionCancelled as exc:
+            self.st_status.setText(str(exc))
+            notify_user(self.iface, "GeolRouteMapper", str(exc), level=Qgis.Info)
         except Exception as exc:  # noqa: BLE001 - shown to the person, not raised into Qt
             log_error("Composition failed", exc)
             self._highlight_error(exc)
@@ -119,6 +122,33 @@ class CompositionMixin:
         finally:
             while QApplication.overrideCursor() is not None:
                 QApplication.restoreOverrideCursor()
+
+    def _compose_with_progress(self, dem):
+        """Run with a cancellable progress dialog (same thread: nothing in QGIS is touched from another)."""
+        dialog = QProgressDialog("作図を準備中…", "中止", 0, 0, self)
+        dialog.setWindowTitle(TITLE)
+        dialog.setWindowModality(Qt.ApplicationModal)  # also holds the QGIS window while the dialog is up
+        dialog.setMinimumDuration(500)
+
+        def progress(done, total, text):
+            dialog.setMaximum(total)
+            dialog.setValue(done)
+            dialog.setLabelText(text)
+            QApplication.processEvents()
+            return not dialog.wasCanceled()
+
+        buttons = (self.st_compose_btn, self.st_recompose_btn)
+        for button in buttons:  # the dialog is modal only after 0.5 s; until then a second click would re-enter
+            button.setEnabled(False)
+        try:
+            result = self.run_composition_for(dem, progress=progress)
+        finally:
+            for button in buttons:
+                button.setEnabled(True)
+            dialog.reset()  # stops the timer that would show it late
+            dialog.close()
+            dialog.deleteLater()
+        self._announce_composition(result)
 
     def _choose_composition_file(self):
         """The ``composition_NN.json`` the person picks ('' when cancelled); a test overrides this."""
