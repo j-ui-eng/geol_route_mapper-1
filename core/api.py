@@ -24,7 +24,7 @@ from qgis.core import (
     QgsVectorLayer,
 )
 
-from . import layer_select, print_layout, stratigraphy, trial_groups
+from . import composition, layer_select, print_layout, stratigraphy, trial_groups
 from .layer_select import visible_layers
 from .attitude_field import (
     DEFAULT_INTEGRATION,
@@ -268,6 +268,16 @@ OPERATIONS = {
         },
         "returns": "group_name（Composite_NN）、composition_path、layers（作ったレイヤ名）、contacts（label, relation, blocks, eroded_share=切断された面積の割合, band_share=断層帯の割合, outside_hull_share=露頭の外側（外挿）の割合, valid_pixels）、warnings、executed_by='api'",
         "errors": ["invalid_stratigraphy: plan の errors をそのまま返す（errors 配列）。何も作らない"],
+    },
+    "reload_composition": {
+        "summary": "保存した composition_NN.json から、層序・露頭・設定のとおりに Composite_NN グループを描き直す（新しい番号のグループ。composition JSON は増やさない）。露頭表と層序パネルは変えない。試行 JSON は reload_trial。",
+        "args": {
+            "json_path": _arg("str | None", None, "composition_NN.json のパス。None なら composition_number を使う"),
+            "composition_number": _arg("int | None", None, "NN。試行フォルダの composition_NN.json を読む"),
+            "dem": _arg("layer | id | name | None", None, "描く DEM。None は記録と同じ名前のレイヤ、なければ Tab 1 の DEM"),
+        },
+        "returns": "run_stratigraphy_model と同じ（group_name、layers、contacts、warnings、executed_by='api'）。source_group=もとの Composite_NN。DEM の座標系・大きさや切断が記録と違うときは warnings に書く",
+        "errors": ["not_found: JSON がない", "invalid_argument: JSON が壊れている・composition でない・スキーマ違い・必要な項目なし、層序が今の版で受け付けられない、引数の指定が足りない", "invalid_stratigraphy: 描き直しの計画にエラーがある"],
     },
     "list_trials": {"summary": "試行（Trial_NN_*）の一覧、表示中の試行、概要を返す。", "args": {}},
     "select_trial": {
@@ -1130,6 +1140,32 @@ class GeolRouteMapperAPI:
                 "plan_stratigraphy_model() の errors を直してから再実行してください。", errors=plan["errors"],
             )
         result = dock.run_composition_for(dem_layer, executed_by="api", save_json=save_json, **choices)
+        return {**result, "executed_by": "api"}
+
+    @_operation
+    def reload_composition(self, json_path=None, composition_number=None, dem=None):
+        dock = self._dock()
+        if json_path is None:
+            if composition_number is None:
+                raise ValueError("json_path か composition_number のどちらかを渡してください。")
+            json_path = os.path.join(dock._trials_dir(), f"composition_{int(composition_number):02d}.json")
+        if not os.path.isfile(json_path):
+            raise KeyError(f"composition JSON が見つかりません: {json_path}")
+        record = composition.load_composition_json(json_path)
+        if dem is None and isinstance(record["dem"].get("name"), str):
+            named = [
+                layer for layer in QgsProject.instance().mapLayersByName(record["dem"]["name"])
+                if isinstance(layer, QgsRasterLayer)
+            ]
+            dem = named[0] if len(named) == 1 else None
+        dem_layer = self._resolve_dem(dem)
+        plan, _ = composition.plan_for(record["stratigraphy"], record["outcrops"], composition.options_of(record))
+        if plan["errors"]:
+            raise ApiError(
+                "invalid_stratigraphy", "\n".join(plan["errors"]),
+                "記録の層序・露頭に errors があります。JSON を直すか、露頭表で作図し直してください。", errors=plan["errors"],
+            )
+        result = dock.reload_composition_for(dem_layer, json_path, executed_by="api")
         return {**result, "executed_by": "api"}
 
     @_operation

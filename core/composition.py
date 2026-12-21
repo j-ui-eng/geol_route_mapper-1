@@ -18,7 +18,7 @@ import tempfile
 import numpy as np
 from qgis.core import QgsProject
 
-from . import surface_cutting, trial_groups
+from . import stratigraphy, surface_cutting, trial_groups
 from .attitude_field import check_integration, check_smoothness, side_check
 from .azimuth import corrected_params
 from .boundary_rows import DIP, KIND, KIND_ATTITUDE, KIND_BOUNDARY, LABEL, STRIKE, TABLE_ROW, X, Y, Z, has_attitude, normalise_rows
@@ -241,6 +241,126 @@ def save_composition_json(record, trials_dir, index):
         json.dump(record, handle, ensure_ascii=False, indent=2, default=_json_safe)
     log_info(f"Saved composition JSON: {path}")
     return path
+
+
+# ----------------------------------------------------------------------
+# Reading a record back
+# ----------------------------------------------------------------------
+_RECORD_KEYS = ("stratigraphy", "smoothness", "integration", "contour_interval", "outcrops", "dem")
+
+
+def _number(record, key, minimum=None):
+    value = record.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value):
+        raise ValueError(f"composition JSON の「{key}」が数値ではありません。")
+    if minimum is not None and value <= minimum:
+        raise ValueError(f"composition JSON の「{key}」は {minimum} より大きい数にしてください（値: {value}）。")
+    return float(value)
+
+
+def _is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and bool(np.isfinite(value))
+
+
+def _check_dem_entry(dem):
+    if not isinstance(dem, dict) or not isinstance(dem.get("crs"), str) or not dem["crs"]:
+        raise ValueError("composition JSON の「dem」に座標系（crs）がありません。")
+    size = dem.get("size_px")
+    if size is not None and not (isinstance(size, list) and len(size) == 2 and all(isinstance(n, int) for n in size)):
+        raise ValueError("composition JSON の「dem.size_px」は [幅, 高さ]（整数 2 つ）にしてください。")
+
+
+def _check_cuts(cuts):
+    if not isinstance(cuts, list) or not all(
+        isinstance(c, dict) and all(isinstance(c.get(k), str) for k in ("target", "by", "side")) for c in cuts
+    ):
+        raise ValueError("composition JSON の「cuts」は target・by・side（文字列）を持つ項目の並びにしてください。")
+
+
+def _checked_outcrops(rows):
+    """Outcrop rows ``[x, y, z, strike, dip, kind, label]`` with finite numbers; ValueError otherwise."""
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("composition JSON の「outcrops」が空です。")
+    for number, row in enumerate(rows, 1):
+        ok = isinstance(row, (list, tuple)) and len(row) >= 7 and _is_number(row[0]) and _is_number(row[1])
+        ok = ok and all(row[i] is None or _is_number(row[i]) for i in (2, 3, 4)) and all(isinstance(row[i], str) for i in (5, 6))
+        if not ok:
+            raise ValueError(f"composition JSON の「outcrops」{number} 行目を読めません（x, y, z, 走向, 傾斜, 種別, 区分）。")
+    try:
+        return normalise_rows(rows)
+    except Exception as exc:  # noqa: BLE001 - whatever a malformed row raises becomes one Japanese refusal
+        raise ValueError(f"composition JSON の「outcrops」を読めません: {exc}") from None
+
+
+def load_composition_json(json_path):
+    """The record of a ``composition_NN.json``, checked; ValueError (Japanese) when it is unusable.
+
+    Only the fields a redraw needs are checked. The stratigraphy goes through
+    ``stratigraphy.normalise``, so a record with a stratigraphy this version rejects is refused too.
+    """
+    try:
+        with open(json_path, encoding="utf-8") as handle:
+            record = json.load(handle)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ValueError(f"composition JSON を読めません: {json_path}（{exc}）") from None
+    except ValueError as exc:
+        raise ValueError(f"composition JSON が壊れています: {json_path}（{exc}）") from None
+    if not isinstance(record, dict) or record.get("kind") != "composition":
+        raise ValueError(f"層序モデルの記録（composition）ではありません: {json_path}。試行 JSON は reload_trial で読みます。")
+    if record.get("schema_version") != COMPOSITION_SCHEMA:
+        raise ValueError(f"composition JSON のスキーマ {record.get('schema_version')} は読めません（読めるのは {COMPOSITION_SCHEMA}）。")
+    missing = [key for key in _RECORD_KEYS if key not in record]
+    if missing:
+        raise ValueError(f"composition JSON に必要な項目がありません: {'、'.join(missing)}")
+    record["stratigraphy"] = stratigraphy.normalise(record["stratigraphy"])
+    for key in ("smoothness", "integration"):
+        if not isinstance(record[key], str):
+            raise ValueError(f"composition JSON の「{key}」は文字列にしてください。")
+    check_smoothness(record["smoothness"])
+    check_integration(record["integration"])
+    _number(record, "contour_interval", 0)
+    _check_dem_entry(record["dem"])
+    _check_cuts(record.get("cuts", []))
+    record["outcrops"] = _checked_outcrops(record["outcrops"])
+    for key in ("declination_west_deg", "azimuth_correction_deg"):
+        record.setdefault(key, 0.0)
+        _number(record, key)
+    return record
+
+
+def options_of(record):
+    """The options of ``run_composition`` that a record was made with."""
+    return {
+        "smoothness": record["smoothness"], "integration": record["integration"],
+        "contour_interval": float(record["contour_interval"]),
+        "declination_west_deg": float(record["declination_west_deg"]),
+        "azimuth_correction_deg": float(record["azimuth_correction_deg"]),
+    }
+
+
+def _cut_keys(cuts):
+    return sorted((c["target"], c["by"], c["side"]) for c in cuts)
+
+
+def reload_composition(dem_layer, record, crs, folder, trials_dir, executed_by="ui"):
+    """Draw a saved record again as a new ``Composite_NN`` group; no new record is written.
+
+    The stratigraphy, outcrops and options come from ``record`` (from ``load_composition_json``);
+    only the DEM is the one given. The result is that of ``run_composition`` plus warnings when the
+    DEM or the cuts differ from the record.
+    """
+    strat, rows, options = record["stratigraphy"], record["outcrops"], options_of(record)
+    plan, _ = plan_for(strat, rows, options)
+    notes = []
+    if record["dem"]["crs"] != crs:
+        notes.append(f"保存時の座標系（{record['dem']['crs']}）と今の DEM（{crs}）が違います。")
+    size = record["dem"].get("size_px")
+    if size and [dem_layer.width(), dem_layer.height()] != list(size):
+        notes.append(f"保存時の DEM の大きさ {list(size)} px と今の DEM が違います。")
+    if not plan["errors"] and _cut_keys(plan["cuts"]) != _cut_keys(record.get("cuts", [])):
+        notes.append("今の計画の切断が、保存時の切断と違います。")
+    result = run_composition(dem_layer, strat, rows, crs, options, folder, trials_dir, executed_by, save_json=False)
+    return {**result, "warnings": list(dict.fromkeys(notes + result["warnings"])), "source_group": record.get("group_name")}
 
 
 # ----------------------------------------------------------------------

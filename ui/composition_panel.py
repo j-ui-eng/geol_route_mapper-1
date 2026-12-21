@@ -7,7 +7,7 @@ and runs it after one confirmation. The API calls the same methods without any d
 
 from qgis.core import Qgis
 from qgis.PyQt.QtCore import Qt
-from qgis.PyQt.QtWidgets import QApplication, QMessageBox
+from qgis.PyQt.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from ..core import composition
 from ..core.attitude_field import DEFAULT_INTEGRATION, DEFAULT_SMOOTHNESS
@@ -68,6 +68,19 @@ class CompositionMixin:
         self._refresh_export_list()
         return result
 
+    def reload_composition_for(self, dem, json_path, executed_by="ui"):
+        """Draw a saved ``composition_NN.json`` again; ValueError (Japanese) when it is unusable."""
+        record = composition.load_composition_json(json_path)
+        proj_dem = ensure_projected_dem(dem, iface=self.iface)
+        result = composition.reload_composition(
+            proj_dem, record, proj_dem.crs().authid(),
+            outputs_dir(default_trials_dir()), self._trials_dir(), executed_by=executed_by,
+        )
+        self._last_composition = result
+        self.sync_hypothesis_groups()
+        self._refresh_export_list()
+        return result
+
     # Dialogs: separate methods so that a test can answer them.
     def _show_composition_errors(self, errors):
         QMessageBox.warning(self, TITLE, "作図できません。\n\n" + "\n".join(errors))
@@ -103,6 +116,34 @@ class CompositionMixin:
             log_error("Composition failed", exc)
             self._highlight_error(exc)
             notify_user(self.iface, "GeolRouteMapper", f"層序モデルの作図エラー: {exc}", level=Qgis.Critical)
+        finally:
+            while QApplication.overrideCursor() is not None:
+                QApplication.restoreOverrideCursor()
+
+    def _choose_composition_file(self):
+        """The ``composition_NN.json`` the person picks ('' when cancelled); a test overrides this."""
+        path, _ = QFileDialog.getOpenFileName(self, TITLE, self._trials_dir(), "composition (composition_*.json);;JSON (*.json)")
+        return path
+
+    def _on_reload_composition_clicked(self):
+        self._clear_error_highlight()
+        dem = self.st_dem_combo.currentLayer()
+        if dem is None:
+            self._highlight_error("入力DEMを選択してください。")
+            self._notify_missing_dem()
+            return
+        if not self._dem_usable(dem):
+            return
+        path = self._choose_composition_file()
+        if not path:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            self._announce_composition(self.reload_composition_for(dem, path))
+        except Exception as exc:  # noqa: BLE001 - shown to the person, not raised into Qt
+            log_error("Composition reload failed", exc)
+            self._highlight_error(exc)
+            notify_user(self.iface, "GeolRouteMapper", f"作図の再描画エラー: {exc}", level=Qgis.Critical)
         finally:
             while QApplication.overrideCursor() is not None:
                 QApplication.restoreOverrideCursor()

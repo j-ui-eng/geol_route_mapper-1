@@ -102,7 +102,15 @@ class StratigraphyPanelMixin:
             "層序の全境界を 1 回で作図し、不整合と断層で切った結果を Composite_NN グループに入れます。"
         )
         self.st_compose_btn.clicked.connect(self._on_compose_clicked)
-        layout.addWidget(self.st_compose_btn)
+        self.st_recompose_btn = QPushButton("保存した作図を再描画…", box)
+        self.st_recompose_btn.setToolTip(
+            "composition_NN.json を選び、その層序・露頭・設定のとおりに Composite_NN グループを描き直します。露頭表は変えません。"
+        )
+        self.st_recompose_btn.clicked.connect(self._on_reload_composition_clicked)
+        compose_row = QHBoxLayout()
+        compose_row.addWidget(self.st_compose_btn, 1)
+        compose_row.addWidget(self.st_recompose_btn)
+        layout.addLayout(compose_row)
 
         self._strat = strat.load_from_project(QgsProject.instance())
         self._strat_busy = False
