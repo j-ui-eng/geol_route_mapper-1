@@ -285,8 +285,10 @@ OPERATIONS = {
             "dem": _DEM,
             "extent": _EXTENT,
             "crs": _CRS,
+            "overlap_ratio": _arg("float", print_layout.OVERLAP_RATIO, "隣のページと重ねる割合（地図枠の幅・高さに対する比）", allowed="0.0..0.25"),
         },
-        "returns": "rows、cols、pages、needs_confirmation、text。のりしろは 10 mm",
+        "returns": "rows、cols、pages、needs_confirmation、text、overlap_ratio",
+        "errors": ["invalid_argument: overlap_ratio が 0.0..0.25 の外"],
     },
     "create_print_layout": {
         "summary": "複数ページの印刷レイアウトを 1 つ作り、レイアウトマネージャに登録する。",
@@ -297,6 +299,8 @@ OPERATIONS = {
             "dem": _DEM,
             "extent": _EXTENT,
             "crs": _CRS,
+            "overlap_ratio": _arg("float", print_layout.OVERLAP_RATIO, "隣のページと重ねる割合（地図枠の幅・高さに対する比）", allowed="0.0..0.25"),
+            "declination_west_deg": _arg("float | None", None, "北マークの磁気偏角（西偏が正）。None は Tab 2 の現在値", unit="deg", allowed="-90..90"),
             "allow_large": _arg("bool", False, f"{print_layout.CONFIRM_ABOVE} 枚を超えても作る"),
             "open_designer": _arg("bool", False, "レイアウトデザイナを開く"),
             "layers": _arg("[layer | id | name | group name] | None", None, _LAYERS_HELP + " None は表示中のレイヤ、[] はエラー。指定すると地図アイテムに固定（前面から背面はレイヤツリーの順）"),
@@ -1043,13 +1047,14 @@ class GeolRouteMapperAPI:
     # ------------------------------------------------------------------
     # Print layout
     # ------------------------------------------------------------------
-    def _print_plan(self, dock, paper, landscape, scale, dem, extent, crs):
+    def _print_plan(self, dock, paper, landscape, scale, dem, extent, crs, overlap_ratio=print_layout.OVERLAP_RATIO):
         """``(plan dict, area, scale)``; the same arithmetic as the Tab 3 label."""
         if paper not in print_layout.PAPERS:
             raise ValueError(f"paper は {list(print_layout.PAPERS)} のどれかです。")
         scale = int(scale)
         if scale <= 0:
             raise ValueError("scale は 1 以上の整数（縮尺の分母）です。")
+        overlap_ratio = print_layout.check_overlap_ratio(overlap_ratio)
         if dem is not None or dock.dem_combo.currentLayer() is not None:
             dem_layer = self._resolve_dem(dem)
             target = self._to_extent(extent, crs, dem_layer.crs().authid())
@@ -1062,11 +1067,14 @@ class GeolRouteMapperAPI:
         if area is None:
             raise ValueError("印刷する範囲を決められません。dem か extent を渡してください。")
         (x0, y0, x1, y1), metre_crs = area
-        rows, cols = print_layout.plan_pages(x1 - x0, y1 - y0, scale, paper, bool(landscape))
+        rows, cols = print_layout.plan_pages(
+            x1 - x0, y1 - y0, scale, paper, bool(landscape), overlap_ratio=overlap_ratio
+        )
         plan = {
             "paper": paper,
             "landscape": bool(landscape),
             "scale": scale,
+            "overlap_ratio": overlap_ratio,
             "rows": rows,
             "cols": cols,
             "pages": rows * cols,
@@ -1079,8 +1087,19 @@ class GeolRouteMapperAPI:
         return plan, area, scale
 
     @_operation
-    def plan_print_layout(self, paper="A4", landscape=False, scale=5000, dem=None, extent=None, crs=None):
-        plan, _, _ = self._print_plan(self._dock(), paper, landscape, scale, dem, extent, crs)
+    def plan_print_layout(
+        self,
+        paper="A4",
+        landscape=False,
+        scale=5000,
+        dem=None,
+        extent=None,
+        crs=None,
+        overlap_ratio=print_layout.OVERLAP_RATIO,
+    ):
+        plan, _, _ = self._print_plan(
+            self._dock(), paper, landscape, scale, dem, extent, crs, overlap_ratio
+        )
         return plan
 
     @_operation
@@ -1095,10 +1114,17 @@ class GeolRouteMapperAPI:
         allow_large=False,
         open_designer=False,
         layers=None,
+        overlap_ratio=print_layout.OVERLAP_RATIO,
+        declination_west_deg=None,
     ):
         picked = self._picked_layers(layers)
         dock = self._dock()
-        plan, area, scale = self._print_plan(dock, paper, landscape, scale, dem, extent, crs)
+        plan, area, scale = self._print_plan(
+            dock, paper, landscape, scale, dem, extent, crs, overlap_ratio
+        )
+        west = dock.st_declination.value() if declination_west_deg is None else float(declination_west_deg)
+        if not -90.0 <= west <= 90.0:
+            raise ValueError("declination_west_deg は -90 から 90 の範囲です。")
         if plan["needs_confirmation"] and not allow_large:
             raise ApiError(
                 "too_many_pages",
@@ -1107,8 +1133,13 @@ class GeolRouteMapperAPI:
                 planned=plan,
             )
         layout = print_layout.create_print_layout(
-            QgsProject.instance(), area[0], area[1], paper, bool(landscape), scale, layers=picked
+            QgsProject.instance(), area[0], area[1], paper,
+            bool(landscape),
+            scale,
+            layers=picked,
+            overlap_ratio=plan["overlap_ratio"],
+            declination_west_deg=west,
         )
         if open_designer:
             dock.iface.openLayoutDesigner(layout)
-        return {"layout_name": layout.name(), **plan}
+        return {"layout_name": layout.name(), "declination_west_deg": west, **plan}

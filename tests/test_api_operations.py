@@ -285,6 +285,40 @@ class PrintApiTest(ApiTestCase):
         self.plugin.dock_widget.iface.openLayoutDesigner.assert_not_called()
 
 
+class PrintOptionsApiTest(ApiTestCase):
+    def test_overlap_ratio_is_planned_and_range_checked(self):
+        base = self.assert_ok(self.api.plan_print_layout("A4", False, 5000, extent=[0, 0, 1700, 1000], crs="EPSG:6676"))
+        self.assertEqual(base["overlap_ratio"], 0.05)
+        wide = self.assert_ok(
+            self.api.plan_print_layout("A4", False, 5000, extent=[0, 0, 1700, 1000], crs="EPSG:6676", overlap_ratio=0.25)
+        )
+        self.assertGreater(wide["pages"], base["pages"])
+        for bad in (-0.1, 0.3):
+            self.assert_failed(self.api.plan_print_layout("A4", False, 5000, overlap_ratio=bad), "invalid_argument")
+            self.assert_failed(self.api.create_print_layout("A4", False, 5000, overlap_ratio=bad), "invalid_argument")
+        json.dumps(base)
+
+    def test_declination_defaults_to_the_panel_value(self):
+        dock = self.plugin.dock_widget
+        dock.st_declination.setValue(7.5)
+        with no_dialogs():
+            made = self.assert_ok(self.api.create_print_layout("A4", False, 5000, dem="TestDEM"))
+            own = self.assert_ok(self.api.create_print_layout("A4", False, 5000, dem="TestDEM", declination_west_deg=-3.0))
+            self.assert_failed(
+                self.api.create_print_layout("A4", False, 5000, dem="TestDEM", declination_west_deg=120), "invalid_argument"
+            )
+        self.assertEqual(made["declination_west_deg"], 7.5)
+        self.assertEqual(own["declination_west_deg"], -3.0)
+        json.dumps(made)
+
+    def test_describe_lists_the_new_arguments(self):
+        operations = self.assert_ok(self.api.describe())["operations"]
+        for name in ("plan_print_layout", "create_print_layout"):
+            self.assertIn("overlap_ratio", operations[name]["args"])
+        self.assertIn("declination_west_deg", operations["create_print_layout"]["args"])
+        self.assertEqual(operations["create_print_layout"]["args"]["overlap_ratio"]["default"], 0.05)
+
+
 class ModelAndTrialApiTest(ApiTestCase):
     PLANAR = dict(model_name="Api", x0=100.0, y0=100.0, z0=150.0, strike_deg=0.0, dip_deg=30.0, contour_interval=20.0)
 
