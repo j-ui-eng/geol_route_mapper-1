@@ -100,7 +100,7 @@ def make_fit(smoothness, integration, grid=None):
             return exact
         gx, gy = grid
         extent = (float(np.nanmin(gx)), float(np.nanmax(gx)), float(np.nanmin(gy)), float(np.nanmax(gy)))
-        return _Lattice(exact, extent, (min(gx.shape[1], LATTICE_MAX), min(gx.shape[0], LATTICE_MAX)))
+        return _Lattice(exact, extent, (max(2, min(gx.shape[1], LATTICE_MAX)), max(2, min(gx.shape[0], LATTICE_MAX))))
 
     return fit
 
@@ -233,7 +233,7 @@ def next_composition_index(trials_dir, group_names=()):
 
 
 def _json_safe(value):
-    if isinstance(value, (np.floating, np.integer)):
+    if isinstance(value, (np.floating, np.integer, np.bool_)):
         return value.item()
     if isinstance(value, np.ndarray):
         return value.tolist()
@@ -360,7 +360,7 @@ def reload_composition(dem_layer, record, crs, folder, trials_dir, executed_by="
     plan, _ = plan_for(strat, rows, options)
     notes = []
     if record["dem"]["crs"] != crs:
-        notes.append(f"保存時の座標系（{record['dem']['crs']}）と今の DEM（{crs}）が違います。")
+        raise ValueError(f"保存時の座標系（{record['dem']['crs']}）と今の DEM（{crs}）が違います。同じ座標系の DEM を選んでください。")
     size = record["dem"].get("size_px")
     if size and [dem_layer.width(), dem_layer.height()] != list(size):
         notes.append(f"保存時の DEM の大きさ {list(size)} px と今の DEM が違います。")
@@ -473,7 +473,12 @@ def run_composition(
         dem_layer, strat, rows, corrected, crs, options, composed, (terrain, gt, proj), group_name, folder, progress
     )
     record = _record(dem_layer, strat, rows, crs, options, composed, plan, outcome, group_name, index, executed_by)
-    path = save_composition_json(record, trials_dir, index) if save_json else None
+    path = None
+    if save_json:
+        try:
+            path = save_composition_json(record, trials_dir, index)
+        except (OSError, TypeError, ValueError) as exc:  # the group is drawn; say the record is missing instead of failing
+            record["warnings"].append(f"composition_{index:02d}.json を保存できませんでした: {exc}")
     return {**outcome["summary"], "group_name": group_name, "composition_path": path, "warnings": record["warnings"]}
 
 
@@ -482,23 +487,26 @@ def _draw(dem_layer, strat, rows, corrected, crs, options, composed, raster, gro
     contacts = {c["label"]: c for c in strat["contacts"]}
     work_dir = tempfile.mkdtemp(prefix="geol_comp_")
     per_contact, reports = {}, []
-    total = len(composed["contacts"])
-    for done, (label, result) in enumerate(composed["contacts"].items()):
-        if progress is not None and progress(done, total, f"境界「{label}」を作図中（{done + 1}/{total}）") is False:
-            per_contact.clear()  # the layers hold their files open; drop them before the folder goes
-            gc.collect()
-            shutil.rmtree(work_dir, ignore_errors=True)
-            raise CompositionCancelled("作図を中止しました。何も追加していません。")
-        reports.append(_contact_report(label, contacts[label], result, np.isfinite(terrain).sum()))
-        if not result["valid"].any():
-            composed["warnings"].append(f"境界「{label}」は全域が切断されたため、線がありません。")
-            continue
-        per_contact[label] = _contact_layers(
-            label, contacts[label], result, work_dir, group_name, options["contour_interval"],
-            dem_layer.source(), gt, proj,
-        )
-        if not per_contact[label]:
-            composed["warnings"].append(f"境界「{label}」は DEM と交わらないため、線がありません。")
+    try:
+        total = len(composed["contacts"])
+        for done, (label, result) in enumerate(composed["contacts"].items()):
+            if progress is not None and progress(done, total, f"境界「{label}」を作図中（{done + 1}/{total}）") is False:
+                raise CompositionCancelled("作図を中止しました。何も追加していません。")
+            reports.append(_contact_report(label, contacts[label], result, np.isfinite(terrain).sum()))
+            if not result["valid"].any():
+                composed["warnings"].append(f"境界「{label}」は全域が切断されたため、線がありません。")
+                continue
+            per_contact[label] = _contact_layers(
+                label, contacts[label], result, work_dir, group_name, options["contour_interval"],
+                dem_layer.source(), gt, proj,
+            )
+            if not per_contact[label]:
+                composed["warnings"].append(f"境界「{label}」は DEM と交わらないため、線がありません。")
+    except BaseException:
+        per_contact.clear()  # the layers hold their files open; drop them before the folder goes
+        gc.collect()
+        shutil.rmtree(work_dir, ignore_errors=True)
+        raise
     layers = _ordered_layers(per_contact, strat)
     marks = _attitude_layer(rows, corrected, crs, f"Attitudes_{group_name}")
     saved = persist_layers(([marks] if marks else []) + layers, folder, group_name)

@@ -14,6 +14,7 @@ from test_api_operations import no_dialogs  # noqa: E402
 
 from qgis.PyQt.QtWidgets import QApplication  # noqa: E402
 
+from geol_route_mapper.core import composition  # noqa: E402
 from geol_route_mapper.core.composition import CompositionCancelled  # noqa: E402
 from geol_route_mapper.ui import composition_panel  # noqa: E402
 
@@ -67,6 +68,37 @@ class TestProgress(tc.CompositionCase):
         self.assertEqual(len(self.project.mapLayers()), layers)
         self.assertEqual((sorted(os.listdir(self.out)), work_dirs()), (files_before, dirs_before))
         self.assertEqual(sorted(n for n in os.listdir(self.dock._trials_dir()) if n.startswith("composition_")) if os.path.isdir(self.dock._trials_dir()) else [], [])
+
+    def test_any_failure_while_drawing_leaves_no_group_layers_or_temp_folder(self):
+        before = work_dirs()
+        calls = {"n": 0}
+        real = composition._contact_layers
+
+        def second_fails(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise RuntimeError("gdal failed")
+            return real(*args, **kwargs)
+
+        with no_dialogs(), patch.object(composition, "_contact_layers", second_fails):
+            result = self.api.run_stratigraphy_model(dem="FoldDEM", smoothness="local")
+        self.assertEqual((result["ok"], result["error_code"]), (False, "failed"))
+        self.assertEqual((work_dirs(), len(self.project.mapLayers())), (before, self.layers_before))
+        self.assertIsNone(self.project.layerTreeRoot().findGroup("Composite_01"))
+
+    def test_a_record_that_cannot_be_saved_is_a_warning_not_a_failure(self):
+        with no_dialogs(), patch.object(composition, "save_composition_json", side_effect=OSError("disk full")):
+            result = self.assert_ok(self.api.run_stratigraphy_model(dem="FoldDEM", smoothness="local"))
+        self.assertIsNone(result["composition_path"])
+        self.assertTrue(any("disk full" in w for w in result["warnings"]))
+        self.assertIsNotNone(self.project.layerTreeRoot().findGroup("Composite_01"))
+
+    def test_a_dem_one_pixel_wide_does_not_break_the_lattice(self):
+        import numpy as np
+
+        lattice = composition._Lattice(lambda x, y: x + y, (0.0, 1.0, 0.0, 1.0), (max(2, 1), max(2, 1)))
+        self.assertEqual(np.shape(lattice(np.array([0.5]), np.array([0.5]))), (1,))
+
 
     def click(self, cancel_at):
         FakeDialog.cancel_at, FakeDialog.seen = cancel_at, []

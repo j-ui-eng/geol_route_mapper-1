@@ -91,10 +91,11 @@ class TestLoader(unittest.TestCase):
         dem = MagicMock()
         dem.width.return_value, dem.height.return_value = 10, 10
         with patch.object(composition, "run_composition", return_value={"warnings": []}):
-            result = composition.reload_composition(dem, record, "EPSG:6677", self.tmp.name, self.tmp.name)
+            result = composition.reload_composition(dem, record, "EPSG:6676", self.tmp.name, self.tmp.name)
         text = " ".join(result["warnings"])
-        self.assertIn("座標系", text)
         self.assertIn("大きさ", text)
+        with self.assertRaisesRegex(ValueError, "座標系"):  # another CRS would put the outcrops in the wrong place
+            composition.reload_composition(dem, record, "EPSG:6677", self.tmp.name, self.tmp.name)
         self.assertEqual(result["source_group"], "Composite_01")
 
 
