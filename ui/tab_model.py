@@ -35,7 +35,6 @@ from qgis.core import (
     QgsCoordinateTransform,
     QgsPointXY,
     QgsProject,
-    QgsRectangle,
 )
 from qgis.gui import (
     QgsCollapsibleGroupBox,
@@ -83,16 +82,14 @@ from ..core.utils import (
     log_error,
     notify_user,
 )
-from .map_tools import RectangleTool
 from .extra_tools import (
     LABEL_KEY,
     TRIAL_KEY,
     CancelledError,
     run_with_progress,
 )
-from .range_selector import RangeSelector
 from .theme import mark_hint
-from .outcrop_table import COL_ENABLED
+from .outcrop_table import COL_ENABLED, COL_LABEL, COL_X, COL_Y, COL_Z
 from .common import (
     _style_primary,
     COORD_LATLON,
@@ -104,6 +101,8 @@ from .common import (
     _table_rows,
 )
 
+TRIAL_STYLE = {"boundary_color": "#D32F2F", "contour_color": "#7B1FA2"}
+
 
 class ModelTabMixin:
     # ------------------------------------------------------------------
@@ -111,16 +110,44 @@ class ModelTabMixin:
     # ------------------------------------------------------------------
     def _build_structure_tab(self):
         self.st_subtabs = QTabWidget()
+        self.st_subtabs.addTab(self._build_input_scroll(), "入力・作図")
+        self._coord_mode = COORD_LATLON
+        self.st_coord_mode.currentIndexChanged.connect(self._on_coord_mode_changed)
+        self._table_crs = self._model_crs()  # the system the table's X/Y are written in
+        self.st_dem_combo.layerChanged.connect(self._on_dem_changed)
+        self._update_coord_widgets()
+        self.st_subtabs.addTab(self._build_review_scroll(), "仮説比較")
+        return self.st_subtabs
 
-        # Sub-tab 1: Input -> Method -> Output settings
-        create_scroll = QScrollArea(self.st_subtabs)
-        create_scroll.setWidgetResizable(True)
+    def _build_input_scroll(self):
+        """Sub-tab 1: outcrops, then the model, then the output settings."""
+        scroll = QScrollArea(self.st_subtabs)
+        scroll.setWidgetResizable(True)
         tab = QWidget()
         vbox = QVBoxLayout(tab)
         vbox.setSpacing(8)
+        vbox.addWidget(self._build_outcrop_step(tab))
+        vbox.addWidget(self._build_model_step(tab))
+        vbox.addWidget(self._build_range_box(tab))
+        vbox.addStretch(1)
+        scroll.setWidget(tab)
+        return scroll
 
-        # Step 1: Outcrops (declination, map-click entry, the list, reading from data)
-        data_box = QGroupBox("1. 露頭", tab)
+    def _build_review_scroll(self):
+        """Sub-tab 2: the trials made so far, to show, compare, rename and delete."""
+        scroll = QScrollArea(self.st_subtabs)
+        scroll.setWidgetResizable(True)
+        tab = QWidget()
+        vbox = QVBoxLayout(tab)
+        vbox.setSpacing(8)
+        vbox.addWidget(self._build_hypothesis_box(tab))
+        vbox.addStretch(1)
+        scroll.setWidget(tab)
+        return scroll
+
+    def _build_outcrop_step(self, parent):
+        """Step 1: coordinate display, declination, the outcrop list and reading from data."""
+        data_box = QGroupBox("1. 露頭", parent)
         data_layout = QVBoxLayout(data_box)
         data_form = QFormLayout()
 
@@ -145,10 +172,11 @@ class ModelTabMixin:
         data_form.addRow(self.st_coord_label)
         data_layout.addLayout(data_form)
         data_layout.addWidget(self._build_outcrop_list(data_box))
-        vbox.addWidget(data_box)
+        return data_box
 
-        # Step 2: Model (plane from one row, or boundary + surrounding attitudes)
-        method_box = QGroupBox("2. モデル", tab)
+    def _build_model_step(self, parent):
+        """Step 2: the model (plane from one row, or boundary + surrounding attitudes)."""
+        method_box = QGroupBox("2. モデル", parent)
         method_layout = QVBoxLayout(method_box)
         self.st_radio_planar = QRadioButton("平面（基準にする 1 露頭）", method_box)
         self.st_radio_curved = QRadioButton("境界＋周囲姿勢", method_box)
@@ -159,37 +187,11 @@ class ModelTabMixin:
         method_layout.addWidget(self.pl_method_panel)
         self.cv_method_panel = self._build_curved_method_panel(method_box)
         method_layout.addWidget(self.cv_method_panel)
-        vbox.addWidget(method_box)
-
         self.st_radio_planar.toggled.connect(
             lambda checked: self._show_model_page(0 if checked else 1)
         )
         self._show_model_page(1)
-
-        # Step 3: Output settings
-        vbox.addWidget(self._build_range_box(tab))
-        vbox.addStretch(1)
-        create_scroll.setWidget(tab)
-        self.st_subtabs.addTab(create_scroll, "入力・作図")
-
-        self._coord_mode = COORD_LATLON
-        self.st_coord_mode.currentIndexChanged.connect(self._on_coord_mode_changed)
-        self._table_crs = self._model_crs()  # the system the table's X/Y are written in
-        self.st_dem_combo.layerChanged.connect(self._on_dem_changed)
-        self._update_coord_widgets()
-
-        # Sub-tab 2: Post-run hypothesis comparison & cross-section
-        review_scroll = QScrollArea(self.st_subtabs)
-        review_scroll.setWidgetResizable(True)
-        review_tab = QWidget()
-        review_vbox = QVBoxLayout(review_tab)
-        review_vbox.setSpacing(8)
-        review_vbox.addWidget(self._build_hypothesis_box(review_tab))
-        review_vbox.addStretch(1)
-        review_scroll.setWidget(review_tab)
-        self.st_subtabs.addTab(review_scroll, "仮説比較")
-
-        return self.st_subtabs
+        return method_box
 
     @staticmethod
     def _collapsible(title, parent):
@@ -273,45 +275,6 @@ class ModelTabMixin:
         column.addLayout(out_form)
         return outer
 
-    def _make_range(self, title, dem_combo, parent):
-        selector = RangeSelector(
-            title,
-            self.iface,
-            lambda: self._projected_crs(dem_combo.currentLayer()),
-            parent,
-        )
-        selector.pickRequested.connect(self._start_rect_pick)
-        dem_combo.layerChanged.connect(lambda *_: selector.set_extent(selector.extent))
-        return selector
-
-    def _start_rect_pick(self, selector=None):
-        self._end_pick()
-        self._finish_rect_pick()
-        self._rect_target = selector
-        canvas = self.iface.mapCanvas()
-        self._rect_prev_tool = canvas.mapTool()
-        self._rect_tool = RectangleTool(canvas)
-        self._rect_tool.selected.connect(self._on_rect_selected)
-        self._rect_tool.cancelled.connect(self._finish_rect_pick)
-        canvas.setMapTool(self._rect_tool)
-
-    def _on_rect_selected(self, rect):
-        crs = self.iface.mapCanvas().mapSettings().destinationCrs()
-        self._rect_target.set_extent((QgsRectangle(rect), crs_text(crs)))
-        self._finish_rect_pick()
-
-    def _finish_rect_pick(self):
-        tool, self._rect_tool = self._rect_tool, None
-        if tool is None:
-            return
-        canvas = self.iface.mapCanvas()
-        tool.clear()
-        if canvas.mapTool() == tool:
-            if self._rect_prev_tool is not None:
-                canvas.setMapTool(self._rect_prev_tool)
-            else:
-                canvas.unsetMapTool(tool)
-
     def _active_trial_group(self):
         """Name of the hypothesis group currently shown."""
         return self._active_trial
@@ -354,7 +317,7 @@ class ModelTabMixin:
         header = self.cv_table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.Stretch)
         header.setSectionResizeMode(COL_ENABLED, QHeaderView.ResizeToContents)
-        header.moveSection(COL_ENABLED, 7)  # the "use" check box is shown last
+        header.moveSection(COL_ENABLED, COL_LABEL)  # the "use" check box is shown last
         for r in range(self.cv_table.rowCount()):
             self._set_row_enabled(r, True)
         self.cv_table.itemChanged.connect(self._split_table_pair)
@@ -451,7 +414,7 @@ class ModelTabMixin:
         self._table_crs = new
         if self._coord_mode != COORD_PROJECTED or old is None or new is None or old == new:
             return
-        rows = [r for r in range(self.cv_table.rowCount()) if self._cell(r, 0) and self._cell(r, 1)]
+        rows = [r for r in range(self.cv_table.rowCount()) if self._cell(r, COL_X) and self._cell(r, COL_Y)]
         if not rows:
             return
         answer = QMessageBox.question(
@@ -464,15 +427,15 @@ class ModelTabMixin:
             return
         transform = QgsCoordinateTransform(old, new, QgsProject.instance())
         try:
-            points = [(r, transform.transform(QgsPointXY(float(self._cell(r, 0)), float(self._cell(r, 1))))) for r in rows]
+            points = [(r, transform.transform(QgsPointXY(float(self._cell(r, COL_X)), float(self._cell(r, COL_Y))))) for r in rows]
         except Exception as exc:  # a half-typed cell or a failed transform
             notify_user(self.iface, "GeolRouteMapper", f"座標を変換できませんでした: {exc}", level=Qgis.Warning)
             return
         self.cv_table.blockSignals(True)
         try:
             for r, point in points:
-                self.cv_table.setItem(r, 0, QTableWidgetItem(f"{point.x():.2f}"))
-                self.cv_table.setItem(r, 1, QTableWidgetItem(f"{point.y():.2f}"))
+                self.cv_table.setItem(r, COL_X, QTableWidgetItem(f"{point.x():.2f}"))
+                self.cv_table.setItem(r, COL_Y, QTableWidgetItem(f"{point.y():.2f}"))
         finally:
             self.cv_table.blockSignals(False)
         self._on_input_edited()
@@ -484,9 +447,9 @@ class ModelTabMixin:
         if new_mode == old_mode:
             return
         rows = [
-            (r, self._cell(r, 0), self._cell(r, 1))
+            (r, self._cell(r, COL_X), self._cell(r, COL_Y))
             for r in range(self.cv_table.rowCount())
-            if self._cell(r, 0) or self._cell(r, 1)
+            if self._cell(r, COL_X) or self._cell(r, COL_Y)
         ]
         try:
             converted = []
@@ -520,13 +483,13 @@ class ModelTabMixin:
 
     def _split_table_pair(self, item):
         """Spread a pasted "lat, lon" over the two coordinate cells."""
-        if self._coord_mode != COORD_LATLON or item.column() > 1:
+        if self._coord_mode != COORD_LATLON or item.column() > COL_Y:
             return
         pair = split_pair(item.text())
         if pair:
             row = item.row()
-            self.cv_table.setItem(row, 0, QTableWidgetItem(pair[0]))
-            self.cv_table.setItem(row, 1, QTableWidgetItem(pair[1]))
+            self.cv_table.setItem(row, COL_X, QTableWidgetItem(pair[0]))
+            self.cv_table.setItem(row, COL_Y, QTableWidgetItem(pair[1]))
 
     def _fill_elevations(self):
         """Sample the DEM for rows that have a position but no elevation."""
@@ -536,8 +499,8 @@ class ModelTabMixin:
             return
         filled, failed = 0, []
         for row in range(self.cv_table.rowCount()):
-            first, second = self._cell(row, 0), self._cell(row, 1)
-            if not (first and second) or self._cell(row, 2):
+            first, second = self._cell(row, COL_X), self._cell(row, COL_Y)
+            if not (first and second) or self._cell(row, COL_Z):
                 continue
             try:
                 crs = self._require_model_crs()
@@ -551,7 +514,7 @@ class ModelTabMixin:
             if z is None:
                 failed.append(str(row + 1))
                 continue
-            self.cv_table.setItem(row, 2, QTableWidgetItem(f"{z:.2f}"))
+            self.cv_table.setItem(row, COL_Z, QTableWidgetItem(f"{z:.2f}"))
             filled += 1
         message = f"{filled} 点の標高を DEM から入力しました。"
         if failed:
@@ -616,43 +579,69 @@ class ModelTabMixin:
         ``self._last_trial`` holds ``worst_misfit_m`` and ``json_path`` for the caller.
         """
         proj_dem = ensure_projected_dem(dem, iface=self.iface)
-        model = get_model(trial_data["mode"])
         model_name = (trial_data.get("model_name") or "hypothesis").strip()
-        trial_index = next_trial_index(
+        trial_index, group_name = self._next_trial_name(model_name)
+        trial_data = {**reproject_trial(trial_data, proj_dem.crs()), "executed_by": executed_by}
+        # Trials saved before this correction existed are redrawn unchanged.
+        params = corrected_params(
+            trial_data["mode"], trial_data["params"], trial_data.get("azimuth_correction_deg", 0.0)
+        )
+        surface = self._build_trial_surface(proj_dem, trial_data, params, group_name)
+        point_layers, worst_misfit, checks = self._build_point_layers(
+            proj_dem, trial_data, params, group_name, surface["stratum_path"]
+        )
+        self._register_trial_group(
+            group_name, model_name, trial_data, params, proj_dem, surface["contours"], point_layers, worst_misfit
+        )
+        self.sync_hypothesis_groups(active_group_name=group_name)
+        json_path = (
+            self._save_trial_record(dem, proj_dem, trial_data, group_name, trial_index) if save_json else None
+        )
+        self._last_trial = {
+            "worst_misfit_m": worst_misfit,
+            "json_path": json_path,
+            "warnings": [*surface["notes"].get("warnings", []), *checks.get("warnings", [])],
+            "side_check": checks.get("side_check"),
+            "outlier_checks": checks.get("outlier_checks"),
+        }
+        return group_name
+
+    def _next_trial_name(self, model_name):
+        """``(number, group name)`` of the next trial, after the saved files and the groups."""
+        index = next_trial_index(
             self._trials_dir(),
             trial_groups.all_group_names(QgsProject.instance().layerTreeRoot()),
         )
-        group_name = f"{self.TRIAL_GROUP_PREFIX}{trial_index:02d}_{model_name}"
+        return index, f"{self.TRIAL_GROUP_PREFIX}{index:02d}_{model_name}"
 
+    def _build_trial_surface(self, proj_dem, trial_data, params, group_name):
+        """Compute the stratum surface; load its contour and boundary layers (not yet in the tree)."""
         work_dir = tempfile.mkdtemp(prefix="geol_hyp_")
         stratum_path = os.path.join(work_dir, f"{safe_stem(group_name)}_stratum.tif")
-        trial_data = {**reproject_trial(trial_data, proj_dem.crs()), "executed_by": executed_by}
-        mode = trial_data["mode"]
-        # Trials saved before this correction existed are redrawn unchanged.
-        p = corrected_params(
-            mode, trial_data["params"], trial_data.get("azimuth_correction_deg", 0.0)
-        )
-
         dem_path = proj_dem.source()
         raw_res, notes = self._compute_stratum(
-            mode, p, dem_path, stratum_path, work_dir, group_name,
+            trial_data["mode"], params, dem_path, stratum_path, work_dir, group_name,
             trial_data.get("contour_interval", 10.0),
         )
-
         self._trial_rasters[group_name] = {
             "dem": dem_path,
             "stratum": stratum_path,
             "crs": crs_text(proj_dem.crs()),
         }
-        res = load_stratum_contour_layers(raw_res, group_name)
+        contours = load_stratum_contour_layers(raw_res, group_name)
         self._no_boundary_note = (
-            "" if res["boundary_layer"].featureCount()
+            "" if contours["boundary_layer"].featureCount()
             else self._no_boundary_message(stratum_path, dem_path)
         )
-        extra_layers = []
+        return {"contours": contours, "notes": notes, "stratum_path": stratum_path}
+
+    def _build_point_layers(self, proj_dem, trial_data, params, group_name, stratum_path):
+        """The ``Attitudes_`` and ``Outcrops_`` layers; returns ``(layers, worst misfit, checks)``."""
+        mode = trial_data["mode"]
+        model = get_model(mode)
+        layers = []
         worst_misfit = None
         outcrops = trial_outcrops(trial_data)
-        boundary = res["boundary_layer"]
         if outcrops:
             # A boundary trial draws its attitudes on the Attitudes_ layer; points only here.
             bare = mode == "boundary"
@@ -661,22 +650,28 @@ class ModelTabMixin:
                 stratum_path,
                 proj_dem.crs(),
                 f"Outcrops_{group_name}",
-                modeled=model.surface_at(p, outcrops),
+                modeled=model.surface_at(params, outcrops),
             )
-            extra_layers.insert(0, outcrop_layer)
-        checks = model.diagnose(p)
-        attitudes = trial_attitudes(trial_data, p)
+            layers.insert(0, outcrop_layer)
+        checks = model.diagnose(params)
+        attitudes = trial_attitudes(trial_data, params)
         if attitudes:
-            extra_layers.insert(
+            layers.insert(
                 0,
                 create_attitude_layer(
                     attitudes, proj_dem.crs(), f"Attitudes_{group_name}", checks.get("outlier_checks")
                 ),
             )
+        return layers, worst_misfit, checks
+
+    def _register_trial_group(
+        self, group_name, model_name, trial_data, params, proj_dem, contours, point_layers, worst_misfit
+    ):
+        """Save the layers, add the ``Trial_NN_`` group and keep the trial in its properties."""
         saved = {
             layer.name(): layer
             for layer in persist_layers(
-                [res["stratum_contours_layer"], boundary, *extra_layers],
+                [contours["stratum_contours_layer"], contours["boundary_layer"], *point_layers],
                 outputs_dir(default_trials_dir()),
                 group_name,
             )
@@ -697,36 +692,81 @@ class ModelTabMixin:
         )
         # Grid strikes, so that sections can project them.
         group.setCustomProperty(
-            OUTCROPS_KEY, json.dumps(trial_outcrops({**trial_data, "params": p}))
+            OUTCROPS_KEY, json.dumps(trial_outcrops({**trial_data, "params": params}))
         )
-        self.sync_hypothesis_groups(active_group_name=group_name)
+        return group
 
-        json_path = None
-        if save_json:
-            json_path = save_trial_json(
-                {
-                    **trial_data,
-                    "group_name": group_name,
-                    "dem_source": dem.source(),
-                    "crs": crs_text(proj_dem.crs()),
-                },
-                trials_dir=self._trials_dir(),
-                trial_index=trial_index,
-            )
-        self._last_trial = {
-            "worst_misfit_m": worst_misfit,
-            "json_path": json_path,
-            "warnings": [*notes.get("warnings", []), *checks.get("warnings", [])],
-            "side_check": checks.get("side_check"),
-            "outlier_checks": checks.get("outlier_checks"),
-        }
-        return group_name
+    def _save_trial_record(self, dem, proj_dem, trial_data, group_name, trial_index):
+        """Write ``trial_NN.json`` and return its path."""
+        return save_trial_json(
+            {
+                **trial_data,
+                "group_name": group_name,
+                "dem_source": dem.source(),
+                "crs": crs_text(proj_dem.crs()),
+            },
+            trials_dir=self._trials_dir(),
+            trial_index=trial_index,
+        )
 
     def _auto_model_name(self):
         """Trial group name made from the chosen model (no input field)."""
         if self.st_radio_planar.isChecked():
             return trial_groups.auto_model_name("planar")
         return trial_groups.auto_model_name("boundary", self.bd_target.currentText())
+
+    def _planar_trial_data(self, model_name, interval):
+        reference = self._planar_reference()
+        if reference is None:
+            raise ValueError(
+                "平面の基準にする露頭がありません。表に走向・傾斜のある行を入れてください。"
+            )
+        x0, y0, z0, strike_deg, dip_deg = reference
+        return {
+            "model_name": model_name,
+            "mode": "planar",
+            "contour_interval": interval,
+            "params": {"x0": x0, "y0": y0, "z0": z0, "strike_deg": strike_deg, "dip_deg": dip_deg},
+            "style": dict(TRIAL_STYLE),
+        }
+
+    def _boundary_trial_data(self, model_name, interval):
+        return {
+            "model_name": model_name,
+            "mode": "boundary",
+            "contour_interval": interval,
+            "params": {
+                "outcrops": self._read_boundary_outcrops(),
+                "target_boundary": self.bd_target.currentText(),
+                "attitude_labels": self._selected_reference_labels(),
+                "smoothness": self.bd_smoothness.currentData(),
+                "suppress_outliers": self.bd_suppress.isChecked(),
+                "integration": self.bd_integration.currentData(),
+            },
+            "style": dict(TRIAL_STYLE),
+        }
+
+    def _trial_data_from_panel(self):
+        """The trial the panel describes (model, rows, choices, declination), ready to run."""
+        model_name = self._auto_model_name()
+        interval = self.st_contour_interval.value()
+        if self.st_radio_planar.isChecked():
+            trial_data = self._planar_trial_data(model_name, interval)
+        else:
+            trial_data = self._boundary_trial_data(model_name, interval)
+        self._add_latlon(trial_data)
+        self._add_azimuth_correction(trial_data)
+        return trial_data
+
+    def _notify_trial_created(self, group_name):
+        caution = self._no_boundary_note + self._show_run_warnings()
+        notify_user(
+            self.iface,
+            "GeolRouteMapper",
+            f"仮説グループ「{group_name}」を作成・保存しました。" + self._unsaved_note() + caution,
+            level=Qgis.Warning if caution else Qgis.Success,
+            duration=10 if caution else 5,
+        )
 
     def _on_run_structure_model(self):
         self._clear_error_highlight()
@@ -739,55 +779,9 @@ class ModelTabMixin:
             return
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            model_name = self._auto_model_name()
-            c_interval = self.st_contour_interval.value()
-            if self.st_radio_planar.isChecked():
-                reference = self._planar_reference()
-                if reference is None:
-                    raise ValueError(
-                        "平面の基準にする露頭がありません。表に走向・傾斜のある行を入れてください。"
-                    )
-                x0, y0, z0, strike_deg, dip_deg = reference
-                trial_data = {
-                    "model_name": model_name,
-                    "mode": "planar",
-                    "contour_interval": c_interval,
-                    "params": {
-                        "x0": x0,
-                        "y0": y0,
-                        "z0": z0,
-                        "strike_deg": strike_deg,
-                        "dip_deg": dip_deg,
-                    },
-                    "style": {"boundary_color": "#D32F2F", "contour_color": "#7B1FA2"},
-                }
-            else:
-                trial_data = {
-                    "model_name": model_name,
-                    "mode": "boundary",
-                    "contour_interval": c_interval,
-                    "params": {
-                        "outcrops": self._read_boundary_outcrops(),
-                        "target_boundary": self.bd_target.currentText(),
-                        "attitude_labels": self._selected_reference_labels(),
-                        "smoothness": self.bd_smoothness.currentData(),
-                        "suppress_outliers": self.bd_suppress.isChecked(),
-                        "integration": self.bd_integration.currentData(),
-                    },
-                    "style": {"boundary_color": "#D32F2F", "contour_color": "#7B1FA2"},
-                }
-
-            self._add_latlon(trial_data)
-            self._add_azimuth_correction(trial_data)
+            trial_data = self._trial_data_from_panel()
             group_name = self._execute_structure_trial(dem, trial_data, save_json=True)
-            caution = self._no_boundary_note + self._show_run_warnings()
-            notify_user(
-                self.iface,
-                "GeolRouteMapper",
-                f"仮説グループ「{group_name}」を作成・保存しました。" + self._unsaved_note() + caution,
-                level=Qgis.Warning if caution else Qgis.Success,
-                duration=10 if caution else 5,
-            )
+            self._notify_trial_created(group_name)
         except CancelledError as exc:
             notify_user(self.iface, "GeolRouteMapper", str(exc), level=Qgis.Warning)
         except Exception as exc:

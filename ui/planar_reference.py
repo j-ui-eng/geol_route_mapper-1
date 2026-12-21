@@ -6,6 +6,7 @@ from qgis.PyQt.QtWidgets import QComboBox, QMessageBox
 from ..core.boundary_rows import KIND_ATTITUDE, KIND_TEXT, infer_kind
 from ..core.outcrop_entry import can_be_reference
 from .common import _shrinkable
+from .outcrop_table import COL_DIP, COL_KIND, COL_LABEL, COL_STRIKE, VALUE_COLUMNS
 
 NONE_TEXT = "（走向・傾斜のある行がありません）"
 
@@ -26,14 +27,14 @@ class PlanarReferenceMixin:
         """``(row_index, text)`` of each enabled row with a strike and a dip."""
         found = []
         for row in range(self.cv_table.rowCount()):
-            if not (self._row_enabled(row) and self._cell(row, 3) and self._cell(row, 4)):
+            if not (self._row_enabled(row) and self._cell(row, COL_STRIKE) and self._cell(row, COL_DIP)):
                 continue
-            label = self._cell(row, 7)
+            label = self._cell(row, COL_LABEL)
             try:
-                kind = KIND_TEXT.get(infer_kind(self._cell(row, 6), label), "")
+                kind = KIND_TEXT.get(infer_kind(self._cell(row, COL_KIND), label), "")
             except ValueError:
                 kind = ""
-            found.append((row, f"{row + 1} 行目 {kind}{' ' + label if label else ''}  {self._cell(row, 3)}/{self._cell(row, 4)}"))
+            found.append((row, f"{row + 1} 行目 {kind}{' ' + label if label else ''}  {self._cell(row, COL_STRIKE)}/{self._cell(row, COL_DIP)}"))
         return found
 
     def _refresh_reference(self, *_):
@@ -69,7 +70,7 @@ class PlanarReferenceMixin:
         return sum(
             1
             for row in range(self.cv_table.rowCount())
-            if any(self._cell(row, column) for column in range(5))
+            if any(self._cell(row, column) for column in VALUE_COLUMNS)
         )
 
     def _show_planar_trial(self, params, source_crs, policy):

@@ -22,6 +22,7 @@ from ..core.boundary_rows import (
     default_attitude_labels,
     infer_kind,
 )
+from ..core.boundary_rows import KIND as ROW_KIND, LABEL as ROW_LABEL
 from ..core.coordinates import (
     parse_latlon,
 )
@@ -30,11 +31,12 @@ from .common import (
     _is_float,
 )
 
-COL_ENABLED = 5  # the "use" check box
-COL_KIND = 6
-COL_LABEL = 7
+# Columns of the outcrop table, left to right. X and Y are latitude and longitude when the
+# table is shown in latitude/longitude.
+COL_X, COL_Y, COL_Z, COL_STRIKE, COL_DIP, COL_ENABLED, COL_KIND, COL_LABEL = range(8)
+VALUE_COLUMNS = (COL_X, COL_Y, COL_Z, COL_STRIKE, COL_DIP)  # the cells that hold typed numbers
 # Table columns a pasted block fills, left to right (the check box is skipped).
-PASTE_COLUMNS = (0, 1, 2, 3, 4, COL_KIND, COL_LABEL)
+PASTE_COLUMNS = (*VALUE_COLUMNS, COL_KIND, COL_LABEL)
 
 
 class OutcropTableMixin:
@@ -53,7 +55,7 @@ class OutcropTableMixin:
         """Write ``{column: text}`` into the first empty row (or a new one); return its index."""
         table = self.cv_table
         row = next(
-            (r for r in range(table.rowCount()) if not any(self._cell(r, c) for c in range(5))),
+            (r for r in range(table.rowCount()) if not any(self._cell(r, c) for c in VALUE_COLUMNS)),
             table.rowCount(),
         )
         if row == table.rowCount():
@@ -64,17 +66,17 @@ class OutcropTableMixin:
         return row
 
     def _row_enabled(self, row):
-        item = self.cv_table.item(row, 5)
+        item = self.cv_table.item(row, COL_ENABLED)
         if item is None:
             return True
         return item.checkState() != Qt.Unchecked
 
     def _set_row_enabled(self, row, enabled=True):
-        item = self.cv_table.item(row, 5)
+        item = self.cv_table.item(row, COL_ENABLED)
         if item is None:
             item = QTableWidgetItem("")
             item.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
-            self.cv_table.setItem(row, 5, item)
+            self.cv_table.setItem(row, COL_ENABLED, item)
         item.setCheckState(Qt.Checked if enabled else Qt.Unchecked)
 
     def _fill_table(self, rows, source_crs=None):
@@ -89,10 +91,11 @@ class OutcropTableMixin:
             for row in rows:
                 coords = self._coord_texts(row[0], row[1], source_crs)
                 values = ["" if v is None else str(v) for v in row[2:5]]
-                kind = KIND_TEXT.get(row[5], row[5] or "") if len(row) > 5 else ""
-                label = str(row[6] or "") if len(row) > 6 else ""
-                converted.append({0: coords[0], 1: coords[1], 2: values[0], 3: values[1],
-                                  4: values[2], COL_KIND: kind, COL_LABEL: label})
+                kind = KIND_TEXT.get(row[ROW_KIND], row[ROW_KIND] or "") if len(row) > ROW_KIND else ""
+                label = str(row[ROW_LABEL] or "") if len(row) > ROW_LABEL else ""
+                converted.append({COL_X: coords[0], COL_Y: coords[1], COL_Z: values[0],
+                                  COL_STRIKE: values[1], COL_DIP: values[2],
+                                  COL_KIND: kind, COL_LABEL: label})
         self.cv_table.blockSignals(True)  # one refresh at the end, not one per cell
         try:
             self.cv_table.setRowCount(max(3, len(converted)))
@@ -130,42 +133,42 @@ class OutcropTableMixin:
             if not self._row_enabled(r):
                 continue
             texts = []
-            for c in range(5):
+            for c in VALUE_COLUMNS:
                 item = self.cv_table.item(r, c)
                 texts.append(item.text().strip() if item is not None else "")
 
             if all(t == "" for t in texts):
                 continue
 
-            if any(t == "" for t in texts[:3]):
+            if any(t == "" for t in texts[COL_X:COL_Z + 1]):
                 raise ValueError(
                     f"露頭テーブル {r + 1} 行目に未入力の座標 (X, Y, Z) があります。"
                 )
             try:
-                z = float(texts[2])
+                z = float(texts[COL_Z])
                 if self._coord_mode == COORD_LATLON:
                     x, y = self._latlon_to_xy(
-                        *parse_latlon(texts[0], texts[1]), self._require_model_crs()
+                        *parse_latlon(texts[COL_X], texts[COL_Y]), self._require_model_crs()
                     )
                 else:
-                    x, y = float(texts[0]), float(texts[1])
+                    x, y = float(texts[COL_X]), float(texts[COL_Y])
                 if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
                     raise ValueError("有限の数値を入力してください。")
             except ValueError as exc:
                 raise ValueError(f"露頭テーブル {r + 1} 行目の座標: {exc}") from exc
             pts.append((x, y, z))
 
-            has_strike = texts[3] != ""
-            has_dip = texts[4] != ""
+            has_strike = texts[COL_STRIKE] != ""
+            has_dip = texts[COL_DIP] != ""
             strike = dip = None
             if require_attitudes or has_strike or has_dip:
-                combined = has_strike and not has_dip and not _is_float(texts[3])
+                combined = has_strike and not has_dip and not _is_float(texts[COL_STRIKE])
                 if not (combined or (has_strike and has_dip)):
                     raise ValueError(
                         f"露頭テーブル {r + 1} 行目の走向または傾斜が片方のみ未入力です。"
                     )
                 try:
-                    strike, dip = parse_attitude(texts[3], texts[4])
+                    strike, dip = parse_attitude(texts[COL_STRIKE], texts[COL_DIP])
                 except ValueError as exc:
                     raise ValueError(f"露頭テーブル {r + 1} 行目: {exc}") from exc
                 attitudes.append((x, y, z, strike, dip))
@@ -271,7 +274,7 @@ class OutcropTableMixin:
             except ValueError:
                 kind = ""
             if label:
-                units.append((kind, label, self._cell(r, 3) != ""))
+                units.append((kind, label, self._cell(r, COL_STRIKE) != ""))
         return units
 
     def _refresh_boundary_choices(self, *_):

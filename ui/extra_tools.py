@@ -27,6 +27,7 @@ from ..core import trial_groups
 from ..core.azimuth import azimuth_correction, corrected_params
 from ..core.outcrop_points import trial_outcrops
 from ..core.utils import log_error, notify_user
+from .outcrop_table import COL_X
 
 TRIAL_KEY = "geol_route_mapper/trial"
 LABEL_KEY = "geol_route_mapper/label"
@@ -267,7 +268,7 @@ class ExtraToolsMixin:
             self._clear_error_highlight()
             row = int(match.group(1)) - 1
             self.cv_table.selectRow(row)
-            item = self.cv_table.item(row, 0)
+            item = self.cv_table.item(row, COL_X)
             if item is not None:
                 self.cv_table.scrollToItem(item)
             self.cv_table.setFocus()

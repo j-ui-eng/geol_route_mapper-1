@@ -16,6 +16,7 @@ from qgis.PyQt.QtGui import QColor
 from qgis.PyQt.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from ..core.utils import crs_text
+from .map_tools import RectangleTool
 
 WHOLE_DEM_TEXT = "DEM 全体（広い場合は範囲を絞ると高速です）"
 FRAME_COLOUR = QColor(120, 120, 120, 200)
@@ -146,3 +147,50 @@ class RangeSelector(QWidget):
         self._show_state()
         self._show_frame()
         self.changed.emit()
+
+
+class RectanglePickMixin:
+    """Methods of the dock that make range selectors and take the rectangle dragged on the map.
+
+    The dock keeps ``_rect_tool``, ``_rect_prev_tool`` and ``_rect_target`` (the selector
+    that receives the rectangle); only one drag is active at a time.
+    """
+
+    def _make_range(self, title, dem_combo, parent):
+        selector = RangeSelector(
+            title,
+            self.iface,
+            lambda: self._projected_crs(dem_combo.currentLayer()),
+            parent,
+        )
+        selector.pickRequested.connect(self._start_rect_pick)
+        dem_combo.layerChanged.connect(lambda *_: selector.set_extent(selector.extent))
+        return selector
+
+    def _start_rect_pick(self, selector=None):
+        self._end_pick()
+        self._finish_rect_pick()
+        self._rect_target = selector
+        canvas = self.iface.mapCanvas()
+        self._rect_prev_tool = canvas.mapTool()
+        self._rect_tool = RectangleTool(canvas)
+        self._rect_tool.selected.connect(self._on_rect_selected)
+        self._rect_tool.cancelled.connect(self._finish_rect_pick)
+        canvas.setMapTool(self._rect_tool)
+
+    def _on_rect_selected(self, rect):
+        crs = self.iface.mapCanvas().mapSettings().destinationCrs()
+        self._rect_target.set_extent((QgsRectangle(rect), crs_text(crs)))
+        self._finish_rect_pick()
+
+    def _finish_rect_pick(self):
+        tool, self._rect_tool = self._rect_tool, None
+        if tool is None:
+            return
+        canvas = self.iface.mapCanvas()
+        tool.clear()
+        if canvas.mapTool() == tool:
+            if self._rect_prev_tool is not None:
+                canvas.setMapTool(self._rect_prev_tool)
+            else:
+                canvas.unsetMapTool(tool)

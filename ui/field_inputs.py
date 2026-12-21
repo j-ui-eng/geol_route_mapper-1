@@ -29,7 +29,7 @@ from ..core.attitude import (
 from ..core.coordinates import parse_latlon
 
 SCOPE, KEY = "geol_route_mapper", "inputs"
-from .outcrop_table import PASTE_COLUMNS
+from .outcrop_table import COL_DIP, COL_ENABLED, COL_KIND, COL_LABEL, COL_STRIKE, COL_X, COL_Y, COL_Z, PASTE_COLUMNS
 from ..core.azimuth import azimuth_correction
 from ..core.outcrop_points import publish_azimuth_correction, refresh_input_symbols
 from ..core.boundary_rows import KIND_ATTITUDE, KIND_TEXT, infer_kind
@@ -287,7 +287,7 @@ class FieldInputMixin:
             checked_list = state.get("table_checked") or []
             for r, row in enumerate(state["table"]):
                 for c, text in enumerate(row):
-                    if c == 5:
+                    if c == COL_ENABLED:
                         continue
                     if text and c < self.cv_table.columnCount():
                         self.cv_table.setItem(r, c, QTableWidgetItem(text))
@@ -353,13 +353,13 @@ class FieldInputMixin:
             self.tbl_angle.value(), self.tbl_side.currentText(), self.tbl_dir.currentText()
         )
         # Format before writing: each write reloads the pull-downs.
-        for column, text in zip((3, 4), format_japanese(rhr, self.tbl_dip.value())):
+        for column, text in zip((COL_STRIKE, COL_DIP), format_japanese(rhr, self.tbl_dip.value())):
             self.cv_table.setItem(row, column, QTableWidgetItem(text))
 
     def _show_row_attitude(self, *_):
         """Show how the current row is read, and load it into the pull-downs."""
         row = self.cv_table.currentRow()
-        strike_text, dip_text = (self._cell(row, c) if row >= 0 else "" for c in (3, 4))
+        strike_text, dip_text = (self._cell(row, c) if row >= 0 else "" for c in (COL_STRIKE, COL_DIP))
         if not strike_text:
             self.tbl_converted.setText("")
             return
@@ -385,7 +385,7 @@ class FieldInputMixin:
         return sum(
             1
             for r in range(self.cv_table.rowCount())
-            if self._row_enabled(r) and self._cell(r, 0).strip() and self._cell(r, 1).strip()
+            if self._row_enabled(r) and self._cell(r, COL_X).strip() and self._cell(r, COL_Y).strip()
         )
 
 
@@ -424,7 +424,7 @@ class FieldInputMixin:
             return []
         marks = []
         for row in range(self.cv_table.rowCount()):
-            first, second = self._cell(row, 0), self._cell(row, 1)
+            first, second = self._cell(row, COL_X), self._cell(row, COL_Y)
             if not (self._row_enabled(row) and first and second):
                 continue
             try:
@@ -438,12 +438,12 @@ class FieldInputMixin:
             x, y = self._latlon_to_xy(*parse_latlon(first, second), crs)
         else:
             x, y = float(first), float(second)
-        label = self._cell(row, 7)
-        kind = infer_kind(self._cell(row, 6), label) or KIND_ATTITUDE
+        label = self._cell(row, COL_LABEL)
+        kind = infer_kind(self._cell(row, COL_KIND), label) or KIND_ATTITUDE
         strike = dip = None
-        if self._cell(row, 3) and self._cell(row, 4):
-            strike, dip = parse_attitude(self._cell(row, 3), self._cell(row, 4))
-        z = float(self._cell(row, 2)) if self._cell(row, 2) else 0.0
+        if self._cell(row, COL_STRIKE) and self._cell(row, COL_DIP):
+            strike, dip = parse_attitude(self._cell(row, COL_STRIKE), self._cell(row, COL_DIP))
+        z = float(self._cell(row, COL_Z)) if self._cell(row, COL_Z) else 0.0
         # turned the way the model turns it, so the trial's Attitudes_ symbol lies right on top
         turn = azimuth_correction(self.st_declination.value(), x, y, crs)
         return {

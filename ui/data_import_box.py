@@ -23,6 +23,7 @@ from qgis.PyQt.QtWidgets import (
 
 from ..core.attitude import CONVENTION_JAPANESE, CONVENTION_RHR, CONVENTION_SIGNED
 from ..core.boundary_rows import KIND_TEXT
+from .outcrop_table import COL_DIP, COL_KIND, COL_LABEL, COL_STRIKE, COL_X, COL_Y, COL_Z
 from ..core.geotrail_import import (
     check_schema,
     import_geotrail_package,
@@ -326,9 +327,11 @@ class DataImportMixin:
                 first, second = self._coord_texts(row[0], row[1], crs)
                 strike, dip = row[3], row[4]
                 self._append_row({
-                    0: first, 1: second, 2: f"{row[2]:.2f}",
-                    3: "" if strike is None else f"{strike:g}", 4: "" if dip is None else f"{dip:g}",
-                    6: KIND_TEXT.get(row[5], "") if len(row) > 5 else "", 7: str(row[6]) if len(row) > 6 else "",
+                    COL_X: first, COL_Y: second, COL_Z: f"{row[2]:.2f}",
+                    COL_STRIKE: "" if strike is None else f"{strike:g}",
+                    COL_DIP: "" if dip is None else f"{dip:g}",
+                    COL_KIND: KIND_TEXT.get(row[5], "") if len(row) > 5 else "",
+                    COL_LABEL: str(row[6]) if len(row) > 6 else "",
                 })
         self._refresh_reference()
         message = f"{len(outcrops)} 点を読み込みました。" + (f" {len(skipped)} 点を除外（{skipped[0]}）。" if skipped else "")
