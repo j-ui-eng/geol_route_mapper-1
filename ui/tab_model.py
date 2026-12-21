@@ -671,7 +671,6 @@ class ModelTabMixin:
                 stratum_path,
                 proj_dem.crs(),
                 f"Outcrops_{group_name}",
-                grid_strikes=None if bare else [o[3] for o in trial_outcrops({**trial_data, "params": p})],
                 modeled=model.surface_at(p, outcrops),
             )
             extra_layers.insert(0, outcrop_layer)

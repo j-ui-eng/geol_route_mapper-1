@@ -119,8 +119,18 @@ KIND_TEXT = {"boundary": "境界", "attitude": "姿勢"}
 FLAG_OK = "正常"
 
 
-def _attitude_symbol(colour="#000000", width=0.5):
-    """Dot with a strike bar and a dip tick, turned by ``symbol_strike``."""
+CORRECTION_VARIABLE = "grm_azimuth_correction"
+INPUT_STRIKE_EXPRESSION = f'"strike" + coalesce(@{CORRECTION_VARIABLE}, 0)'
+# The marks of a trial turn by the strike as entered plus the published correction, so they
+# follow the declination in Tab 2 the same way a readings layer does.
+TRIAL_STRIKE_EXPRESSION = INPUT_STRIKE_EXPRESSION
+TRIAL_MARK_PREFIXES = ("Attitudes_Trial_", "Outcrops_Trial_")
+
+
+def _attitude_symbol(colour="#000000", width=0.5, strike_field="symbol_strike", strike_expression=None):
+    """Dot with a strike bar and a dip tick, turned by ``strike_expression`` (default: the field)."""
+    turn_by = strike_expression or f'coalesce("{strike_field}", 0)'
+
     symbol = QgsMarkerSymbol.createSimple(
         {"name": "circle", "color": colour, "outline_color": "#FFFFFF", "size": "2"}
     )
@@ -132,14 +142,18 @@ def _attitude_symbol(colour="#000000", width=0.5):
         # An unknown attitude draws no bar (size 0).
         tick.setDataDefinedProperty(
             QgsSymbolLayer.PropertySize,
-            QgsProperty.fromExpression(f'if("symbol_strike" IS NULL, 0, {size})'),
+            QgsProperty.fromExpression(f'if("{strike_field}" IS NULL, 0, {size})'),
         )
         tick.setDataDefinedProperty(
             QgsSymbolLayer.PropertyAngle,
-            QgsProperty.fromExpression(f'coalesce("symbol_strike", 0) + {turn}'),
+            QgsProperty.fromExpression(f'{turn_by} + {turn}'),
         )
         symbol.appendSymbolLayer(tick)
     return symbol
+
+
+def _trial_symbol(colour, width):
+    return _attitude_symbol(colour, width, "strike", TRIAL_STRIKE_EXPRESSION)
 
 
 def _attitude_renderer(units=()):
@@ -154,7 +168,7 @@ def _attitude_renderer(units=()):
         rules.append((f"Attitude {unit}", f'"unit" = {_quoted(unit)} AND "kind" <> \'{KIND_TEXT["boundary"]}\' AND "flag" = \'{FLAG_OK}\'', label_colour(unit), 0.5))
     rules.append(("Other attitudes", "ELSE", COLOUR_UNIT, 0.5))
     for label, expression, colour, width in rules:
-        root.appendChild(QgsRuleBasedRenderer.Rule(_attitude_symbol(colour, width), 0, 0, expression, label))
+        root.appendChild(QgsRuleBasedRenderer.Rule(_trial_symbol(colour, width), 0, 0, expression, label))
     return QgsRuleBasedRenderer(root)
 
 
@@ -180,8 +194,7 @@ def create_attitude_layer(marks, crs, name, outlier_checks=None):
     layer = QgsVectorLayer(
         "Point?field=no:integer&field=elev_m:double&field=strike:double&field=dip:double"
         "&field=unit:string(32)&field=kind:string(8)&field=weight:double&field=type_weight:double"
-        "&field=theta_loo_deg:double&field=flag:string(16)&field=label:string(48)"
-        "&field=symbol_strike:double",
+        "&field=theta_loo_deg:double&field=flag:string(16)&field=label:string(48)",
         name,
         "memory",
     )
@@ -195,7 +208,7 @@ def create_attitude_layer(marks, crs, name, outlier_checks=None):
         feature.setAttributes([
             mark["no"], mark["z"], mark["strike"], mark["dip"], mark["unit"], KIND_TEXT[mark["kind"]],
             check.get("weight"), check.get("type_weight"), check.get("theta_loo_deg"),
-            check.get("flag") or FLAG_OK, f"{mark['unit']} {mark['dip']:.0f}°", mark["grid_strike"],
+            check.get("flag") or FLAG_OK, f"{mark['unit']} {mark['dip']:.0f}°",
         ])
         features.append(feature)
     layer.dataProvider().addFeatures(features)
@@ -207,7 +220,7 @@ def create_attitude_layer(marks, crs, name, outlier_checks=None):
     return layer
 
 
-def create_outcrop_layer(outcrops, stratum_path, crs, name, grid_strikes=None, modeled=None):
+def create_outcrop_layer(outcrops, stratum_path, crs, name, modeled=None):
     """Point layer of ``outcrops``; ``misfit_m`` is outcrop minus surface elevation.
 
     ``modeled`` gives the surface elevations when a model can compute them exactly at
@@ -219,7 +232,7 @@ def create_outcrop_layer(outcrops, stratum_path, crs, name, grid_strikes=None, m
     layer = QgsVectorLayer(
         "Point?field=no:integer&field=elev_m:double"
         "&field=strike:double&field=dip:double&field=surface_m:double"
-        "&field=misfit_m:double&field=label:string(32)&field=symbol_strike:double",
+        "&field=misfit_m:double&field=label:string(32)",
         name,
         "memory",
     )
@@ -236,15 +249,14 @@ def create_outcrop_layer(outcrops, stratum_path, crs, name, grid_strikes=None, m
         label = str(number)  # the numbers are in the hover text
         feature = QgsFeature(layer.fields())
         feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(x, y)))
-        grid = strike if grid_strikes is None else grid_strikes[number - 1]
         feature.setAttributes(
-            [number, z, strike, dip, float(modeled) if known else None, misfit, label, grid]
+            [number, z, strike, dip, float(modeled) if known else None, misfit, label]
         )
         features.append(feature)
     layer.dataProvider().addFeatures(features)
     layer.updateExtents()
 
-    layer.setRenderer(QgsSingleSymbolRenderer(_attitude_symbol()))
+    layer.setRenderer(QgsSingleSymbolRenderer(_trial_symbol("#000000", 0.5)))
     settings = QgsPalLayerSettings()
     settings.fieldName = "label"
     layer.setLabeling(QgsVectorLayerSimpleLabeling(settings))
@@ -260,19 +272,19 @@ MAP_TIP = (
 )
 
 
-CORRECTION_VARIABLE = "grm_azimuth_correction"
-INPUT_STRIKE_EXPRESSION = f'"strike" + coalesce(@{CORRECTION_VARIABLE}, 0)'
-
-
 def publish_azimuth_correction(correction_deg):
     """Store the azimuth correction (declination and grid convergence) as a project variable.
 
-    A layer of readings turns its symbols by this value, so it lies on the trial's own
-    Attitudes symbols, which are turned by the same correction.
+    A layer of readings and the marks of every trial turn their symbols by this value, so
+    they all follow the declination in Tab 2 and lie on top of each other.
     """
-    from qgis.core import QgsExpressionContextUtils, QgsProject
+    from qgis.core import QgsExpressionContextUtils, QgsProject, QgsVectorLayer
 
-    QgsExpressionContextUtils.setProjectVariable(QgsProject.instance(), CORRECTION_VARIABLE, float(correction_deg))
+    project = QgsProject.instance()
+    QgsExpressionContextUtils.setProjectVariable(project, CORRECTION_VARIABLE, float(correction_deg))
+    for layer in project.mapLayers().values():  # a changed variable does not redraw by itself
+        if isinstance(layer, QgsVectorLayer) and layer.name().startswith(TRIAL_MARK_PREFIXES):
+            layer.triggerRepaint()
 
 
 def refresh_input_symbols(layer):

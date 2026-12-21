@@ -15,7 +15,7 @@ import test_api as base  # noqa: E402,F401  (starts QGIS)
 from test_api_operations import ApiTestCase, no_dialogs  # noqa: E402
 
 from osgeo import gdal, osr  # noqa: E402
-from qgis.core import QgsExpression, QgsExpressionContext, QgsExpressionContextUtils, QgsFeature, QgsGeometry, QgsPointXY, QgsProject, QgsVectorLayer  # noqa: E402
+from qgis.core import QgsExpression, QgsExpressionContext, QgsExpressionContextUtils, QgsFeature, QgsGeometry, QgsPointXY, QgsProject, QgsProperty, QgsSymbolLayer, QgsVectorLayer  # noqa: E402
 
 from geol_route_mapper.core import attitude_field as af  # noqa: E402
 from geol_route_mapper.core.boundary_rows import (  # noqa: E402
@@ -814,6 +814,20 @@ class BoundaryApiTest(ApiTestCase):
         self.assert_failed(self.api.run_boundary_model(
             dem="TestDEM", outcrops=rows, contour_interval=20.0, boundary_weight=0), "invalid_argument")
 
+    @staticmethod
+    def _turn_gap(a, b):
+        """Smallest angle (deg) between two directions."""
+        return abs((a - b + 180.0) % 360.0 - 180.0)
+
+    def _mark_angle(self, layer, feature):
+        """Angle (deg) of the first symbol layer of the first rule that draws ``feature``."""
+        context = QgsExpressionContext(QgsExpressionContextUtils.globalProjectLayerScopes(layer))
+        context.setFeature(feature)
+        symbol = layer.renderer().rootRule().children()[-1].symbol()
+        prop = symbol.symbolLayer(1).dataDefinedProperties().property(QgsSymbolLayer.PropertyAngle)
+        fresh = QgsProperty.fromExpression(prop.expressionString())  # a property caches its prepared expression
+        return float(fresh.value(context, 0.0)[0]) % 360.0
+
     def test_a_trial_draws_the_followed_attitudes_as_strike_dip_marks(self):
         result = self.assert_ok(self.run_model(model_name="Marks"))
         layers = [l for l in QgsProject.instance().mapLayers().values() if l.name().startswith("Attitudes_")]
@@ -821,9 +835,14 @@ class BoundaryApiTest(ApiTestCase):
         layer = layers[0]
         feature = next(layer.getFeatures())
         self.assertIn("°", feature["label"])
-        self.assertIsNotNone(feature["symbol_strike"])
+        self.assertIsNotNone(feature["strike"])  # the symbol turns by it plus the published correction
+        self.assertIn("grm_azimuth_correction", layer.renderer().rootRule().children()[-1].symbol().symbolLayer(1).dataDefinedProperties().property(
+            QgsSymbolLayer.PropertyAngle).expressionString())
         self.assertGreaterEqual(layer.featureCount(), 1)
         self.assertEqual(result["ok"], True)
+        self.assertLess(self._turn_gap(self._mark_angle(layer, feature), feature["strike"]), 1.0)
+        self.api._dock().st_declination.setValue(8.0)  # the marks follow Tab 2 at once
+        self.assertLess(self._turn_gap(self._mark_angle(layer, feature), feature["strike"] - 8.0), 1.0)
         data = {"mode": "boundary", "params": {"outcrops": self.ROWS, "target_boundary": "A/B", "attitude_labels": ["A"]}}
         marks = trial_attitudes(data)
         self.assertTrue(marks and all(m["unit"] == "A" for m in marks))
