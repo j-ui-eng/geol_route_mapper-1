@@ -68,37 +68,16 @@ def plan_cuts(strat, reversed_labels=()):
     plan must not be run.
     """
     orders = {u["label"]: u["order"] for u in strat["units"]}
-    contacts = {c["label"]: c for c in strat["contacts"]}
     plan = {"cuts": [], "splits": [], "faults": [], "skipped": [], "excluded": [], "errors": [], "warnings": []}
-    reversed_labels = set(reversed_labels)
-    active = []
-    for label, contact in contacts.items():
-        if contact["relation"] == NONE:
-            plan["skipped"].append(label)
-        elif label in reversed_labels:
-            plan["excluded"].append(label)
-            plan["warnings"].append(f"境界「{label}」は逆転が疑われるため、切断の計算から除きました。")
-        else:
-            active.append(contact)
+    active = _sort_contacts(plan, strat["contacts"], set(reversed_labels))
     errors = plan["errors"]
 
     cutting = [c for c in active if c["relation"] in CUTTING]
-    seen = {}
-    for contact in cutting:
-        other = seen.setdefault(contact["priority"], contact["label"])
-        if other != contact["label"]:
-            errors.append(f"切断順（priority）{contact['priority']} が「{other}」と「{contact['label']}」で重複しています。")
+    _check_priorities(cutting, errors)
     unconformities = [c for c in cutting if c["relation"] == UNCONFORMABLE]
     faults = sorted((c for c in cutting if c["relation"] == FAULT), key=lambda c: -c["priority"])
     plan["faults"] = [c["label"] for c in faults]
-
-    bounds = {}
-    for contact in unconformities:
-        units = list(dict.fromkeys(contact["units"]))
-        if len(units) != 2 or any(u not in orders for u in units):
-            errors.append(f"不整合「{contact['label']}」は、登録済みの 2 つの層を分ける必要があります。")
-            continue
-        bounds[contact["label"]] = (min(orders[u] for u in units), max(orders[u] for u in units))
+    bounds = _unconformity_bounds(unconformities, orders, errors)
 
     for cutter in unconformities:
         if cutter["label"] not in bounds:
@@ -113,6 +92,42 @@ def plan_cuts(strat, reversed_labels=()):
                 plan["splits"].append({"fault": fault["label"], "target": target["label"]})
     plan["errors"] = list(dict.fromkeys(errors))
     return plan
+
+
+def _sort_contacts(plan, contacts, reversed_labels):
+    """The contacts that take part; ``none`` ones go to ``skipped`` and overturned ones to ``excluded``."""
+    active = []
+    for contact in contacts:
+        label = contact["label"]
+        if contact["relation"] == NONE:
+            plan["skipped"].append(label)
+        elif label in reversed_labels:
+            plan["excluded"].append(label)
+            plan["warnings"].append(f"境界「{label}」は逆転が疑われるため、切断の計算から除きました。")
+        else:
+            active.append(contact)
+    return active
+
+
+def _check_priorities(cutting, errors):
+    """One error for each cutting contact whose ``priority`` an earlier one already has."""
+    seen = {}
+    for contact in cutting:
+        other = seen.setdefault(contact["priority"], contact["label"])
+        if other != contact["label"]:
+            errors.append(f"切断順（priority）{contact['priority']} が「{other}」と「{contact['label']}」で重複しています。")
+
+
+def _unconformity_bounds(unconformities, orders, errors):
+    """``{label: (upper, lower)}`` order numbers of the two units each unconformity divides."""
+    bounds = {}
+    for contact in unconformities:
+        units = list(dict.fromkeys(contact["units"]))
+        if len(units) != 2 or any(u not in orders for u in units):
+            errors.append(f"不整合「{contact['label']}」は、登録済みの 2 つの層を分ける必要があります。")
+            continue
+        bounds[contact["label"]] = (min(orders[u] for u in units), max(orders[u] for u in units))
+    return bounds
 
 
 def _unconformity_target(plan, cutter, target, upper, lower, orders):
@@ -338,31 +353,48 @@ def compose(terrain, x, y, rows, strat, fit, reversed_labels=(), neighbours=4):
 
     out = {}
     for label, grid in grids.items():
-        eroded = np.zeros(terrain.shape, dtype=bool)
-        for cut in (c for c in plan["cuts"] if c["target"] == label):
-            if cut["by"] not in grids:
-                warnings.append(f"境界「{label}」を切る「{cut['by']}」の面がないため、切断を省きました。")
-                continue
-            eroded |= ~unconformity_mask(grid, grids[cut["by"]], cut["side"])
-        band = np.zeros(terrain.shape, dtype=bool)
-        for split in (s for s in plan["splits"] if s["target"] == label and s["fault"] in grids):
-            band |= fault_band(terrain - grids[split["fault"]], neighbours)
-        base = np.isfinite(terrain) & np.isfinite(grid)
-        valid = base & ~eroded & ~band
-        inside = inside_hull(used[label], x, y)
-        out[label] = {
-            "relation": contacts[label]["relation"],
-            "stratum": np.where(valid, grid, np.nan),
-            "delta_z": np.where(valid, terrain - grid, np.nan),
-            "valid": valid,
-            "eroded": base & eroded,
-            "band": base & band,
-            "blocks": surfaces[label][1],
-            "eroded_share": float((base & eroded).sum() / max(base.sum(), 1)),
-            "outside_hull": valid & ~inside,
-            "outside_hull_share": float((valid & ~inside).sum() / max(valid.sum(), 1)),
-        }
+        eroded = _eroded_mask(label, grid, grids, plan["cuts"], warnings)
+        band = _band_mask(label, terrain, grids, plan["splits"], neighbours)
+        out[label] = _contact_result(contacts[label], grid, terrain, eroded, band, surfaces[label][1], used[label], (x, y))
     return {"plan": plan, "warnings": warnings, "contacts": out}
+
+
+def _eroded_mask(label, grid, grids, cuts, warnings):
+    """Pixels of contact ``label`` that an unconformity removes."""
+    eroded = np.zeros(grid.shape, dtype=bool)
+    for cut in (c for c in cuts if c["target"] == label):
+        if cut["by"] not in grids:
+            warnings.append(f"境界「{label}」を切る「{cut['by']}」の面がないため、切断を省きました。")
+            continue
+        eroded |= ~unconformity_mask(grid, grids[cut["by"]], cut["side"])
+    return eroded
+
+
+def _band_mask(label, terrain, grids, splits, neighbours):
+    """Pixels of contact ``label`` that lie in the band of a fault that divides it."""
+    band = np.zeros(terrain.shape, dtype=bool)
+    for split in (s for s in splits if s["target"] == label and s["fault"] in grids):
+        band |= fault_band(terrain - grids[split["fault"]], neighbours)
+    return band
+
+
+def _contact_result(contact, grid, terrain, eroded, band, blocks, used_rows, xy):
+    """The masked rasters and shares of one contact (see ``compose``)."""
+    base = np.isfinite(terrain) & np.isfinite(grid)
+    valid = base & ~eroded & ~band
+    inside = inside_hull(used_rows, *xy)
+    return {
+        "relation": contact["relation"],
+        "stratum": np.where(valid, grid, np.nan),
+        "delta_z": np.where(valid, terrain - grid, np.nan),
+        "valid": valid,
+        "eroded": base & eroded,
+        "band": base & band,
+        "blocks": blocks,
+        "eroded_share": float((base & eroded).sum() / max(base.sum(), 1)),
+        "outside_hull": valid & ~inside,
+        "outside_hull_share": float((valid & ~inside).sum() / max(valid.sum(), 1)),
+    }
 
 
 def _fit_all(plan, contacts, rows, grid, fit, warnings):
