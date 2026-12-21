@@ -457,6 +457,7 @@ class GeolRouteMapperAPI:
                 "attitude_labels": dock._selected_reference_labels(),
                 "smoothness": dock.bd_smoothness.currentData(),
                 "suppress_outliers": dock.bd_suppress.isChecked(),
+                "integration": dock.bd_integration.currentData(),
             },
             "active_trial": dock._active_trial,
             "trials": [g.name() for g in trial_groups.list_trials(root)],

@@ -14,7 +14,7 @@ from qgis.PyQt.QtWidgets import (
 from ..core.attitude import (
     parse_attitude,
 )
-from ..core.attitude_field import DEFAULT_SMOOTHNESS, SMOOTHNESS
+from ..core.attitude_field import DEFAULT_INTEGRATION, DEFAULT_SMOOTHNESS, INTEGRATIONS, SMOOTHNESS
 from ..core.boundary_rows import (
     KIND_ATTITUDE,
     KIND_BOUNDARY,
@@ -236,6 +236,16 @@ class OutcropTableMixin:
             "平滑: 広域の緩い曲がりだけを残す。ほぼ平面: 参考姿勢の平均で 1 枚の平面。"
         )
         form.addRow("滑らかさ:", self.bd_smoothness)
+        self.bd_integration = QComboBox(panel)
+        for key, text in INTEGRATIONS.items():
+            self.bd_integration.addItem(text, key)
+        self.bd_integration.setCurrentIndex(self.bd_integration.findData(DEFAULT_INTEGRATION))
+        self.bd_integration.setToolTip(
+            "面の作り方。直線積分: 各境界点から直線に沿って勾配を積分する（既定）。\n"
+            "Poisson 積分: 格子全体で勾配に合う面を最小二乗で解く。姿勢が一様に散らばる 20 点以上で有利。\n"
+            "姿勢が偏った配置では直線積分が僅差で良い。両方の試行を作って重ねて比べられます。"
+        )
+        form.addRow("面の作り方:", self.bd_integration)
         self.bd_suppress = QCheckBox("外れ値を抑える", panel)
         self.bd_suppress.setChecked(True)
         self.bd_suppress.setToolTip(
@@ -307,12 +317,13 @@ class OutcropTableMixin:
     def _selected_reference_labels(self):
         return [box.text() for box in self.bd_labels_box.findChildren(QCheckBox) if box.isChecked()]
 
-    def _restore_boundary_choice(self, target, labels, smoothness=None, suppress=True):
+    def _restore_boundary_choice(self, target, labels, smoothness=None, suppress=True, integration=None):
         """Select ``target``, ``labels`` and smoothness again (used when a trial is reloaded)."""
         self.bd_target.setCurrentText(target or "")
         index = self.bd_smoothness.findData(smoothness or DEFAULT_SMOOTHNESS)
         self.bd_smoothness.setCurrentIndex(max(index, 0))
         self.bd_suppress.setChecked(bool(suppress))
+        self.bd_integration.setCurrentIndex(max(self.bd_integration.findData(integration or DEFAULT_INTEGRATION), 0))
         if labels is not None:
             for box in self.bd_labels_box.findChildren(QCheckBox):
                 box.setChecked(box.text() in labels)

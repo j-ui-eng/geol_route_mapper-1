@@ -726,6 +726,11 @@ class BoundaryApiTest(ApiTestCase):
         self.assertEqual(load_trial_json(result["json_path"])["params"]["integration"], "poisson")
         default = self.assert_ok(self.run_model(model_name="Lin"))
         self.assertEqual(default["integration"], "line")
+        dock = self.plugin.dock_widget
+        self.assertEqual(dock.bd_integration.currentData(), "line")
+        self.assert_ok(self.api.reload_trial(json_path=result["json_path"]))
+        self.assertEqual(dock.bd_integration.currentData(), "poisson")  # the panel follows the reloaded trial
+        self.assertEqual(self.api.get_state()["boundary_choice"]["integration"], "poisson")
         self.assert_failed(self.run_model(model_name="Bad", integration="spline"), "invalid_argument")
 
     def test_trial_json_round_trip_and_reload_keep_one_array(self):

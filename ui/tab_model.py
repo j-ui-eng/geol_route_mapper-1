@@ -777,6 +777,7 @@ class ModelTabMixin:
                         "attitude_labels": self._selected_reference_labels(),
                         "smoothness": self.bd_smoothness.currentData(),
                         "suppress_outliers": self.bd_suppress.isChecked(),
+                        "integration": self.bd_integration.currentData(),
                     },
                     "style": {"boundary_color": "#D32F2F", "contour_color": "#7B1FA2"},
                 }
@@ -908,6 +909,7 @@ class ModelTabMixin:
                     p.get("attitude_labels"),
                     p.get("smoothness"),
                     p.get("suppress_outliers", True),
+                    p.get("integration"),
                 )
         return True
 
