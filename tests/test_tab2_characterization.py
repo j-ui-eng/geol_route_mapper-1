@@ -165,6 +165,20 @@ class TestTab2Characterization(unittest.TestCase):
         self.assertEqual([u["label"] for u in trial["stratigraphy"]["units"]], ["A", "B"])
         self.assertEqual([(c["label"], c["relation"]) for c in trial["stratigraphy"]["contacts"]], [("A/B", "conformable")])
 
+    def test_the_surface_method_combo_reaches_the_run_and_comes_back_on_reload(self):
+        dock = self._dock()
+        for cells in BOUNDARY_ROWS:
+            dock._append_row(cells)
+        dock._refresh_reference()
+        dock.bd_integration.setCurrentIndex(dock.bd_integration.findData("poisson"))
+        trial = self._run_capturing(dock).args[1]
+        self.assertEqual(trial["params"]["integration"], "poisson")
+        dock.bd_integration.setCurrentIndex(dock.bd_integration.findData("line"))
+        dock._restore_boundary_choice("A/B", ["A", "B"], "standard", True, trial["params"]["integration"])
+        self.assertEqual(dock.bd_integration.currentData(), "poisson")
+        dock._restore_boundary_choice("A/B", ["A", "B"], "standard", True, None)  # an older trial
+        self.assertEqual(dock.bd_integration.currentData(), "line")
+
     def test_a_run_registers_the_group_the_properties_the_json_and_the_run_record(self):
         project = QgsProject.instance()
         dock = self._dock()
