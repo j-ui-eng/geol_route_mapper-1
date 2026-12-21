@@ -132,6 +132,22 @@ class TestChecks(unittest.TestCase):
         project.clear()
 
 
+class TestDuplicatePriorities(unittest.TestCase):
+    @staticmethod
+    def contacts(*items):
+        return {"units": [], "contacts": [{"label": l, "relation": r, "priority": p, "units": []} for l, r, p in items]}
+
+    def test_only_cutting_contacts_that_share_a_number_are_listed(self):
+        found = sg.duplicate_priorities(
+            self.contacts(("A/B", "unconformable", 2), ("F1", "fault", 2), ("F2", "fault", 5), ("B/C", "conformable", 2), ("C/D", "none", 2))
+        )
+        self.assertEqual(found, [(2, ["A/B", "F1"])])
+
+    def test_a_stale_number_on_a_conformable_contact_is_no_clash(self):
+        self.assertEqual(sg.duplicate_priorities(self.contacts(("A/B", "unconformable", 4), ("B/C", "conformable", 4))), [])
+        self.assertEqual(sg.duplicate_priorities(sg.empty()), [])
+
+
 class TestTrialFile(unittest.TestCase):
     @staticmethod
     def boundary_params():

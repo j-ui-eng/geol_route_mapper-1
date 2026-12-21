@@ -100,6 +100,35 @@ class TestPanel(PanelCase):
         self.assertEqual([combo.itemText(i) for i in range(combo.count())], ["整合", "不整合", "断層", "境界なし"])
         self.assertIn("線は引かない", combo.itemData(combo.findData("none"), 3))
 
+    def test_a_shared_cutting_order_is_warned_about_until_it_is_fixed(self):
+        dock = self.dock(rows=())
+        self.assertTrue(dock.st_priority_warning.isHidden())
+        dock.set_stratigraphy(
+            {
+                "units": [{"label": "A"}, {"label": "B"}, {"label": "C"}],
+                "contacts": [
+                    {"label": "A/B", "relation": "unconformable", "priority": 3},
+                    {"label": "B/C", "relation": "fault", "priority": 3},
+                    {"label": "A/C", "relation": "conformable"},
+                ],
+            }
+        )
+        text = dock.st_priority_warning.text()
+        self.assertFalse(dock.st_priority_warning.isHidden())
+        for expected in ("切断順 3", "A/B", "B/C"):
+            self.assertIn(expected, text)
+        self.assertNotIn("A/C", text)
+        dock.st_contacts_table.cellWidget(1, 2).setValue(4)  # the fault is cut later
+        self.assertTrue(dock.st_priority_warning.isHidden())
+        self.assertEqual(dock.st_priority_warning.text(), "")
+        dock.st_contacts_table.cellWidget(1, 2).setValue(3)  # and back again
+        self.assertFalse(dock.st_priority_warning.isHidden())
+        combo = dock.st_contacts_table.cellWidget(1, 1)
+        combo.setCurrentIndex(combo.findData("conformable"))  # a contact that no longer cuts is no clash
+        self.assertTrue(dock.st_priority_warning.isHidden())
+        combo.setCurrentIndex(combo.findData("fault"))  # its number comes back as 1, not 3: still no clash
+        self.assertTrue(dock.st_priority_warning.isHidden())
+
     def test_a_contact_shows_a_trial_once_one_was_made_for_it(self):
         dock = self.dock()
         group = QgsProject.instance().layerTreeRoot().addGroup("Trial_01_AB")

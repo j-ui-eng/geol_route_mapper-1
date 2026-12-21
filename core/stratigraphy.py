@@ -224,6 +224,18 @@ def set_relation(strat, label, relation, priority=None):
     return result
 
 
+def duplicate_priorities(strat):
+    """Cutting contacts that share a ``priority``: ``[(priority, [labels])]`` by priority.
+
+    Contacts that do not cut (``conformable``, ``none``) are never listed, whatever number they carry.
+    """
+    by_priority = {}
+    for contact in strat["contacts"]:
+        if contact["relation"] in CUTTING:
+            by_priority.setdefault(contact["priority"], []).append(contact["label"])
+    return [(value, labels) for value, labels in sorted(by_priority.items()) if len(labels) > 1]
+
+
 def unit_colour(unit):
     """The unit's own colour, else the one the map marks use for that label."""
     if unit.get("colour"):

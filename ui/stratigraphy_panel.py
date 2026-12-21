@@ -31,7 +31,7 @@ from ..core import stratigraphy as strat
 from ..core import trial_groups
 from .extra_tools import TRIAL_KEY
 from .outcrop_table import COL_LABEL
-from .theme import mark_hint
+from .theme import mark_hint, mark_status
 
 ALL_ROWS = "すべて"
 POLICY_KEEP, POLICY_REPLACE, POLICY_ASK = "keep", "replace", "ask"
@@ -92,6 +92,11 @@ class StratigraphyPanelMixin:
             ["", "", "大きいほど後から切る", "位置のみの露頭数", "姿勢ありの露頭数", "この境界で試行を作ったか"],
         )
         layout.addWidget(self.st_contacts_table)
+        self.st_priority_warning = QLabel("", box)
+        mark_status(self.st_priority_warning)
+        self.st_priority_warning.setWordWrap(True)
+        self.st_priority_warning.setVisible(False)
+        layout.addWidget(self.st_priority_warning)
         self.st_compose_btn = QPushButton("層序モデルを一括作図", box)
         self.st_compose_btn.setToolTip(
             "層序の全境界を 1 回で作図し、不整合と断層で切った結果を Composite_NN グループに入れます。"
@@ -198,6 +203,7 @@ class StratigraphyPanelMixin:
             report = self.stratigraphy_report()
             self._fill_units_table(report["units"])
             self._fill_contacts_table(report["contacts"])
+            self._show_priority_warning()
             self._fill_filter(report)
             was_closed = self.st_strat_box.isCollapsed()
             if was_closed and self._strat["units"] and not getattr(self, "_strat_opened", False):
@@ -244,6 +250,15 @@ class StratigraphyPanelMixin:
             table.setItem(row, 3, QTableWidgetItem(str(contact["positions"])))
             table.setItem(row, 4, QTableWidgetItem(str(contact["attitudes"])))
             table.setItem(row, 5, QTableWidgetItem("あり" if contact["has_trial"] else "なし"))
+
+    def _show_priority_warning(self):
+        """Name the cutting contacts that share a cutting order; hidden once none does."""
+        clashes = strat.duplicate_priorities(self._strat)
+        text = "・".join(f"切断順 {value}: {'、'.join(labels)}" for value, labels in clashes)
+        self.st_priority_warning.setText(
+            f"切断順が重なっています（{text}）。重なったままでは一括作図できません。どちらかの数を変えてください。" if clashes else ""
+        )
+        self.st_priority_warning.setVisible(bool(clashes))
 
     def _fill_filter(self, report):
         combo = self.st_row_filter
