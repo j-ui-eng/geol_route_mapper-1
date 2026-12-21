@@ -82,27 +82,29 @@ class CompositionCase(ApiTestCase):
         return [node.layer().name() for node in group.findLayers()]
 
 
-class TestUnconformityRun(CompositionCase):
-    def setUp(self):
-        super().setUp()
-        self.case = self.load(fs.UnconformityCase())
+class TestUnconformityResult(CompositionCase):
+    """One run shared by the tests that only read its result (a run costs about 2.5 s)."""
 
-    def test_plan_lists_the_cuts_and_runs_nothing(self):
-        before = len(self.project.mapLayers())
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._fx = cls("test_run_makes_a_composite_group_and_a_record")
+        CompositionCase.setUp(cls._fx)  # not the override below, which copies from this fixture
+        cls._fx.case = cls._fx.load(fs.UnconformityCase())
         with no_dialogs():
-            plan = self.assert_ok(self.api.plan_stratigraphy_model(dem="FoldDEM"))
-        self.assertTrue(plan["runnable"], plan)
-        self.assertEqual(
-            sorted((c["target"], c["by"], c["side"]) for c in plan["cuts"]),
-            [("P/Q", "U", "below"), ("Q/R", "U", "below"), ("Y1/Y2", "U", "above")],
-        )
-        self.assertEqual({c["label"]: c["status"] for c in plan["contacts"]}, dict.fromkeys(("Y1/Y2", "U", "P/Q", "Q/R"), "run"))
-        self.assertEqual(len(self.project.mapLayers()), before)
-        self.assertIsNone(self.project.layerTreeRoot().findGroup("Composite_01"))
+            cls._fx.result = cls._fx.assert_ok(
+                cls._fx.api.run_stratigraphy_model(dem="FoldDEM", smoothness="local", save_json=True)
+            )
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._fx.doCleanups()
+
+    def setUp(self):  # take the shared fixture, do not build another
+        self.__dict__.update({k: v for k, v in self._fx.__dict__.items() if not k.startswith("_")})
 
     def test_run_makes_a_composite_group_and_a_record(self):
-        with no_dialogs():
-            result = self.assert_ok(self.api.run_stratigraphy_model(dem="FoldDEM", smoothness="local", save_json=True))
+        result = self.result
         self.assertEqual(result["group_name"], "Composite_01")
         self.assertEqual(result["executed_by"], "api")
         names = self.names_in("Composite_01")
@@ -120,8 +122,6 @@ class TestUnconformityRun(CompositionCase):
         self.assertEqual(record["executed_by"], "api")
 
     def test_no_line_is_drawn_where_a_surface_is_cut(self):
-        with no_dialogs():
-            self.assert_ok(self.api.run_stratigraphy_model(dem="FoldDEM", smoothness="local"))
         case = self.case
         for label, sign in (("P-Q", -1), ("Q-R", -1), ("Y1-Y2", 1)):
             points = vertices(self.layer_named(f"Geologic_Boundary_{label}_Composite_01"))
@@ -130,6 +130,35 @@ class TestUnconformityRun(CompositionCase):
             surface = case.surfaces[key]
             gap = [sign * float(surface(x, y) - case.surfaces["U"](x, y)) for x, y in points]
             self.assertGreaterEqual(min(gap), -15.0, label)  # at most about a pixel past the edge
+
+    def test_tab_three_lists_the_group_and_ticks_it_with_the_trials(self):
+        tree = self.dock.ex_layer_list
+        tops = [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())]
+        parent = next(item for item in tops if item.text(0) == "Composite_01")
+        self.assertGreaterEqual(parent.childCount(), 5)
+        self.dock._check_visible_trials()
+        ticked = self.dock._ticked_ids()
+        group = self.project.layerTreeRoot().findGroup("Composite_01")
+        self.assertTrue({n.layerId() for n in group.findLayers() if n.layer().type() == 0} <= ticked)
+
+
+class TestUnconformityRun(CompositionCase):
+    def setUp(self):
+        super().setUp()
+        self.case = self.load(fs.UnconformityCase())
+
+    def test_plan_lists_the_cuts_and_runs_nothing(self):
+        before = len(self.project.mapLayers())
+        with no_dialogs():
+            plan = self.assert_ok(self.api.plan_stratigraphy_model(dem="FoldDEM"))
+        self.assertTrue(plan["runnable"], plan)
+        self.assertEqual(
+            sorted((c["target"], c["by"], c["side"]) for c in plan["cuts"]),
+            [("P/Q", "U", "below"), ("Q/R", "U", "below"), ("Y1/Y2", "U", "above")],
+        )
+        self.assertEqual({c["label"]: c["status"] for c in plan["contacts"]}, dict.fromkeys(("Y1/Y2", "U", "P/Q", "Q/R"), "run"))
+        self.assertEqual(len(self.project.mapLayers()), before)
+        self.assertIsNone(self.project.layerTreeRoot().findGroup("Composite_01"))
 
     def test_the_record_does_not_disturb_trial_numbers_or_listing(self):
         with no_dialogs():
@@ -159,19 +188,6 @@ class TestUnconformityRun(CompositionCase):
         composite = root.findGroup("Composite_01")
         self.api.select_trial(trial["group_name"])
         self.assertTrue(composite.isVisible())
-
-    def test_tab_three_lists_the_group_and_ticks_it_with_the_trials(self):
-        with no_dialogs():
-            self.assert_ok(self.api.run_stratigraphy_model(dem="FoldDEM", smoothness="local"))
-        tree = self.dock.ex_layer_list
-        tops = [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())]
-        parent = next(item for item in tops if item.text(0) == "Composite_01")
-        self.assertGreaterEqual(parent.childCount(), 5)
-        self.dock._check_visible_trials()
-        ticked = self.dock._ticked_ids()
-        group = self.project.layerTreeRoot().findGroup("Composite_01")
-        self.assertTrue({n.layerId() for n in group.findLayers() if n.layer().type() == 0} <= ticked)
-
 
 class TestFaultRun(CompositionCase):
     def setUp(self):
