@@ -9,6 +9,12 @@ from qgis.core import QgsProject, QgsVectorFileWriter, QgsVectorLayer
 from qgis.PyQt.QtXml import QDomDocument
 
 
+def safe_stem(name):
+    """``name`` as a file name part: no folder separators or reserved characters."""
+    cleaned = "".join("_" if c in '\\/:*?"<>|' or c < " " else c for c in str(name))
+    return cleaned.strip(" .") or "model"
+
+
 def outputs_dir(fallback_root, project=None):
     """``<project>_geol/`` beside a saved project, else a folder in ``fallback_root``."""
     path = (project or QgsProject.instance()).fileName()
@@ -48,7 +54,7 @@ def persist_raster(source, folder, stem):
         RuntimeError: If the copy cannot be written.
     """
     os.makedirs(folder, exist_ok=True)
-    safe = "".join("_" if c in '\\/:*?"<>|' else c for c in stem)
+    safe = safe_stem(stem)
     path = unused_path(folder, safe, ".tif")
     copy = gdal.Translate(path, source, creationOptions=["COMPRESS=DEFLATE"])
     if copy is None:
@@ -79,7 +85,7 @@ def persist_layers(layers, folder, stem):
         RuntimeError: If a layer cannot be written or reopened.
     """
     os.makedirs(folder, exist_ok=True)
-    safe = "".join("_" if c in '\\/:*?"<>|' else c for c in stem)
+    safe = safe_stem(stem)
     path = unused_path(folder, safe)
     saved = []
     for source in layers:

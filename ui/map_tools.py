@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""Drag-a-rectangle map tool."""
+"""Map tools: drag a rectangle, and click to place outcrops."""
 
 from qgis.core import QgsGeometry, QgsRectangle, QgsWkbTypes
-from qgis.gui import QgsMapTool, QgsRubberBand
+from qgis.gui import QgsMapTool, QgsMapToolEmitPoint, QgsRubberBand
 from qgis.PyQt.QtCore import Qt, pyqtSignal
 from qgis.PyQt.QtGui import QColor
 
@@ -55,3 +55,23 @@ class RectangleTool(QgsMapTool):
     def deactivate(self):
         self.clear()
         super().deactivate()
+
+
+class OutcropPickTool(QgsMapToolEmitPoint):
+    """Click to place an outcrop. Right click or Esc ends the picking (``finished``)."""
+
+    finished = pyqtSignal()
+
+    def __init__(self, canvas):
+        super().__init__(canvas)
+        self.setCursor(Qt.CrossCursor)
+
+    def canvasReleaseEvent(self, event):
+        if event.button() == Qt.RightButton:
+            self.finished.emit()
+            return
+        super().canvasReleaseEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape:
+            self.finished.emit()

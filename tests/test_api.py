@@ -62,21 +62,22 @@ class TestGeolRouteMapperAPI(unittest.TestCase):
 
     def test_describe_and_get_state(self):
         desc = self.api.describe()
-        self.assertIn("generate_basemap(...)", desc)
-        self.assertIn("run_planar_model(...)", desc)
+        self.assertTrue(desc["ok"])
+        self.assertIn("generate_basemap", desc["operations"])
+        self.assertIn("run_planar_model", desc["operations"])
         state = self.api.get_state()
         self.assertIn("trials", state)
         self.assertIn("dem_layers", state)
 
     def test_set_tab_and_dem(self):
-        self.assertEqual(self.api.set_tab(1), "2. 地層モデル")
+        self.assertEqual(self.api.set_tab(1)["tab"], "2. 地層モデル")
         dem_path = os.path.join(self.tmp.name, "dem.tif")
         _write_dem(dem_path)
         dem = QgsRasterLayer(dem_path, "TestDEM")
         self.assertTrue(dem.isValid())
         self.project.addMapLayer(dem)
 
-        info = self.api.set_dem("TestDEM")
+        info = self.api.set_dem("TestDEM")["dem"]
         self.assertEqual(info["name"], "TestDEM")
         self.assertEqual(self.plugin.dock_widget.dem_combo.currentLayer().id(), dem.id())
 
@@ -97,24 +98,25 @@ class TestGeolRouteMapperAPI(unittest.TestCase):
             contour_interval=20.0,
             save_json=False,
         )
+        self.assertTrue(res["ok"], res)
         group_name = res["group_name"]
         self.assertTrue(group_name.startswith("Trial_"))
         trials = self.api.list_trials()
-        self.assertIn(group_name, trials["models"]["ApiTest"])
+        self.assertIn(group_name, trials["trials"])
 
-        self.assertEqual(self.api.select_trial(group_name), group_name)
+        self.assertEqual(self.api.select_trial(group_name)["active_trial"], group_name)
 
         out_dir = os.path.join(self.tmp.name, "vec_out")
         os.makedirs(out_dir, exist_ok=True)
         # Ensure at least one visible vector layer exists for export
         vlyr = QgsVectorLayer("LineString?crs=EPSG:6676", "sample_line", "memory")
         self.project.addMapLayer(vlyr)
-        paths = self.api.export_vector(out_dir, driver="GeoJSON")
+        paths = self.api.export_vector(out_dir, [vlyr], driver="GeoJSON")["paths"]
         self.assertTrue(len(paths) >= 1)
 
-        self.assertEqual(self.api.delete_trial(group_name), group_name)
+        self.assertEqual(self.api.delete_trial(group_name)["deleted"], group_name)
         trials_after = self.api.list_trials()
-        self.assertNotIn("ApiTest", trials_after["models"])
+        self.assertNotIn(group_name, trials_after["trials"])
 
 
 if __name__ == "__main__":

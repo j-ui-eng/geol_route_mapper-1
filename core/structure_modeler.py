@@ -8,46 +8,25 @@ Strike and Dip Convention (Right-Hand Rule, RHR):
     - Dip (0-90 deg): Angle of steepest descent below the horizontal plane.
 """
 
-import datetime
-import json
 import math
 import os
-import re
 import tempfile
 
 import numpy as np
 import processing
 from osgeo import gdal
-from scipy.interpolate import Rbf
 from qgis.core import (
-    Qgis,
-    QgsFeature,
-    QgsGeometry,
-    QgsLineSymbol,
-    QgsPointXY,
     QgsProject,
     QgsRectangle,
     QgsReferencedRectangle,
-    QgsSingleSymbolRenderer,
     QgsVectorLayer,
 )
 
-from .busk import busk_surface
 from . import trial_groups
-from .interpolation import (
-    ALPHA_DEFAULT,
-    SIGMA_DEFAULT,
-    check_no_duplicates,
-    check_not_collinear,
-    detrended,
-    filter_dip_only_constraints,
-    fit_hermite_rbf,
-    gradient,
-    line_surface,
-    outcrops_xy,
-    two_point_surface,
-)
-from .contour_input import with_exact_range
+from .interpolation import check_no_duplicates, outcrops_xy
+from .dem import with_exact_range
+from .persistence import safe_stem
+from .trial_style import style_boundary, style_stratum_contours
 from .utils import log_error, log_info
 
 
@@ -69,10 +48,11 @@ def strike_dip_to_normal(strike_deg, dip_deg):
         ValueError: If strike or dip is out of valid range (including vertical dip >= 90).
     """
     if not (0.0 <= strike_deg <= 360.0):
-        raise ValueError(f"Strike must be within [0, 360] degrees, got {strike_deg}")
+        raise ValueError(f"走向は 0〜360° で入力してください（入力値: {strike_deg}）。")
     if not (0.0 <= dip_deg < 90.0):
         raise ValueError(
-            f"Dip must be within [0, 90) degrees for elevation surface z(x,y), got {dip_deg}"
+            f"傾斜は 0° 以上 90° 未満で入力してください（入力値: {dip_deg}）。"
+            "垂直な地層（傾斜 90° 以上）は、標高面として表せないため扱えません。"
         )
 
     dip_dir_rad = math.radians(strike_deg + 90.0)
@@ -126,56 +106,15 @@ def _write_float_geotiff(output_path, array, gt, proj, nodata=-9999.0):
     return output_path
 
 
-def weighted_average_normal(attitudes_with_weights):
-    """Compute a unit upward normal from weighted ``(strike_deg, dip_deg, weight)`` entries."""
-    sum_x = 0.0
-    sum_y = 0.0
-    sum_z = 0.0
-    for strike_deg, dip_deg, weight in attitudes_with_weights:
-        w = float(weight)
-        if w < 0.0:
-            raise ValueError("重みは 0 以上にしてください。")
-        nx, ny, nz = strike_dip_to_normal(float(strike_deg), float(dip_deg))
-        sum_x += w * nx
-        sum_y += w * ny
-        sum_z += w * nz
-    norm = math.sqrt(sum_x * sum_x + sum_y * sum_y + sum_z * sum_z)
-    if norm <= 1.0e-12 or sum_z / norm <= 1.0e-9:
-        raise ValueError("平均法線ベクトルが垂直または不定です。")
-    return (sum_x / norm, sum_y / norm, sum_z / norm)
 
 
-def create_planar_stratum_raster(
-    dem_path,
-    output_path,
-    x0,
-    y0,
-    z0,
-    strike_deg,
-    dip_deg,
-    dip_only_attitudes=None,
-    dip_only_weight=0.5,
-    dip_only_max_distance=None,
-    use_average_normal=False,
-):
+def create_planar_stratum_raster(dem_path, output_path, x0, y0, z0, strike_deg, dip_deg):
     """Generate a planar stratum elevation raster Z_stratum matching the input DEM grid.
 
     Uses the plane equation:
         z(x, y) = z0 - (nx * (x - x0) + ny * (y - y0)) / nz
-
-    When ``use_average_normal`` is True and ``dip_only_attitudes`` are given,
-    combines the primary normal (weight 1.0) with filtered ``dip_only`` normals
-    (weight ``dip_only_weight``).
     """
-    if use_average_normal and dip_only_attitudes:
-        weighted = [(strike_deg, dip_deg, 1.0)]
-        for _, _, _, _, w, s_deg, d_deg in filter_dip_only_constraints(
-            [(x0, y0)], dip_only_attitudes, dip_only_weight, dip_only_max_distance
-        ):
-            weighted.append((s_deg, d_deg, w))
-        nx, ny, nz = weighted_average_normal(weighted)
-    else:
-        nx, ny, nz = strike_dip_to_normal(strike_deg, dip_deg)
+    nx, ny, nz = strike_dip_to_normal(strike_deg, dip_deg)
     terrain, nodata, gt, proj, x_grid, y_grid = _read_dem_grid(dem_path)
 
     z_stratum = z0 - (nx * (x_grid - x0) + ny * (y_grid - y0)) / nz
@@ -187,136 +126,39 @@ def create_planar_stratum_raster(
 
 
 def create_dip_constrained_stratum_raster(
-    dem_path,
-    output_path,
-    outcrop_attitudes,
-    power=2.0,
-    dip_only_attitudes=None,
-    dip_only_weight=0.5,
-    dip_only_max_distance=None,
+    dem_path, output_path, outcrop_attitudes, power=2.0
 ):
-    """Generate a curved stratum raster constrained by boundary outcrops and optional dip-only outcrops."""
-    if not outcrop_attitudes:
-        raise ValueError("At least 1 outcrop attitude (x, y, z, strike, dip) is required.")
+    """Curved stratum raster: the bedding plane of each outcrop, blended by 1/distance**power.
 
-    xy_p = outcrops_xy(outcrop_attitudes)
-    check_no_duplicates(xy_p)
-    filtered_dip_only = filter_dip_only_constraints(
-        xy_p, dip_only_attitudes, dip_only_weight, dip_only_max_distance
-    )
-    all_have_attitude = all(
-        len(o) >= 5 and o[3] is not None and o[4] is not None for o in outcrop_attitudes
-    )
+    ``outcrop_attitudes`` are ``(x, y, z, strike_deg, dip_deg)`` tuples; every outcrop
+    needs a strike and dip. The surface passes through each outcrop's plane there.
+    """
+    if not outcrop_attitudes:
+        raise ValueError("走向・傾斜のある露頭が 1 点以上必要です。")
+    if any(len(o) < 5 or o[3] is None or o[4] is None for o in outcrop_attitudes):
+        raise ValueError("すべての露頭に走向・傾斜が必要です。")
+    check_no_duplicates(outcrops_xy(outcrop_attitudes))
 
     terrain, nodata, gt, proj, x_grid, y_grid = _read_dem_grid(dem_path)
     eps = 1e-6
     exp = float(power) / 2.0
-
-    if not filtered_dip_only and all_have_attitude:
-        num_acc = np.zeros_like(x_grid, dtype=np.float64)
-        den_acc = np.zeros_like(x_grid, dtype=np.float64)
-        for x_i, y_i, z_i, strike_deg, dip_deg in outcrop_attitudes:
-            nx, ny, nz = strike_dip_to_normal(float(strike_deg), float(dip_deg))
-            dx = x_grid - float(x_i)
-            dy = y_grid - float(y_i)
-            plane_z = float(z_i) - (nx * dx + ny * dy) / nz
-            w = 1.0 / np.power(dx * dx + dy * dy + eps, exp)
-            num_acc += w * plane_z
-            den_acc += w
-        z_stratum = num_acc / den_acc
-    else:
-        # Two-stage separation: IDW gradient field over G, then IDW elevation over P.
-        grad_constraints = []
-        for o in outcrop_attitudes:
-            if len(o) >= 5 and o[3] is not None and o[4] is not None:
-                gx, gy = gradient(float(o[3]), float(o[4]))
-                grad_constraints.append((float(o[0]), float(o[1]), gx, gy, 1.0))
-        for x_j, y_j, gx_j, gy_j, w_j, _, _ in filtered_dip_only:
-            grad_constraints.append((x_j, y_j, gx_j, gy_j, w_j))
-        if not grad_constraints:
-            raise ValueError("勾配制約（走向・傾斜）が 1 点以上必要です。")
-
-        gx_num = np.zeros_like(x_grid, dtype=np.float64)
-        gy_num = np.zeros_like(x_grid, dtype=np.float64)
-        g_den = np.zeros_like(x_grid, dtype=np.float64)
-        for x_j, y_j, gx_j, gy_j, w_j in grad_constraints:
-            dx = x_grid - x_j
-            dy = y_grid - y_j
-            phi = w_j / np.power(dx * dx + dy * dy + eps, exp)
-            gx_num += phi * gx_j
-            gy_num += phi * gy_j
-            g_den += phi
-        gx_hat = gx_num / g_den
-        gy_hat = gy_num / g_den
-
-        z_num = np.zeros_like(x_grid, dtype=np.float64)
-        p_den = np.zeros_like(x_grid, dtype=np.float64)
-        for o in outcrop_attitudes:
-            x_i, y_i, z_i = float(o[0]), float(o[1]), float(o[2])
-            dx = x_grid - x_i
-            dy = y_grid - y_i
-            phi_p = 1.0 / np.power(dx * dx + dy * dy + eps, exp)
-            z_i_pred = z_i + gx_hat * dx + gy_hat * dy
-            z_num += phi_p * z_i_pred
-            p_den += phi_p
-        z_stratum = z_num / p_den
-
-    _mask_and_write_stratum(output_path, terrain, nodata, gt, proj, z_stratum)
+    num_acc = np.zeros_like(x_grid, dtype=np.float64)
+    den_acc = np.zeros_like(x_grid, dtype=np.float64)
+    for x_i, y_i, z_i, strike_deg, dip_deg in outcrop_attitudes:
+        nx, ny, nz = strike_dip_to_normal(float(strike_deg), float(dip_deg))
+        dx = x_grid - float(x_i)
+        dy = y_grid - float(y_i)
+        plane_z = float(z_i) - (nx * dx + ny * dy) / nz
+        w = 1.0 / np.power(dx * dx + dy * dy + eps, exp)
+        num_acc += w * plane_z
+        den_acc += w
+    _mask_and_write_stratum(output_path, terrain, nodata, gt, proj, num_acc / den_acc)
     log_info(
-        f"Created dip-constrained stratum raster ({len(outcrop_attitudes)} boundary, "
-        f"{len(filtered_dip_only)} dip-only) at {output_path}"
+        f"Created dip-constrained stratum raster ({len(outcrop_attitudes)} outcrops) at {output_path}"
     )
     return output_path
 
 
-def create_curved_stratum_raster(
-    dem_path,
-    output_path,
-    control_points,
-    rbf_function="thin_plate",
-    outcrop_attitudes=None,
-):
-    """Generate a curved (folded) stratum elevation raster.
-
-    If ``outcrop_attitudes`` (x, y, z, strike_deg, dip_deg) are provided, uses
-    dip-constrained weighted least-squares plane blending; otherwise falls back
-    to ``scipy.interpolate.Rbf`` over ``control_points``.
-
-    Args:
-        dem_path (str): Path to reference projected DEM GeoTIFF.
-        output_path (str): Output GeoTIFF path for Z_stratum.
-        control_points (list[tuple[float, float, float]]): List of (x, y, z) points (>= 3 for RBF).
-        rbf_function (str): Radial basis function name (default 'thin_plate').
-        outcrop_attitudes (list[tuple[float, float, float, float, float]], optional):
-            Optional list of (x, y, z, strike_deg, dip_deg) constraints.
-
-    Returns:
-        str: Path to the generated stratum elevation GeoTIFF.
-    """
-    if outcrop_attitudes:
-        return create_dip_constrained_stratum_raster(
-            dem_path, output_path, outcrop_attitudes
-        )
-
-    if len(control_points) < 3:
-        raise ValueError(
-            f"At least 3 control points are required for RBF interpolation, got {len(control_points)}"
-        )
-
-    pts = np.asarray(control_points, dtype=np.float64)
-    check_no_duplicates(pts)
-    check_not_collinear(pts)
-
-    terrain, nodata, gt, proj, x_grid, y_grid = _read_dem_grid(dem_path)
-    surface = detrended(
-        pts, lambda x, y, residual: Rbf(x, y, residual, function=rbf_function)
-    )
-    z_stratum = surface(x_grid, y_grid)
-    _mask_and_write_stratum(output_path, terrain, nodata, gt, proj, z_stratum)
-    log_info(
-        f"Created curved stratum raster ({len(control_points)} pts, rbf={rbf_function}) at {output_path}"
-    )
-    return output_path
 
 
 def _mask_and_write_stratum(output_path, terrain, nodata, gt, proj, z_stratum):
@@ -331,63 +173,14 @@ def _mask_and_write_stratum(output_path, terrain, nodata, gt, proj, z_stratum):
     return _write_float_geotiff(output_path, z_stratum, gt, proj, nodata=out_nodata)
 
 
-def _write_surface(dem_path, output_path, surface):
-    """Evaluate ``surface(x_grid, y_grid)`` on the DEM grid; NaN becomes NoData."""
-    terrain, nodata, gt, proj, x_grid, y_grid = _read_dem_grid(dem_path)
-    return _mask_and_write_stratum(
-        output_path, terrain, nodata, gt, proj, surface(x_grid, y_grid)
-    )
 
 
-def create_two_point_stratum_raster(
-    dem_path, output_path, outcrop_attitudes, alpha=ALPHA_DEFAULT
-):
-    """Stratum raster blended between exactly two outcrops (see two_point_surface)."""
-    return _write_surface(
-        dem_path,
-        output_path,
-        lambda x, y: two_point_surface(x, y, outcrop_attitudes, alpha),
-    )
 
 
-def create_busk_stratum_raster(dem_path, output_path, outcrop_attitudes):
-    """Stratum raster made of circular arcs between two outcrops (see busk_surface)."""
-    return _write_surface(
-        dem_path, output_path, lambda x, y: busk_surface(x, y, outcrop_attitudes)
-    )
 
 
-def create_hermite_rbf_stratum_raster(
-    dem_path,
-    output_path,
-    outcrop_attitudes,
-    rbf_sigma=SIGMA_DEFAULT,
-    regularization=1.0e-8,
-    dip_only_attitudes=None,
-    dip_only_weight=0.5,
-    dip_only_max_distance=None,
-):
-    """Stratum raster from the gradient-constrained Gaussian RBF."""
-    surface = fit_hermite_rbf(
-        outcrop_attitudes,
-        rbf_sigma,
-        regularization,
-        dip_only_attitudes=dip_only_attitudes,
-        dip_only_weight=dip_only_weight,
-        dip_only_max_distance=dip_only_max_distance,
-    )
-    return _write_surface(dem_path, output_path, surface)
 
 
-def create_line_stratum_raster(
-    dem_path, output_path, line_xy, z0, strike_deg, dip_deg
-):
-    """Stratum raster made by shifting a drawn structure contour along dip."""
-    return _write_surface(
-        dem_path,
-        output_path,
-        lambda x, y: line_surface(x, y, line_xy, z0, strike_deg, dip_deg),
-    )
 
 
 def clip_dem_to_extent(dem_path, extent, output_path, margin_pixels=2):
@@ -417,26 +210,6 @@ def clip_dem_to_extent(dem_path, extent, output_path, margin_pixels=2):
     return output_path
 
 
-def filter_contours(contours_path, output_dir, name, extent=None, elev_min=None, elev_max=None):
-    """Limit stratum contours by elevation and cut them to the rectangle."""
-    path = contours_path
-    conditions = []
-    if elev_min is not None:
-        conditions.append(f'"STRAT_ELEV" >= {float(elev_min)}')
-    if elev_max is not None:
-        conditions.append(f'"STRAT_ELEV" <= {float(elev_max)}')
-    if conditions:
-        path = processing.run(
-            "native:extractbyexpression",
-            {
-                "INPUT": path,
-                "EXPRESSION": " AND ".join(conditions),
-                "OUTPUT": os.path.join(output_dir, f"{name}_elev.gpkg"),
-            },
-        )["OUTPUT"]
-    if extent is not None:
-        path = _clip_lines(path, extent, os.path.join(output_dir, f"{name}_clip.gpkg"))
-    return path
 
 
 def _clip_lines(path, extent, output_path):
@@ -453,52 +226,8 @@ def _clip_lines(path, extent, output_path):
     )["OUTPUT"]
 
 
-def create_intersection_points(dem_path, contours_path, output_dir, interval, name):
-    """Points where stratum contours cross terrain contours of the same elevation."""
-    terrain_path = processing.run(
-        "gdal:contour",
-        {
-            "INPUT": with_exact_range(dem_path),
-            "BAND": 1,
-            "INTERVAL": float(interval),
-            "FIELD_NAME": "ELEV",
-            "OUTPUT": os.path.join(output_dir, f"{name}_terrain_contours.gpkg"),
-        },
-    )["OUTPUT"]
-
-    terrain = {}
-    for feat in QgsVectorLayer(terrain_path, "terrain", "ogr").getFeatures():
-        terrain.setdefault(round(float(feat["ELEV"]), 3), []).append(feat.geometry())
-
-    strata = QgsVectorLayer(contours_path, "strata", "ogr")
-    layer = QgsVectorLayer(
-        "Point?field=ELV:double", f"Contour_Intersections_{name}", "memory"
-    )
-    layer.setCrs(strata.crs())
-    points = []
-    for feat in strata.getFeatures():
-        level = round(float(feat["STRAT_ELEV"]), 3)
-        for other in terrain.get(level, []):
-            hit = feat.geometry().intersection(other)
-            if hit.isEmpty():
-                continue
-            for vertex_geom in hit.asGeometryCollection():
-                if vertex_geom.type() != strata_point_type():
-                    continue
-                point = QgsFeature(layer.fields())
-                point.setGeometry(
-                    QgsGeometry.fromPointXY(QgsPointXY(vertex_geom.asPoint()))
-                )
-                point["ELV"] = level
-                points.append(point)
-    layer.dataProvider().addFeatures(points)
-    layer.updateExtents()
-    return layer
 
 
-def strata_point_type():
-    """Geometry type value of points (works on QGIS 3 and 4)."""
-    return QgsGeometry.fromPointXY(QgsPointXY(0, 0)).type()
 
 
 def compute_delta_z_raster(dem_path, stratum_path, output_delta_path):
@@ -527,8 +256,6 @@ def extract_stratum_contours_and_boundary(
     contour_interval=10.0,
     model_name="hypothesis",
     extent=None,
-    elev_min=None,
-    elev_max=None,
     load_layers=True,
 ):
     """Extract stratum structure contours and geological boundary (DeltaZ = 0).
@@ -547,6 +274,7 @@ def extract_stratum_contours_and_boundary(
     work_dir = output_dir or tempfile.mkdtemp(prefix="geol_struct_")
     os.makedirs(work_dir, exist_ok=True)
 
+    model_name = safe_stem(model_name)  # typed by the user or read from a trial file
     delta_z_path = os.path.join(work_dir, f"{model_name}_delta_z.tif")
     stratum_contours_path = os.path.join(work_dir, f"{model_name}_stratum_contours.gpkg")
     boundary_path = os.path.join(work_dir, f"{model_name}_boundary.gpkg")
@@ -592,9 +320,11 @@ def extract_stratum_contours_and_boundary(
         log_error("Failed to extract stratum contours or boundary", exc)
         raise
 
-    contours_out = filter_contours(
-        sc_res["OUTPUT"], work_dir, f"{model_name}_stratum", extent, elev_min, elev_max
-    )
+    contours_out = sc_res["OUTPUT"]
+    if extent is not None:
+        contours_out = _clip_lines(
+            contours_out, extent, os.path.join(work_dir, f"{model_name}_stratum_clip.gpkg")
+        )
     boundary_out = bd_res["OUTPUT"]
     if extent is not None:
         boundary_out = _clip_lines(
@@ -621,17 +351,11 @@ def load_stratum_contour_layers(result, model_name="hypothesis"):
     )
 
     if sc_layer.isValid():
-        sc_sym = QgsLineSymbol.createSimple(
-            {"color": "#7B1FA2", "width": "0.35", "line_style": "dash"}
-        )
-        sc_layer.setRenderer(QgsSingleSymbolRenderer(sc_sym))
+        style_stratum_contours(sc_layer)
         sc_layer.triggerRepaint()
 
     if bd_layer.isValid():
-        bd_sym = QgsLineSymbol.createSimple(
-            {"color": "#D32F2F", "width": "0.85", "line_style": "solid"}
-        )
-        bd_layer.setRenderer(QgsSingleSymbolRenderer(bd_sym))
+        style_boundary(bd_layer)
         bd_layer.triggerRepaint()
 
     return {
@@ -657,10 +381,12 @@ def register_hypothesis_group(
     if existing is not None:
         root.removeChildNode(existing)
 
-    parent = trial_groups.model_group(root, model_name) if model_name else root
-    grp = parent.addGroup(group_name)
-    # Points are drawn above the lines.
-    points = [layer for layer in extra_layers if layer.name().startswith("Outcrops_")]
+    grp = trial_groups.add_trial_group(root, group_name)
+    # Points are drawn above the lines, attitude marks above the points.
+    points = sorted(
+        (layer for layer in extra_layers if layer.name().startswith(("Attitudes_", "Outcrops_"))),
+        key=lambda layer: not layer.name().startswith("Attitudes_"),
+    )
     for layer in points:
         proj.addMapLayer(layer, False)
         grp.addLayer(layer)
@@ -675,6 +401,7 @@ def register_hypothesis_group(
         proj.addMapLayer(layer, False)
         grp.addLayer(layer)
 
+    trial_groups.collapse_other_trials(root, grp)
     return grp
 
 
@@ -793,140 +520,17 @@ def extract_cross_section_profile(
     }
 
 
-def default_trials_dir():
-    """Return the default directory for persisting trial JSON files (geol_trials/)."""
-    plugin_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    return os.path.join(os.path.dirname(plugin_root), "geol_trials")
 
 
-def next_trial_index(trials_dir, group_names=()):
-    """Return a trial number unused by saved JSON files and by layer groups."""
-    names = list(group_names)
-    if os.path.isdir(trials_dir):
-        names += os.listdir(trials_dir)
-    pattern = re.compile(r"^(?:trial_(\d+)\.json$|(?:Trial|試行)_(\d+)_)", re.IGNORECASE)
-    numbers = [int(m.group(1) or m.group(2)) for m in map(pattern.match, names) if m]
-    return max(numbers, default=0) + 1
 
 
-TRIAL_SCHEMA_VERSION = 2
-DEFAULT_DIP_ONLY_WEIGHT = 0.5
 
 
-def _normalize_outcrop_entry(entry):
-    if not isinstance(entry, dict):
-        return entry
-    normalized = dict(entry)
-    normalized.setdefault("role", "boundary")
-    normalized.setdefault("unit_label", "")
-    normalized.setdefault("raw_lithology", "")
-    return normalized
 
 
-def normalize_trial_data(trial_data, target_version=None):
-    """Return a copy of *trial_data* with v2 optional keys defaulted."""
-    payload = dict(trial_data)
-    if target_version is not None:
-        payload["schema_version"] = int(target_version)
-    else:
-        payload.setdefault("schema_version", 1)
-
-    if "magnetic_declination_deg" not in payload:
-        payload["magnetic_declination_deg"] = float(
-            payload.get("declination_west_deg", 0.0) or 0.0
-        )
-    if "declination_west_deg" not in payload:
-        payload["declination_west_deg"] = float(
-            payload["magnetic_declination_deg"] or 0.0
-        )
-    payload.setdefault("dip_only_weight", DEFAULT_DIP_ONLY_WEIGHT)
-    payload.setdefault("trial_id", payload.get("group_name", ""))
-
-    outcrops = payload.get("outcrops")
-    if isinstance(outcrops, list):
-        payload["outcrops"] = [_normalize_outcrop_entry(item) for item in outcrops]
-    else:
-        payload["outcrops"] = []
-    return payload
 
 
-def save_trial_json(trial_data, trials_dir=None, trial_index=None):
-    """Save structural modeling trial parameters to ``trial_NN.json`` (UTF-8 / LF).
-
-    Args:
-        trial_data (dict): Trial parameters (model_name, mode, params, etc.).
-        trials_dir (str, optional): Target directory (defaults to ``geol_trials/``).
-        trial_index (int, optional): Explicit trial number NN; auto-incremented if omitted.
-
-    Returns:
-        str: Path to the saved JSON file.
-    """
-    out_dir = trials_dir or default_trials_dir()
-    os.makedirs(out_dir, exist_ok=True)
-
-    if trial_index is None:
-        existing_nums = []
-        for fname in os.listdir(out_dir):
-            m = re.match(r"^trial_(\d+)\.json$", fname)
-            if m:
-                existing_nums.append(int(m.group(1)))
-        trial_index = (max(existing_nums) + 1) if existing_nums else 1
-
-    payload = normalize_trial_data(trial_data, target_version=TRIAL_SCHEMA_VERSION)
-    payload.setdefault("trial_index", int(trial_index))
-    if not payload.get("trial_id"):
-        payload["trial_id"] = f"trial_{int(trial_index):02d}"
-    payload.setdefault(
-        "created_at", datetime.datetime.now().isoformat(timespec="seconds")
-    )
-
-    out_path = os.path.join(out_dir, f"trial_{int(trial_index):02d}.json")
-    with open(out_path, "w", encoding="utf-8", newline="\n") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=2)
-    log_info(f"Saved trial JSON: {out_path}")
-    return out_path
 
 
-def load_trial_json(json_path):
-    """Load structural modeling trial parameters from a ``trial_NN.json`` file."""
-    with open(json_path, "r", encoding="utf-8") as f:
-        data = json.load(f)
-    if not isinstance(data, dict) or "mode" not in data:
-        raise ValueError(f"Invalid trial JSON format: {json_path}")
-    return normalize_trial_data(data)
 
 
-def extract_path_profile(dem_path, stratum_path, vertices, num_samples=200):
-    """``extract_cross_section_profile`` along a polyline of two or more vertices.
-
-    Samples are shared between segments by length. ``vertex_distances`` holds
-    the distance of each vertex along the line.
-    """
-    points = [(float(x), float(y)) for x, y in vertices]
-    lengths = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(points, points[1:])]
-    segments = [(a, b, n) for a, b, n in zip(points, points[1:], lengths) if n > 0]
-    total = sum(lengths)
-    if not segments:
-        raise ValueError("測線の長さが 0 です。")
-    keys = ("distances", "x", "y", "z_terrain", "z_stratum", "delta_z")
-    parts = {key: [] for key in keys}
-    crossings, start, vertex_distances = [], 0.0, [0.0]
-    for index, (a, b, length) in enumerate(segments):
-        count = max(2, int(round(num_samples * length / total)))
-        piece = extract_cross_section_profile(dem_path, stratum_path, a, b, count)
-        piece["distances"] = piece["distances"] + start
-        # The shared vertex is kept once.
-        skip = 1 if index else 0
-        for key in keys:
-            parts[key].append(piece[key][skip:])
-        for crossing in piece["zero_crossings"]:
-            moved = dict(crossing, distance=crossing["distance"] + start)
-            if not crossings or abs(moved["distance"] - crossings[-1]["distance"]) > 1.0e-6:
-                crossings.append(moved)
-        start += length
-        vertex_distances.append(start)
-    result = {key: np.concatenate(value) for key, value in parts.items()}
-    result["zero_crossings"] = crossings
-    result["vertices"] = [segments[0][0]] + [b for _, b, _ in segments]
-    result["vertex_distances"] = vertex_distances
-    return result

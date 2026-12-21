@@ -3,10 +3,10 @@
 
 import json
 
-from qgis.core import QgsProject, QgsRectangle
-from qgis.gui import QgsMapCanvas, QgsVertexMarker
-from qgis.PyQt.QtCore import QEvent, Qt
-from qgis.PyQt.QtGui import QColor, QKeySequence
+from qgis.core import QgsCoordinateTransform, QgsPointXY, QgsProject, QgsRectangle
+from qgis.gui import QgsMapCanvas
+from qgis.PyQt.QtCore import QEvent
+from qgis.PyQt.QtGui import QKeySequence
 from qgis.PyQt.QtWidgets import (
     QApplication,
     QComboBox,
@@ -23,63 +23,39 @@ from ..core.attitude import (
     dip_direction_choices,
     format_japanese,
     parse_attitude,
-    parse_japanese_attitude,
     parts_from_rhr,
     rhr_from_parts,
 )
 from ..core.coordinates import parse_latlon
 
 SCOPE, KEY = "geol_route_mapper", "inputs"
+from .outcrop_table import COL_DIP, COL_ENABLED, COL_KIND, COL_LABEL, COL_STRIKE, COL_X, COL_Y, COL_Z, PASTE_COLUMNS
+from ..core.azimuth import azimuth_correction
+from ..core.outcrop_points import publish_azimuth_correction, refresh_input_symbols
+from ..core.boundary_rows import KIND_ATTITUDE, KIND_TEXT, infer_kind
+from .outcrop_marks import MarkHover, OutcropMarks
+
 MIN_ROWS = 3
 LARGE_DEM_CELLS = 25_000_000
-# Outcrops a curved method accepts: (fewest, most); others need at least one.
-METHOD_POINTS = {
-    "two_point_hermite": (2, 2),
-    "busk_arc": (2, 2),
-    "thin_plate": (3, None),
-    "multiquadric": (3, None),
-    "cubic": (3, None),
-    "linear": (3, None),
-}
 # Saved with the project in addition to the outcrop input.
 SAVED_WIDGETS = (
     "bm_contour_interval",
     "bm_index_interval",
+    "bm_aux_enabled",
+    "bm_aux_interval",
     "bm_label_mode",
-    "bm_contour_colour",
-    "bm_stream_threshold",
-    "bm_stream_min_slope",
-    "bm_add_hillshade",
     "bm_fetch_roads",
-    "rg_min_check",
-    "rg_min",
-    "rg_max_check",
-    "rg_max",
-    "rg_points",
 )
 # Saved elsewhere in the state; listed so that a new project starts clean.
 RESET_WIDGETS = (
-    "st_model_name",
     "st_contour_interval",
     "st_radio_planar",
-    "cv_method_combo",
-    "cv_alpha",
-    "cv_sigma",
     "ex_vector_format",
     "ex_z_min",
     "ex_z_max",
 )
-# Default model names that follow the structure mode; other names are kept.
-MODE_NAMES = ("Monoclinic", "Fold")
 
 
-def method_problem(method, count):
-    """Why ``method`` cannot use ``count`` outcrops, or an empty string."""
-    fewest, most = METHOD_POINTS.get(method, (1, None))
-    if fewest <= count and (most is None or count <= most):
-        return ""
-    need = f"ちょうど {fewest} 点" if most == fewest else f"{fewest} 点以上"
-    return f"この手法は露頭が{need}必要です（今は {count} 点）"
 
 
 def parse_rows(text):
@@ -99,9 +75,8 @@ class FieldInputMixin:
     def _setup_field_inputs(self):
         self._restoring = False
         self._applying_notation = False
-        self._markers = []
-        self.pl_strike.valueChanged.connect(self._sync_attitude_text)
-        self.pl_dip.valueChanged.connect(self._sync_attitude_text)
+        self._mark_item = None
+        self._mark_hover = None
         project = QgsProject.instance()
         project.writeProject.connect(self._save_inputs)
         project.readProject.connect(self._on_project_read)
@@ -115,42 +90,48 @@ class FieldInputMixin:
             signal.connect(self._on_input_edited)
         for selector in self._selectors():
             selector.changed.connect(self._on_input_edited)
-        self.st_radio_planar.toggled.connect(self._follow_mode_name)
-        self.cv_method_combo.currentIndexChanged.connect(self._on_input_edited)
-        self.area_combo.activated.connect(self._on_input_edited)
         self.cv_table.currentCellChanged.connect(self._show_row_attitude)
         self.cv_table.itemChanged.connect(self._show_row_attitude)
         self.cv_table.installEventFilter(self)
         for signal in (
             self.cv_table.itemChanged,
-            self.pl_lat.textChanged,
-            self.pl_lon.textChanged,
-            self.pl_x0.valueChanged,
-            self.pl_y0.valueChanged,
-            self.pl_z0.valueChanged,
-            self.pl_strike.valueChanged,
-            self.pl_dip.valueChanged,
             self.st_radio_planar.toggled,
             self.st_coord_mode.currentIndexChanged,
             self.st_declination.valueChanged,
-            self.st_model_name.currentTextChanged,
         ):
             signal.connect(self._on_input_edited)
         self.dem_combo.layerChanged.connect(self._update_run_status)
-        self.rg_range.changed.connect(self._update_run_status)
+        self.dem_combo.layerChanged.connect(self._publish_correction)
+        QgsProject.instance().readProject.connect(self._publish_correction)
         self.visibilityChanged.connect(self._refresh_markers)
         QgsProject.instance().fileNameChanged.connect(self._update_unsaved_warning)
         self._restore_inputs()
-        self._load_lithology_stack()
         self._update_unsaved_warning()
         self._update_run_status()
+        self._publish_correction()
 
     def _on_input_edited(self, *_):
         if self._restoring:
             return
         QgsProject.instance().setDirty(True)
+        self._publish_correction()
         self._refresh_markers()
         self._update_run_status()
+
+    def _publish_correction(self):
+        """Tell readings layers how the entered strikes turn (declination + grid convergence)."""
+        layer = self.dem_combo.currentLayer()
+        crs = self._model_crs()
+        if layer is None or crs is None:
+            publish_azimuth_correction(-self.st_declination.value())
+            return
+        centre = layer.extent().center()
+        if layer.crs() != crs:
+            centre = QgsCoordinateTransform(layer.crs(), crs, QgsProject.instance()).transform(centre)
+        publish_azimuth_correction(azimuth_correction(self.st_declination.value(), centre.x(), centre.y(), crs))
+        for item in QgsProject.instance().mapLayers().values():
+            if hasattr(item, "fields"):
+                refresh_input_symbols(item)
 
     # -- keep the input with the project --------------------------------
     def _widget_values(self, names):
@@ -180,6 +161,9 @@ class FieldInputMixin:
             else:
                 widget.setValue(value)
 
+    def _selectors(self):
+        return self.bm_range, self.ex_range
+
     def _range_state(self):
         return [
             None
@@ -195,41 +179,19 @@ class FieldInputMixin:
         ]
 
     def _restore_ranges(self, ranges):
-        self._applying_area = True  # keep the selected area name
-        try:
-            for selector, item in zip(self._selectors(), ranges):
-                selector.set_extent(
-                    None if item is None else (QgsRectangle(*item[:4]), item[4])
-                )
-        finally:
-            self._applying_area = False
+        for selector, item in zip(self._selectors(), ranges):
+            selector.set_extent(None if item is None else (QgsRectangle(*item[:4]), item[4]))
 
     def _input_state(self):
         return {
             "dem": self.dem_combo.currentLayer().id() if self.dem_combo.currentLayer() else "",
-            "model": self.st_model_name.currentText(),
             "interval": self.st_contour_interval.value(),
             "coord_mode": self._coord_mode,
             "planar": self.st_radio_planar.isChecked(),
-            "texts": [self.pl_attitude.text(), self.pl_lat.text(), self.pl_lon.text()],
-            "numbers": [
-                spin.value()
-                for spin in (self.pl_x0, self.pl_y0, self.pl_z0, self.pl_strike, self.pl_dip)
-            ],
-            "method": self.cv_method_combo.currentData(),
-            "alpha": self.cv_alpha.value(),
-            "overlay": self.cv_overlay.isChecked(),
-            "sigma": self.cv_sigma.value(),
             "declination_west": self.st_declination.value(),
-            "line_preset": self.bm_line_preset.currentText(),
-            "line_transparency": self.bm_line_opacity.value(),
-            "area": self.area_combo.currentText(),
             "road_source": self.bm_road_source.currentData(),
-            "streams": self.bm_extract_streams.isChecked(),
             "widgets": self._widget_values(SAVED_WIDGETS),
             "ranges": self._range_state(),
-            "line": None if self._line_xy is None else [self._line_xy, self._line_crs],
-            "trust_distance": self.rg_trust.value(),
             "export": [
                 self.ex_geojson_dir.text(),
                 self.ex_mbtiles_path.text(),
@@ -255,7 +217,6 @@ class FieldInputMixin:
         # Never carry one project's outcrops into another.
         self._reset_inputs()
         self._restore_inputs()
-        self._load_lithology_stack()
         self._update_unsaved_warning()
         self.sync_hypothesis_groups()
 
@@ -266,27 +227,16 @@ class FieldInputMixin:
 
     def _reset_inputs(self, *_):
         self._section_path = None
-        self._export_skip = set()
         self._painted = set()
         self.st_compare_legend.setText("")
         self._clear_bands()
         self._restoring = True
         try:
-            for edit in (self.pl_attitude, self.pl_lat, self.pl_lon):
-                edit.clear()
-            for spin in (self.pl_x0, self.pl_y0, self.pl_z0, self.pl_strike):
-                spin.setValue(0.0)
-            self.pl_dip.setValue(30.0)
-            # Areas belong to the project being opened.
-            self._reload_areas()
-            self._apply_area(0)
             self._set_widget_values(self._defaults)
-            self._set_line(None, None)
+            for selector in self._selectors():
+                selector.set_extent(None)
             self._trial_rasters.clear()
             self._active_trial = None
-            self.cv_overlay.setChecked(False)
-            self.bm_extract_streams.setChecked(True)
-            self.rg_trust.setValue(0.0)
             self.ex_geojson_dir.clear()
             self.ex_mbtiles_path.clear()
             self.st_declination.setValue(0.0)
@@ -295,6 +245,7 @@ class FieldInputMixin:
         finally:
             self._restoring = False
         self._refresh_markers()
+        self._refresh_reference()
         self._update_run_status()
 
     def _restore_inputs(self):
@@ -307,7 +258,6 @@ class FieldInputMixin:
             layer = QgsProject.instance().mapLayer(state.get("dem", ""))
             if layer is not None:
                 self.dem_combo.setLayer(layer)
-            self.st_model_name.setCurrentText(state["model"])
             self.st_contour_interval.setValue(state["interval"])
             # The stored values are already in the stored mode: do not convert.
             self.st_coord_mode.blockSignals(True)
@@ -318,26 +268,10 @@ class FieldInputMixin:
             self._coord_mode = state["coord_mode"]
             self._update_coord_widgets()
             (self.st_radio_planar if state["planar"] else self.st_radio_curved).setChecked(True)
-            for edit, text in zip((self.pl_attitude, self.pl_lat, self.pl_lon), state["texts"]):
-                edit.setText(text)
-            spins = (self.pl_x0, self.pl_y0, self.pl_z0, self.pl_strike, self.pl_dip)
-            for spin, value in zip(spins, state["numbers"]):
-                spin.setValue(value)
-            self.cv_method_combo.setCurrentIndex(
-                max(0, self.cv_method_combo.findData(state["method"]))
-            )
-            self.cv_alpha.setValue(state["alpha"])
-            self.cv_overlay.setChecked(state.get("overlay", False))
-            self.cv_sigma.setValue(state["sigma"])
             self.st_declination.setValue(state["declination_west"])
-            self._select_area(state.get("area", ""))
             self._set_widget_values(state.get("widgets", {}))
             if "ranges" in state:
                 self._restore_ranges(state["ranges"])
-            if state.get("line"):
-                self._set_line(*state["line"])
-            self.bm_extract_streams.setChecked(state.get("streams", True))
-            self.rg_trust.setValue(state.get("trust_distance", 0.0))
             if "export" in state:
                 folder, mbtiles, driver, z_min, z_max = state["export"]
                 self.ex_geojson_dir.setText(folder)
@@ -348,15 +282,12 @@ class FieldInputMixin:
             self.bm_road_source.setCurrentIndex(
                 max(0, self.bm_road_source.findData(state.get("road_source")))
             )
-            if "line_transparency" in state:
-                self.bm_line_preset.setCurrentText(state["line_preset"])
-                self.bm_line_opacity.setValue(state["line_transparency"])
             self.cv_table.clearContents()
             self.cv_table.setRowCount(max(MIN_ROWS, len(state["table"])))
             checked_list = state.get("table_checked") or []
             for r, row in enumerate(state["table"]):
                 for c, text in enumerate(row):
-                    if c == 5:
+                    if c == COL_ENABLED:
                         continue
                     if text and c < self.cv_table.columnCount():
                         self.cv_table.setItem(r, c, QTableWidgetItem(text))
@@ -365,6 +296,7 @@ class FieldInputMixin:
         finally:
             self._restoring = False
         self._refresh_markers()
+        self._refresh_reference()
         self._update_run_status()
 
     # -- strike and dip of one table row ----------------------------------
@@ -421,13 +353,13 @@ class FieldInputMixin:
             self.tbl_angle.value(), self.tbl_side.currentText(), self.tbl_dir.currentText()
         )
         # Format before writing: each write reloads the pull-downs.
-        for column, text in zip((3, 4), format_japanese(rhr, self.tbl_dip.value())):
+        for column, text in zip((COL_STRIKE, COL_DIP), format_japanese(rhr, self.tbl_dip.value())):
             self.cv_table.setItem(row, column, QTableWidgetItem(text))
 
     def _show_row_attitude(self, *_):
         """Show how the current row is read, and load it into the pull-downs."""
         row = self.cv_table.currentRow()
-        strike_text, dip_text = (self._cell(row, c) if row >= 0 else "" for c in (3, 4))
+        strike_text, dip_text = (self._cell(row, c) if row >= 0 else "" for c in (COL_STRIKE, COL_DIP))
         if not strike_text:
             self.tbl_converted.setText("")
             return
@@ -447,83 +379,16 @@ class FieldInputMixin:
         self.tbl_dip.setValue(dip)
 
     # -- choices that depend on the input ---------------------------------
-    def _sync_attitude_text(self, *_):
-        """Never leave a typed attitude that differs from the values in use."""
-        text = self.pl_attitude.text().strip()
-        if not text or self._applying_notation or self._restoring:
-            return
-        current = (self.pl_strike.value(), self.pl_dip.value())
-        try:
-            typed = parse_japanese_attitude(text)
-        except ValueError:
-            typed = None
-        if typed is None or any(abs(a - b) > 0.05 for a, b in zip(typed, current)):
-            self.pl_attitude.setText(" ".join(format_japanese(*current)))
-
-    def _follow_mode_name(self, planar):
-        if not self._restoring and self.st_model_name.currentText() in MODE_NAMES:
-            self.st_model_name.setCurrentText(MODE_NAMES[0 if planar else 1])
-
-    def _table_stats(self):
-        """Return (boundary_count, dip_only_count, attitude_count) for enabled rows."""
-        boundary = dip_only = attitudes = 0
-        for r in range(self.cv_table.rowCount()):
-            if not self._row_enabled(r):
-                continue
-            if not (self._cell(r, 0).strip() and self._cell(r, 1).strip()):
-                continue
-            if self._row_role(r) == "dip_only":
-                dip_only += 1
-            else:
-                boundary += 1
-            if self._cell(r, 3).strip():
-                attitudes += 1
-        return boundary, dip_only, attitudes
 
     def _table_count(self):
-        boundary, dip_only, _ = self._table_stats()
-        return boundary + dip_only
-
-    def _method_badge_and_tip(self, key, hint, boundary, dip_only, attitudes):
-        """Return (badge, tooltip, problem) for a curved method."""
-        total = boundary + dip_only
-        if total == 0:
-            return "", f"{hint}（{key}）", ""
-        count_for_check = boundary if boundary else total
-        problem = method_problem(key, count_for_check)
-        if problem:
-            return "[条件不足]", f"{problem}\n{hint}（{key}）", problem
-        recommended = (
-            (key == "two_point_hermite" and boundary == 2 and attitudes >= 2)
-            or (key in ("dip_constrained", "hermite_rbf") and attitudes >= 1 and (dip_only >= 1 or boundary != 2))
-            or (key == "thin_plate" and boundary >= 3 and attitudes == 0)
+        """Enabled rows that have both coordinates."""
+        return sum(
+            1
+            for r in range(self.cv_table.rowCount())
+            if self._row_enabled(r) and self._cell(r, COL_X).strip() and self._cell(r, COL_Y).strip()
         )
-        badge = "[推奨]" if recommended else "[利用可]"
-        return badge, f"{badge} {hint}（{key}）", ""
 
-    def _update_method_choices(self):
-        """Update method badges, tooltips, and enabled state from table rows."""
-        boundary, dip_only, attitudes = self._table_stats()
-        total = boundary + dip_only
-        model = self.cv_method_combo.model()
-        current_problem = ""
-        for index in range(self.cv_method_combo.count()):
-            key = self.cv_method_combo.itemData(index)
-            base_label = getattr(self, "_method_base_labels", {}).get(
-                key, self.cv_method_combo.itemText(index).split(" [", 1)[0]
-            )
-            hint = getattr(self, "_method_hints", {}).get(key, "")
-            badge, tip, problem = self._method_badge_and_tip(
-                key, hint, boundary, dip_only, attitudes
-            )
-            model.item(index).setEnabled(not total or not problem)
-            self.cv_method_combo.setItemText(
-                index, f"{base_label} {badge}" if badge else base_label
-            )
-            self.cv_method_combo.setItemData(index, tip, Qt.ToolTipRole)
-            if index == self.cv_method_combo.currentIndex():
-                current_problem = problem
-        return current_problem
+
 
     # -- paste and clear -------------------------------------------------
     def eventFilter(self, watched, event):
@@ -542,7 +407,8 @@ class FieldInputMixin:
         for r, cells in enumerate(parse_rows(text), start=top):
             if r >= self.cv_table.rowCount():
                 self.cv_table.insertRow(r)
-            for c, value in enumerate(cells[: 5 - left], start=left):
+            first = PASTE_COLUMNS.index(left) if left in PASTE_COLUMNS else 0
+            for c, value in zip(PASTE_COLUMNS[first:], cells):
                 self.cv_table.setItem(r, c, QTableWidgetItem(value))
 
     def _clear_table(self):
@@ -551,99 +417,77 @@ class FieldInputMixin:
         self._on_input_edited()
 
     # -- show the outcrops being entered ----------------------------------
-    def _entered_points(self):
-        """``(x, y)`` in the model CRS for every outcrop that can be read."""
-        return [(x, y) for x, y, _ in self._entered_point_roles()]
-
-    def _entered_point_roles(self):
-        """``(x, y, role)`` in the model CRS for every enabled outcrop."""
+    def _entered_marks(self):
+        """One dict per enabled row whose position can be read, positions in the model CRS."""
         crs = self._model_crs()
         if crs is None:
             return []
-        if self.st_radio_planar.isChecked():
-            pairs = [
-                (
-                    self.pl_lat.text(),
-                    self.pl_lon.text(),
-                    "boundary",
-                )
-                if self._coord_mode == "latlon"
-                else (self.pl_x0.value() or "", self.pl_y0.value() or "", "boundary")
-            ]
-        else:
-            pairs = [
-                (self._cell(r, 0), self._cell(r, 1), self._row_role(r))
-                for r in range(self.cv_table.rowCount())
-                if self._row_enabled(r)
-            ]
-        points = []
-        for first, second, role in pairs:
-            if not (str(first).strip() and str(second).strip()):
+        marks = []
+        for row in range(self.cv_table.rowCount()):
+            first, second = self._cell(row, COL_X), self._cell(row, COL_Y)
+            if not (self._row_enabled(row) and first and second):
                 continue
             try:
-                if self._coord_mode == "latlon":
-                    x, y = self._latlon_to_xy(*parse_latlon(first, second), crs)
-                    points.append((x, y, role))
-                else:
-                    points.append((float(first), float(second), role))
+                marks.append(self._mark_of_row(row, first, second, crs))
             except ValueError:
                 continue  # half-typed values are not an error here
-        return points
+        return marks
+
+    def _mark_of_row(self, row, first, second, crs):
+        if self._coord_mode == "latlon":
+            x, y = self._latlon_to_xy(*parse_latlon(first, second), crs)
+        else:
+            x, y = float(first), float(second)
+        label = self._cell(row, COL_LABEL)
+        kind = infer_kind(self._cell(row, COL_KIND), label) or KIND_ATTITUDE
+        strike = dip = None
+        if self._cell(row, COL_STRIKE) and self._cell(row, COL_DIP):
+            strike, dip = parse_attitude(self._cell(row, COL_STRIKE), self._cell(row, COL_DIP))
+        z = float(self._cell(row, COL_Z)) if self._cell(row, COL_Z) else 0.0
+        # turned the way the model turns it, so the trial's Attitudes_ symbol lies right on top
+        turn = azimuth_correction(self.st_declination.value(), x, y, crs)
+        return {
+            "x": x, "y": y, "kind": kind, "kind_text": KIND_TEXT[kind], "label": label, "row": row + 1,
+            "dip": dip, "z": z, "strike_text": "" if strike is None else f"{strike:g}",
+            "strike": None if strike is None else (strike + turn) % 360.0,
+        }
 
     def _clear_markers(self):
-        canvas = self.iface.mapCanvas()
-        for marker in self._markers:
-            canvas.scene().removeItem(marker)
-        self._markers = []
+        item, self._mark_item = self._mark_item, None
+        hover, self._mark_hover = self._mark_hover, None
+        if hover is not None:
+            hover.release()
+        if item is not None:
+            item.scene().removeItem(item)
 
     def _refresh_markers(self, *_):
         canvas = self.iface.mapCanvas()
         if not isinstance(canvas, QgsMapCanvas):
             return
-        self._clear_markers()
-        if not self.isVisible():
+        marks = self._entered_marks() if self.isVisible() else []
+        if not marks:
+            self._clear_markers()
             return
-        from qgis.core import QgsCoordinateTransform, QgsPointXY
-
-        crs = self._model_crs()
-        points = self._entered_point_roles()
-        if not points:
-            return
+        if self._mark_item is None:
+            self._mark_item = OutcropMarks(canvas)
+            self._mark_hover = MarkHover(canvas, self._mark_item)
         transform = QgsCoordinateTransform(
-            crs, canvas.mapSettings().destinationCrs(), QgsProject.instance()
+            self._model_crs(), canvas.mapSettings().destinationCrs(), QgsProject.instance()
         )
-        for x, y, role in points:
-            marker = QgsVertexMarker(canvas)
-            marker.setCenter(transform.transform(QgsPointXY(x, y)))
-            if role == "dip_only":
-                marker.setIconType(QgsVertexMarker.ICON_TRIANGLE)
-                marker.setColor(QColor("#1565C0"))
-            else:
-                marker.setIconType(QgsVertexMarker.ICON_CIRCLE)
-                marker.setColor(QColor(Qt.black))
-            marker.setIconSize(10)
-            marker.setPenWidth(2)
-            self._markers.append(marker)
+        for mark in marks:
+            mark["point"] = transform.transform(QgsPointXY(mark["x"], mark["y"]))
+        self._mark_item.set_marks(marks)
 
     # -- what the run button will do --------------------------------------
     def _update_run_status(self, *_):
-        parts = ["範囲: " + ("全域" if self._extent is None else "指定あり")]
-        if self.st_radio_planar.isChecked() and self._line_xy is not None:
-            parts.append("走向線を使用")
+        parts = []
         west = self.st_declination.value()
         parts.append(f"偏角: 西 {west:.1f}°" if west else "偏角: 補正なし")
         dem = self.dem_combo.currentLayer()
-        if dem is not None and self._extent is None:
+        if dem is not None:
             cells = dem.width() * dem.height()
             if cells > LARGE_DEM_CELLS:
-                parts.append(f"{cells / 1e6:.0f} 百万セル。範囲を指定すると速くなります")
-        problem = self._update_method_choices()
-        if problem and not self.st_radio_planar.isChecked():
-            parts.insert(0, problem)
-        points = self._entered_points() if self.st_radio_planar.isChecked() else []
-        if self.st_radio_planar.isChecked() and self._line_xy is None:
-            if self._coord_mode == "latlon" and points:
-                parts.insert(0, f"露頭: {self.pl_lat.text()}, {self.pl_lon.text()}")
-            elif not points:
-                parts.insert(0, "露頭: 未入力")
+                parts.append(f"{cells / 1e6:.0f} 百万セル。必要な範囲に切り抜いた DEM を選ぶと速くなります")
+        if self.st_radio_planar.isChecked() and not self._reference_candidates():
+            parts.insert(0, "基準露頭: 走向・傾斜のある行がありません")
         self.st_status.setText(" / ".join(parts))

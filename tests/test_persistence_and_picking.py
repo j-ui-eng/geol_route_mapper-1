@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from ui_patch import patch_ui  # noqa: E402
 import test_coordinates_and_trials as coords  # noqa: E402  (starts QGIS)
 
 from qgis.core import (  # noqa: E402
@@ -18,6 +19,7 @@ from qgis.core import (  # noqa: E402
 )
 from qgis.PyQt.QtCore import QCoreApplication, Qt  # noqa: E402
 
+from geol_route_mapper.core import basemap_generator  # noqa: E402
 from geol_route_mapper.core.outcrop_import import read_outcrops, sample_dem  # noqa: E402
 
 
@@ -60,20 +62,26 @@ class TestPersistenceAndPicking(unittest.TestCase):
 
     def test_picking_fills_planar_and_table(self):
         main_dock, dock = self._dock()
-        with patch.object(main_dock, "notify_user"):
-            dock._start_point_pick("planar")
-            dock._on_point_clicked(QgsPointXY(-43495, 28000))
-            self.assertIsNone(dock._point_tool)
-            self.assertEqual(dock.pl_z0.value(), 950.0)
-            self.assertAlmostEqual(dock._planar_origin()[0], -43495, delta=0.05)
+        from geol_route_mapper.core.outcrop_entry import build_entry
 
-            dock._start_point_pick("table")
-            dock._on_point_clicked(QgsPointXY(-43495, 28000))
-            dock._on_point_clicked(QgsPointXY(-43395, 28000))
+        def fake_dialog(_parent, _memory, _labels, z, _where):
+            dlg = MagicMock()
+            dlg.exec_.return_value = 1
+            dlg.entry = build_entry("attitude", "A", "30/40", float(z))
+            return dlg
+
+        with patch_ui("notify_user"), patch(
+            "geol_route_mapper.ui.outcrop_picker.OutcropEntryDialog", side_effect=fake_dialog
+        ):
+            dock._start_pick()
+            dock._on_pick_clicked(QgsPointXY(-43495, 28000))
+            dock._on_pick_clicked(QgsPointXY(-43395, 28000))
             self.assertEqual([dock._cell(r, 2) for r in range(2)], ["950.00", "960.00"])
+            self.assertAlmostEqual(dock._planar_reference()[0], -43495, delta=0.05)
             self.assertTrue(dock.cv_pick_btn.isChecked())
-            dock._on_point_clicked(QgsPointXY(0, 0), Qt.RightButton)
+            dock._end_pick()
             self.assertFalse(dock.cv_pick_btn.isChecked())
+            self.assertIsNone(dock._pick_tool)
 
             dock.cv_table.item(0, 2).setText("")
             dock._fill_elevations()
@@ -86,24 +94,21 @@ class TestPersistenceAndPicking(unittest.TestCase):
         main_dock, dock = self._dock()
         trials = os.path.join(self.tmp, "trials")
         messages = []
-        with patch.object(
-            main_dock, "notify_user", lambda *a, **k: messages.append(a[2])
-        ), patch.object(main_dock, "default_trials_dir", lambda: trials):
+        with patch_ui("notify_user", lambda *a, **k: messages.append(a[2])
+        ), patch_ui("default_trials_dir", lambda: trials):
             # Docks left by other tests may have saved their mode into this project.
             dock.st_radio_planar.setChecked(True)
             dock.st_coord_mode.setCurrentIndex(1)
-            dock.pl_x0.setValue(-43500)
-            dock.pl_y0.setValue(28000)
-            dock.pl_z0.setValue(950)
-            dock.rg_points.setChecked(True)
+            dock._append_row({0: "-43500", 1: "28000", 2: "950", 3: "30", 4: "40"})
+            dock._refresh_reference()
             dock._on_run_structure_model()
         self.assertIn("作成・保存", messages[-1])
         self.assertTrue(project.write())
         project.clear()
         self.assertTrue(project.read(project_path))
-        group = project.layerTreeRoot().findGroup("Trial_01_Monoclinic")
+        group = project.layerTreeRoot().findGroup("Trial_01_Planar")
         layers = [node.layer() for node in group.findLayers()]
-        self.assertEqual(len(layers), 4)
+        self.assertEqual(len(layers), 3)
         folder = os.path.join(self.tmp, "survey_geol")
         for layer in layers:
             self.assertTrue(layer.isValid(), layer.name())
@@ -122,19 +127,17 @@ class TestPersistenceAndPicking(unittest.TestCase):
         dock.bm_dem_combo.setLayer(self.dem)
         dock.bm_fetch_roads.setChecked(False)
         messages = []
-        with patch.object(
-            main_dock, "notify_user", lambda *a, **k: messages.append(a[2])
-        ), patch.object(main_dock, "extract_streams", lambda *a, **k: None):
-            dock.bm_add_hillshade.setChecked(True)  # off by default
+        with patch_ui("notify_user", lambda *a, **k: messages.append(a[2])
+        ), patch.object(basemap_generator, "fetch_osm_roads", lambda *a, **k: None):
             dock._on_generate_basemap()
             dock._on_generate_basemap()  # regeneration must not overwrite files
         self.assertIn("生成しました", messages[-1])
         folder = os.path.join(self.tmp, "survey_geol")
-        for name in ("basemap.gpkg", "basemap_2.gpkg", "hillshade.tif", "hillshade_2.tif"):
+        for name in ("basemap.gpkg", "basemap_2.gpkg"):
             self.assertTrue(os.path.isfile(os.path.join(folder, name)), name)
         QCoreApplication.processEvents()  # removed layers are dropped later
         made = [l for l in project.mapLayers().values() if l.id() != self.dem.id()]
-        self.assertEqual(len(made), 2)  # contours once, and the hillshade
+        self.assertEqual(len(made), 1)  # contours once; the first run's layer is removed
         for layer in made:
             self.assertTrue(layer.isValid(), layer.name())
             self.assertIn("survey_geol", layer.source())

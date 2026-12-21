@@ -1,19 +1,26 @@
 # -*- coding: utf-8 -*-
-"""Layer tree layout of hypotheses: ``Model_<name>`` / ``Trial_NN_<name>``.
+"""Layer tree layout of hypotheses: flat ``Trial_NN_<model name>`` groups.
 
-Top-level ``Trial_*`` / ``試行_*`` groups from older projects are still listed,
-but are never removed automatically.
+Top-level order, top to bottom: trials (newest first), imported packages (GeoTrail),
+``Basemap``, then the person's own layers, which are never moved.
+
+Projects from older versions kept trials inside ``Model_<name>`` groups, or used
+``試行_NN_<name>``. Those are still listed and can be removed, but nothing creates
+them any more and nothing is removed automatically.
 """
 
 import re
+import unicodedata
 
 from qgis.core import QgsLayerTreeGroup, QgsProject
 
-MODEL_PREFIX = "Model_"
-MODEL_PRESETS = ("Monoclinic", "Anticline", "Syncline", "Fold", "Unconformity")
-PINNED_KEY = "geolroutemapper/pinned"
+LEGACY_MODEL_PREFIX = "Model_"
 SUMMARY_KEY = "geolroutemapper/summary"
+IMPORT_KEY = "geolroutemapper/import"
+BASEMAP_NAME = "Basemap"
+RANK_TRIAL, RANK_IMPORT, RANK_BASEMAP, RANK_OTHER = range(4)
 _TRIAL = re.compile(r"^(?:Trial|試行)_(\d+)_(.*)$")
+_COMPOSITE = re.compile(r"^Composite_(\d+)$")
 
 
 def _child_groups(node):
@@ -28,73 +35,101 @@ def is_trial(node):
     return isinstance(node, QgsLayerTreeGroup) and _TRIAL.match(node.name()) is not None
 
 
+def is_composite(node):
+    """True for a ``Composite_NN`` group (the layers of one stratigraphic composition)."""
+    return isinstance(node, QgsLayerTreeGroup) and _COMPOSITE.match(node.name()) is not None
+
+
+def list_composites(root):
+    """Composition groups, oldest first."""
+    found = [g for g in _child_groups(root) if is_composite(g)]
+    return sorted(found, key=lambda g: int(_COMPOSITE.match(g.name()).group(1)))
+
+
+def auto_model_name(mode, target_boundary=None):
+    """Group name for a new trial: ``Planar``, or the target boundary in ASCII letters and digits."""
+    if mode == "planar":
+        return "Planar"
+    cleaned = re.sub(r"[^0-9A-Za-z]+", "_", unicodedata.normalize("NFKC", target_boundary or "")).strip("_")
+    return cleaned or ("Curved" if mode == "curved" else "Boundary")
+
+
+def model_name_of(group):
+    """The model name part of a trial group's name."""
+    return _TRIAL.match(group.name()).group(2)
+
+
 def list_trials(root):
-    """Return ``{model name: [trial groups, oldest first]}``."""
-    models = {}
+    """Trial groups, oldest first (top level, plus those inside legacy ``Model_*``)."""
+    trials = []
     for child in _child_groups(root):
-        if child.name().startswith(MODEL_PREFIX):
-            trials = [g for g in _child_groups(child) if is_trial(g)]
-            if trials:
-                models.setdefault(child.name()[len(MODEL_PREFIX):], []).extend(trials)
+        if child.name().startswith(LEGACY_MODEL_PREFIX):
+            trials += [g for g in _child_groups(child) if is_trial(g)]
         elif is_trial(child):
-            models.setdefault(_TRIAL.match(child.name()).group(2), []).append(child)
-    for trials in models.values():
-        trials.sort(key=_number)
-    return models
+            trials.append(child)
+    return sorted(trials, key=_number)
 
 
 def all_group_names(root):
     """Names of every top-level group and every trial group (for numbering)."""
-    names = [g.name() for g in _child_groups(root)]
-    return names + [g.name() for trials in list_trials(root).values() for g in trials]
+    return [g.name() for g in _child_groups(root)] + [g.name() for g in list_trials(root)]
 
 
-def model_group(root, model_name):
-    """Return the parent group of a model, creating it if needed."""
-    name = MODEL_PREFIX + model_name
-    for child in _child_groups(root):
-        if child.name() == name:
-            return child
-    # Keep models above the basemap, in the order they were created.
-    names = [child.name() for child in root.children()]
-    if "Basemap" in names:
-        return root.insertGroup(names.index("Basemap"), name)
-    return root.addGroup(name)
+def _rank(node):
+    """Where a top-level node belongs in the order (see the module docstring)."""
+    if isinstance(node, QgsLayerTreeGroup):
+        if is_trial(node) or is_composite(node) or node.name().startswith(LEGACY_MODEL_PREFIX):
+            return RANK_TRIAL
+        if node.customProperty(IMPORT_KEY):
+            return RANK_IMPORT
+        if node.name() == BASEMAP_NAME:
+            return RANK_BASEMAP
+    return RANK_OTHER
+
+
+def insertion_index(root, rank):
+    """Index for a new top-level group of ``rank``: above the first node of the same or a lower place."""
+    for index, child in enumerate(root.children()):
+        if _rank(child) >= rank:
+            return index
+    return len(root.children())
+
+
+def add_trial_group(root, name):
+    """A new top-level group at the very top (the newest trial is the first one)."""
+    return root.insertGroup(insertion_index(root, RANK_TRIAL), name)
+
+
+def add_composite_group(root, name):
+    """A new ``Composite_NN`` group at the very top, level with the trials."""
+    return root.insertGroup(insertion_index(root, RANK_TRIAL), name)
+
+
+def add_import_group(root, name):
+    """A new top-level group for imported data: below the trials, above ``Basemap``."""
+    group = root.insertGroup(insertion_index(root, RANK_IMPORT), name)
+    group.setCustomProperty(IMPORT_KEY, True)
+    return group
+
+
+def add_basemap_group(root):
+    """The ``Basemap`` group: below trials and imports, above the person's own layers."""
+    return root.insertGroup(insertion_index(root, RANK_BASEMAP), BASEMAP_NAME)
+
+
+def collapse_other_trials(root, keep):
+    """Fold every trial group but ``keep``, which stays open."""
+    for group in list_trials(root):
+        group.setExpanded(group is keep)
+    keep.setExpanded(True)
 
 
 def remove_trial(group, project=None):
-    """Remove a trial group and its layers, and its model group if now empty."""
+    """Remove a trial group and its layers (and an emptied legacy ``Model_*`` group)."""
     proj = project or QgsProject.instance()
     parent = group.parent()
     layer_ids = [node.layerId() for node in group.findLayers()]
     parent.removeChildNode(group)
     proj.removeMapLayers(layer_ids)
-    if parent.name().startswith(MODEL_PREFIX) and not parent.children():
+    if parent.name().startswith(LEGACY_MODEL_PREFIX) and not parent.children():
         parent.parent().removeChildNode(parent)
-
-
-def prune(model_name, keep, project=None):
-    """Keep the newest ``keep`` unpinned trials of a model (0 = no limit).
-
-    Returns:
-        list[str]: Names of the removed trial groups.
-    """
-    proj = project or QgsProject.instance()
-    if keep <= 0:
-        return []
-    parent_name = MODEL_PREFIX + model_name
-    candidates = [
-        group
-        for group in list_trials(proj.layerTreeRoot()).get(model_name, [])
-        if group.parent().name() == parent_name
-        and not group.customProperty(PINNED_KEY, False) in (True, "true", 1)
-    ]
-    removed = []
-    for group in candidates[: max(0, len(candidates) - keep)]:
-        removed.append(group.name())
-        remove_trial(group, proj)
-    return removed
-
-
-def is_pinned(group):
-    return group.customProperty(PINNED_KEY, False) in (True, "true", 1)

@@ -50,7 +50,7 @@ class TestTrialRecords(unittest.TestCase):
         features = list(layer.getFeatures())
         self.assertEqual(len(features), 2)
         self.assertAlmostEqual(features[0]["misfit_m"], 3.0)
-        self.assertEqual(features[0]["label"], "1: 210/50")
+        self.assertEqual(features[0]["label"], "1")
         self.assertFalse(features[1]["misfit_m"])  # outside the surface
         self.assertAlmostEqual(worst, 3.0)
 

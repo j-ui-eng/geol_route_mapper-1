@@ -1,55 +1,76 @@
 # -*- coding: utf-8 -*-
-"""Choose a processing rectangle by dragging, typing corners, or the map view."""
+"""Choose a processing rectangle: drag on the map, use the map view, or the whole DEM."""
 
 from qgis.core import (
-    Qgis,
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
+    QgsDistanceArea,
+    QgsPointXY,
     QgsProject,
     QgsRectangle,
+    QgsWkbTypes,
 )
-from qgis.gui import QgsCollapsibleGroupBox
-from qgis.PyQt.QtCore import pyqtSignal
-from qgis.PyQt.QtWidgets import (
-    QComboBox,
-    QGridLayout,
-    QHBoxLayout,
-    QLabel,
-    QLineEdit,
-    QPushButton,
-    QVBoxLayout,
-)
+from qgis.gui import QgsMapCanvas, QgsRubberBand
+from qgis.PyQt.QtCore import Qt, pyqtSignal
+from qgis.PyQt.QtGui import QColor
+from qgis.PyQt.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
-from .extra_tools import ERROR_FIELD_STYLE
-from ..core.coordinates import parse_latlon, split_pair
-from ..core.utils import crs_text, notify_user
+from ..core.utils import crs_text
+from .map_tools import RectangleTool
 
-LATLON = "latlon"
-METRES = "metres"
-WGS84 = "EPSG:4326"
+WHOLE_DEM_TEXT = "DEM 全体（広い場合は範囲を絞ると高速です）"
+FRAME_COLOUR = QColor(120, 120, 120, 200)
 
 
-class RangeSelector(QgsCollapsibleGroupBox):
+def extent_size_km(extent):
+    """``(east-west, north-south)`` ground distance in km of ``(rect, authid)``."""
+    rect, authid = extent
+    measure = QgsDistanceArea()
+    crs = QgsCoordinateReferenceSystem(authid)
+    measure.setSourceCrs(crs, QgsProject.instance().transformContext())
+    measure.setEllipsoid("WGS84")
+    mid_x, mid_y = rect.center().x(), rect.center().y()
+    width = measure.measureLine(
+        QgsPointXY(rect.xMinimum(), mid_y), QgsPointXY(rect.xMaximum(), mid_y)
+    )
+    height = measure.measureLine(
+        QgsPointXY(mid_x, rect.yMinimum()), QgsPointXY(mid_x, rect.yMaximum())
+    )
+    return width / 1000.0, height / 1000.0
+
+
+def _remove_band(holder):
+    band, canvas = holder.pop("band", None), holder.get("canvas")
+    if band is not None and canvas is not None:
+        try:
+            canvas.scene().removeItem(band)
+        except RuntimeError:  # the canvas is already gone
+            pass
+
+
+class RangeSelector(QWidget):
     """``extent`` is ``(QgsRectangle, crs authid)``, or None for the whole DEM."""
 
     pickRequested = pyqtSignal(object)
     changed = pyqtSignal()
 
     def __init__(self, title, iface, crs_provider, parent=None):
-        """``crs_provider()`` returns the projected CRS of the DEM, or None."""
-        super().__init__(title, parent)
+        """``title`` starts the status line. ``crs_provider()`` is kept for callers."""
+        super().__init__(parent)
         self.base_title = title
-        self.setSaveCollapsedState(False)
         self.iface = iface
         self.crs_provider = crs_provider
         self.extent = None
+        self._frame = {}  # canvas and band; also used when this widget is destroyed
+        self.destroyed.connect(lambda *_, h=self._frame: _remove_band(h))
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
         row = QHBoxLayout()
         for text, slot in (
-            ("ドラッグ", lambda: self.pickRequested.emit(self)),
-            ("表示範囲", self.use_canvas_extent),
-            ("全域", lambda: self.set_extent(None)),
+            ("地図で指定", lambda: self.pickRequested.emit(self)),
+            ("今の表示範囲", self.use_canvas_extent),
+            ("全体", lambda: self.set_extent(None)),
         ):
             button = QPushButton(text, self)
             button.clicked.connect(slot)
@@ -57,40 +78,10 @@ class RangeSelector(QgsCollapsibleGroupBox):
         layout.addLayout(row)
         self.extra_row = QHBoxLayout()
         layout.addLayout(self.extra_row)
-        self.label = QLabel("DEM 全域", self)
+        self.label = QLabel(self)
         self.label.setWordWrap(True)
         layout.addWidget(self.label)
-
-        grid = QGridLayout()
-        self.unit = QComboBox(self)
-        self.unit.addItem("緯度, 経度", LATLON)
-        self.unit.addItem("X, Y (m)", METRES)
-        self.unit.currentIndexChanged.connect(lambda *_: self._fill_fields())
-        grid.addWidget(QLabel("数値の単位:", self), 0, 0)
-        grid.addWidget(self.unit, 0, 1, 1, 2)
-        self.fields = []
-        for line, name in enumerate(("南西の角:", "北東の角:"), start=1):
-            grid.addWidget(QLabel(name, self), line, 0)
-            for column in (1, 2):
-                edit = QLineEdit(self)
-                grid.addWidget(edit, line, column)
-                self.fields.append(edit)
-        for first, second in ((0, 1), (2, 3)):
-            self.fields[first].editingFinished.connect(
-                lambda a=first, b=second: self._split(a, b)
-            )
-        layout.addLayout(grid)
-        apply = QPushButton("数値の範囲を適用", self)
-        apply.clicked.connect(self.apply_numbers)
-        layout.addWidget(apply)
-        self._show_title()
-        self.setCollapsed(True)
-
-    def _split(self, first, second):
-        pair = split_pair(self.fields[first].text())
-        if pair:
-            self.fields[first].setText(pair[0])
-            self.fields[second].setText(pair[1])
+        self._show_state()
 
     def use_canvas_extent(self):
         canvas = self.iface.mapCanvas()
@@ -105,83 +96,101 @@ class RangeSelector(QgsCollapsibleGroupBox):
         self.extra_row.addWidget(button)
         return button
 
-    def apply_numbers(self):
-        """Set the extent from the typed corners. Returns True on success."""
-        for field in self.fields:
-            field.setStyleSheet("")
-        try:
-            for first, second in ((0, 1), (2, 3)):
-                self._split(first, second)
-            texts = [edit.text().strip() for edit in self.fields]
-            if not all(texts):
-                raise ValueError("南西と北東の 4 つの値を入力してください。")
-            if self.unit.currentData() == LATLON:
-                south, west = parse_latlon(texts[0], texts[1])
-                north, east = parse_latlon(texts[2], texts[3])
-                authid = WGS84
-            else:
-                west, south, east, north = (float(t) for t in texts)
-                crs = self.crs_provider()
-                if crs is None:
-                    raise ValueError("入力DEMを選択してください。")
-                authid = crs_text(crs)
-            if not (west < east and south < north):
-                raise ValueError("南西の角は北東の角より小さい値にしてください。")
-        except ValueError as exc:
-            bad = [f for f in self.fields if not f.text().strip()] or list(self.fields)
-            for field in bad:
-                field.setStyleSheet(ERROR_FIELD_STYLE)
-            bad[0].setFocus()
-            notify_user(self.iface, "GeolRouteMapper", f"範囲の指定: {exc}", level=Qgis.Warning)
-            return False
-        self.set_extent((QgsRectangle(west, south, east, north), authid))
-        return True
+    def _show_state(self):
+        if self.extent is None:
+            self.label.setText(f"{self.base_title}: {WHOLE_DEM_TEXT}")
+            return
+        if not QgsCoordinateReferenceSystem(self.extent[1]).isValid():
+            self.label.setText(f"{self.base_title}: 指定済み")
+            return
+        east_west, north_south = extent_size_km(self.extent)
+        self.label.setText(
+            f"{self.base_title}: 指定済み（約 {east_west:.1f} km × {north_south:.1f} km）"
+        )
 
-    def _converted(self, target):
+    # -- the dotted frame on the map ---------------------------------------
+    def _canvas(self):
+        canvas = self.iface.mapCanvas() if self.iface is not None else None
+        return canvas if isinstance(canvas, QgsMapCanvas) else None
+
+    def _drop_band(self):
+        _remove_band(self._frame)
+
+    def _show_frame(self):
+        self._drop_band()
+        canvas = self._canvas()
+        if self.extent is None or canvas is None:
+            return
         rect, authid = self.extent
         source = QgsCoordinateReferenceSystem(authid)
-        if source == target:
-            return rect
-        return QgsCoordinateTransform(
-            source, target, QgsProject.instance()
-        ).transformBoundingBox(rect)
-
-    def _fill_fields(self):
-        latlon = self.unit.currentData() == LATLON
-        target = QgsCoordinateReferenceSystem(WGS84) if latlon else self.crs_provider()
-        if self.extent is None or target is None or not QgsCoordinateReferenceSystem(
-            self.extent[1]
-        ).isValid():
-            for edit in self.fields:
-                edit.clear()
+        if not source.isValid():
             return
-        r = self._converted(target)
-        if latlon:
-            values = (r.yMinimum(), r.xMinimum(), r.yMaximum(), r.xMaximum())
-            texts = [f"{v:.6f}" for v in values]
-        else:
-            values = (r.xMinimum(), r.yMinimum(), r.xMaximum(), r.yMaximum())
-            texts = [f"{v:.1f}" for v in values]
-        for edit, text in zip(self.fields, texts):
-            edit.setText(text)
-
-    def _show_title(self):
-        state = "全域" if self.extent is None else "指定あり"
-        self.setTitle(f"{self.base_title}: {state}")
+        rect = QgsCoordinateTransform(
+            source, canvas.mapSettings().destinationCrs(), QgsProject.instance()
+        ).transformBoundingBox(rect)
+        band = QgsRubberBand(canvas, QgsWkbTypes.PolygonGeometry)
+        band.setColor(FRAME_COLOUR)
+        band.setFillColor(QColor(0, 0, 0, 0))
+        band.setWidth(1)
+        band.setLineStyle(Qt.DotLine)
+        for x, y in (
+            (rect.xMinimum(), rect.yMinimum()),
+            (rect.xMaximum(), rect.yMinimum()),
+            (rect.xMaximum(), rect.yMaximum()),
+            (rect.xMinimum(), rect.yMaximum()),
+        ):
+            band.addPoint(QgsPointXY(x, y))
+        self._frame.update(canvas=canvas, band=band)
 
     def set_extent(self, extent):
         self.extent = extent
-        self._show_title()
+        self._show_state()
+        self._show_frame()
         self.changed.emit()
-        self._fill_fields()
-        if extent is None:
-            self.label.setText("DEM 全域")
+
+
+class RectanglePickMixin:
+    """Methods of the dock that make range selectors and take the rectangle dragged on the map.
+
+    The dock keeps ``_rect_tool``, ``_rect_prev_tool`` and ``_rect_target`` (the selector
+    that receives the rectangle); only one drag is active at a time.
+    """
+
+    def _make_range(self, title, dem_combo, parent):
+        selector = RangeSelector(
+            title,
+            self.iface,
+            lambda: self._projected_crs(dem_combo.currentLayer()),
+            parent,
+        )
+        selector.pickRequested.connect(self._start_rect_pick)
+        dem_combo.layerChanged.connect(lambda *_: selector.set_extent(selector.extent))
+        return selector
+
+    def _start_rect_pick(self, selector=None):
+        self._end_pick()
+        self._finish_rect_pick()
+        self._rect_target = selector
+        canvas = self.iface.mapCanvas()
+        self._rect_prev_tool = canvas.mapTool()
+        self._rect_tool = RectangleTool(canvas)
+        self._rect_tool.selected.connect(self._on_rect_selected)
+        self._rect_tool.cancelled.connect(self._finish_rect_pick)
+        canvas.setMapTool(self._rect_tool)
+
+    def _on_rect_selected(self, rect):
+        crs = self.iface.mapCanvas().mapSettings().destinationCrs()
+        self._rect_target.set_extent((QgsRectangle(rect), crs_text(crs)))
+        self._finish_rect_pick()
+
+    def _finish_rect_pick(self):
+        tool, self._rect_tool = self._rect_tool, None
+        if tool is None:
             return
-        crs = self.crs_provider()
-        if crs is not None and QgsCoordinateReferenceSystem(extent[1]).isValid():
-            r = self._converted(crs)
-            self.label.setText(f"指定範囲: 約 {r.width():.0f} × {r.height():.0f} m")
-        else:
-            self.label.setText(
-                f"指定範囲: {extent[0].width():.6g} × {extent[0].height():.6g} ({extent[1]})"
-            )
+        canvas = self.iface.mapCanvas()
+        tool.clear()
+        if canvas.mapTool() == tool:
+            if self._rect_prev_tool is not None:
+                canvas.setMapTool(self._rect_prev_tool)
+            else:
+                canvas.unsetMapTool(tool)

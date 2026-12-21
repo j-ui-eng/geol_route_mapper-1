@@ -5,7 +5,7 @@ description=Geological route map basemap generator, stratum structure modeler (p
 version=0.1.0
 author=petrologyF
 email=
-about=Automates geological field survey basemap generation (contours, streams, OSM roads), stratum contour and geological boundary (delta Z = 0) modeling with exclusive hypothesis comparison, and GeoJSON/MBTiles export for mobile mapping apps.
+about=Automates geological field survey basemap generation (contours, roads), stratum contour and geological boundary (delta Z = 0) modeling from strike and dip with trial comparison, and GeoJSON/FlatGeobuf/MBTiles export for mobile mapping apps.
 category=Vector
 icon=icons/icon.svg
 experimental=True
@@ -14,5 +14,5 @@ hasProcessingProvider=no
 homepage=https://github.com/petrologyF/geol_route_mapper
 repository=https://github.com/petrologyF/geol_route_mapper
 tracker=https://github.com/petrologyF/geol_route_mapper/issues
-changelog=0.1.0 Basemap generation (contours, streams, roads), structure modeling with hypothesis comparison, cross-section profile, GeoJSON/FlatGeobuf/MBTiles export
+changelog=0.1.0 Basemap generation (contours, roads, optional NoData fill), planar and dip-constrained structure modeling with trial comparison, GeoJSON/FlatGeobuf/MBTiles export, one-click print layout for black-and-white field maps
 tags=geology,field survey,contour,dem,structure,mobile

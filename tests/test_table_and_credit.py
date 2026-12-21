@@ -17,14 +17,14 @@ try:
 except ImportError:
     from tests.test_structure_modeler import _create_v_valley_dem  # noqa: F401
 
+from geol_route_mapper.core import trial_groups
 from geol_route_mapper.core.attitude import parse_attitude
 from geol_route_mapper.core.exporter import export_layers_to_vector
-from geol_route_mapper.core.road_credit import (
+from geol_route_mapper.core.roads import (
     credits_of,
     set_credit,
     write_mbtiles_attribution,
 )
-from geol_route_mapper.ui.field_inputs import method_problem
 from geol_route_mapper.ui.main_dock import GeolRouteMapperDockWidget
 
 
@@ -34,27 +34,16 @@ class TestTableInput(unittest.TestCase):
         self.dock = GeolRouteMapperDockWidget(MagicMock())
         self.addCleanup(sip.delete, self.dock)
 
-    def enabled(self, method):
-        combo = self.dock.cv_method_combo
-        return combo.model().item(combo.findData(method)).isEnabled()
 
-    def test_methods_follow_the_number_of_outcrops(self):
-        self.dock.st_radio_curved.setChecked(True)
-        self.assertTrue(self.enabled("thin_plate"))  # nothing entered yet
-        self.dock._paste_rows("36.25\t138.01\t924\n36.26\t138.02\t930")
-        self.assertTrue(self.enabled("two_point_hermite"))
-        self.assertFalse(self.enabled("thin_plate"))
-        self.dock._paste_rows("36.25\t138.01\t924\n" * 3)
-        self.assertFalse(self.enabled("two_point_hermite"))
-        self.assertTrue(method_problem("two_point_hermite", 3))
 
-    def test_default_model_name_follows_the_mode(self):
-        self.dock.st_model_name.setCurrentText("Monoclinic")
-        self.dock.st_radio_curved.setChecked(True)
-        self.assertEqual(self.dock.st_model_name.currentText(), "Fold")
-        self.dock.st_model_name.setCurrentText("MyBed")
+    def test_the_model_name_is_made_from_the_model_and_has_no_input_field(self):
+        self.assertFalse(hasattr(self.dock, "st_model_name"))
+        self.assertTrue(self.dock.st_radio_curved.isChecked())  # boundary model is the default
+        self.assertEqual(trial_groups.auto_model_name("boundary", "Fm. A / 上部"), "Fm_A")
+        self.assertEqual(trial_groups.auto_model_name("boundary", "上部"), "Boundary")
+        self.assertEqual(trial_groups.auto_model_name("planar", "X"), "Planar")
         self.dock.st_radio_planar.setChecked(True)
-        self.assertEqual(self.dock.st_model_name.currentText(), "MyBed")
+        self.assertEqual(self.dock._auto_model_name(), "Planar")
 
     def test_pull_downs_write_a_row_that_reads_back(self):
         dock = self.dock

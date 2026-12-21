@@ -18,7 +18,8 @@ from qgis.core import (
     QgsWkbTypes,
 )
 
-from .road_credit import credit_of
+from . import layer_select
+from .roads import credit_of
 from .utils import log_error, log_info, resolve_algorithm_id
 
 # QGIS 3.38+ expects QMetaType.Type for QgsField; older versions need QVariant.Type.
@@ -255,8 +256,14 @@ def export_to_mbtiles(
     min_zoom=12,
     max_zoom=20,
     dpi=96,
+    layers=None,
 ):
-    """Package visible map layers into a single offline MBTiles file.
+    """Package map layers into a single offline MBTiles file.
+
+    The algorithm draws the layers that are visible in the layer tree. With
+    ``layers`` only those are drawn (their groups are switched on for the run
+    and every checkbox is restored afterwards). ``None`` keeps the visible
+    layers; an empty list is an error.
 
     Uses ``native:tilesxyzmbtiles`` (or ``qgis:tilesxyzmbtiles``) directly
     for the requested extent and zoom range without global WMS scanning.
@@ -268,28 +275,33 @@ def export_to_mbtiles(
         min_zoom (int): Minimum zoom level (default 12).
         max_zoom (int): Maximum zoom level (default 20).
         dpi (int): Tile rendering DPI (default 96).
+        layers (list, optional): Layers to draw; ``None`` means the visible ones.
 
     Returns:
         str: Path to the generated MBTiles file.
     """
+    if layers is not None and not layers:
+        raise ValueError("MBTiles に描くレイヤが 1 つも指定されていません。")
     os.makedirs(os.path.dirname(os.path.abspath(output_mbtiles)), exist_ok=True)
     alg_mbtiles = resolve_algorithm_id(
         ["native:tilesxyzmbtiles", "qgis:tilesxyzmbtiles"]
     )
 
-    result = processing.run(
-        alg_mbtiles,
-        {
-            "EXTENT": QgsReferencedRectangle(extent, crs),
-            "ZOOM_MIN": int(min_zoom),
-            "ZOOM_MAX": int(max_zoom),
-            "DPI": int(dpi),
-            "TILE_FORMAT": 0,  # PNG
-            "QUALITY": 75,
-            "METATILESIZE": 4,
-            "OUTPUT_FILE": output_mbtiles,
-        },
-    )
+    params = {
+        "EXTENT": QgsReferencedRectangle(extent, crs),
+        "ZOOM_MIN": int(min_zoom),
+        "ZOOM_MAX": int(max_zoom),
+        "DPI": int(dpi),
+        "TILE_FORMAT": 0,  # PNG
+        "QUALITY": 75,
+        "METATILESIZE": 4,
+        "OUTPUT_FILE": output_mbtiles,
+    }
+    if layers is None:
+        result = processing.run(alg_mbtiles, params)
+    else:
+        with layer_select.only_these_visible(QgsProject.instance(), layers):
+            result = processing.run(alg_mbtiles, params)
 
     out_file = result.get("OUTPUT_FILE") or output_mbtiles
     log_info(f"Exported MBTiles (Z{min_zoom}-Z{max_zoom}): {out_file}")

@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from ui_patch import patch_ui  # noqa: E402
 import test_coordinates_and_trials as coords  # noqa: E402  (starts QGIS)
 
 from qgis.core import QgsProject, QgsRectangle  # noqa: E402
@@ -29,46 +30,57 @@ class TestRange(unittest.TestCase):
             combo.setLayer(self.dem)
         return main_dock, dock
 
-    def test_numbers_drag_and_validation(self):
-        from geol_route_mapper.ui import range_selector
+    def test_three_buttons_state_label_and_map_frame(self):
+        from qgis.PyQt.QtWidgets import QLineEdit, QPushButton
 
         _, dock = self._dock()
         box = dock.bm_range
-        with patch.object(range_selector, "notify_user") as notify:
-            self.assertFalse(box.apply_numbers())
-            box.unit.setCurrentIndex(1)
-            for edit, text in zip(box.fields, ("-43800", "27700", "-43500", "28000")):
-                edit.setText(text)
-            self.assertTrue(box.apply_numbers())
-            self.assertEqual(box.extent[0], QgsRectangle(-43800, 27700, -43500, 28000))
-            self.assertIn("300 × 300", box.label.text())
+        texts = [b.text() for b in box.findChildren(QPushButton)]
+        self.assertEqual(texts[:3], ["地図で指定", "今の表示範囲", "全体"])
+        self.assertEqual(box.findChildren(QLineEdit), [])  # no coordinate boxes
+        self.assertEqual(
+            box.label.text(), "対象範囲: DEM 全体（広い場合は範囲を絞ると高速です）"
+        )
+        self.assertIsNone(box._frame.get("band"))
 
-            # Same rectangle shown and re-applied in latitude/longitude.
-            box.unit.setCurrentIndex(0)
-            box.fields[0].setText(f"{box.fields[0].text()}, {box.fields[1].text()}")
-            self.assertTrue(box.apply_numbers())
-            self.assertEqual(box.extent[1], "EPSG:4326")
+        # Drag: the tool reports a rectangle and the frame appears.
+        dock._start_rect_pick(box)
+        dock._on_rect_selected(QgsRectangle(-43800, 27700, -43500, 28000))
+        self.assertEqual(box.extent[0], QgsRectangle(-43800, 27700, -43500, 28000))
+        self.assertEqual(box.label.text(), "対象範囲: 指定済み（約 0.3 km × 0.3 km）")
+        self.assertIsNotNone(box._frame.get("band"))
 
-            box.fields[2].setText("1")
-            self.assertFalse(box.apply_numbers())
-            self.assertEqual(notify.call_count, 2)
+        # The map view.
+        canvas = dock.iface.mapCanvas()
+        canvas.setExtent(QgsRectangle(-44000, 27500, -42000, 28500))
+        box.use_canvas_extent()
+        self.assertEqual(box.extent[0], canvas.extent())
+        self.assertRegex(box.label.text(), r"^対象範囲: 指定済み（約 2\.0 km × \d\.\d km）$")
+        scene_items = len(canvas.scene().items())
+
+        # Back to the whole DEM: the label resets and the frame goes.
+        box.set_extent(None)
+        self.assertIsNone(box.extent)
+        self.assertIn("DEM 全体", box.label.text())
+        self.assertIsNone(box._frame.get("band"))
+        self.assertLess(len(canvas.scene().items()), scene_items)
 
         dock._start_rect_pick(dock.ex_range)
         dock._on_rect_selected(QgsRectangle(-43900, 27600, -43700, 27800))
         self.assertIsNotNone(dock.ex_range.extent)
-        self.assertIsNone(dock.rg_range.extent)
+        self.assertTrue(dock.ex_range.label.text().startswith("出力する範囲: 指定済み"))
 
     def test_basemap_is_limited_to_the_range(self):
+        from geol_route_mapper.core import basemap_generator
+
         main_dock, dock = self._dock()
         dock.bm_fetch_roads.setChecked(False)
         dock.bm_range.set_extent(
             (QgsRectangle(-43800, 27700, -43500, 28000), "EPSG:6676")
         )
         messages = []
-        with patch.object(
-            main_dock, "notify_user", lambda *a, **k: messages.append(a[2])
-        ), patch.object(main_dock, "extract_streams", lambda *a, **k: None), patch.object(
-            main_dock, "default_trials_dir", lambda: os.path.join(self.tmp, "trials")
+        with patch_ui("notify_user", lambda *a, **k: messages.append(a[2])
+        ), patch.object(basemap_generator, "fetch_osm_roads", lambda *a, **k: None), patch_ui("default_trials_dir", lambda: os.path.join(self.tmp, "trials")
         ):
             dock._on_generate_basemap()
         self.assertIn("生成しました", messages[-1])
