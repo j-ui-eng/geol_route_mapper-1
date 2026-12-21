@@ -24,7 +24,7 @@ from qgis.core import (
     QgsVectorLayer,
 )
 
-from . import layer_select, print_layout, trial_groups
+from . import layer_select, print_layout, stratigraphy, trial_groups
 from .layer_select import visible_layers
 from .attitude_field import (
     DEFAULT_INTEGRATION,
@@ -55,7 +55,7 @@ from .roads import credits_of, write_mbtiles_attribution
 from .trials import default_trials_dir, load_trial_json
 from .utils import log_error, working_crs
 
-API_VERSION = 2
+API_VERSION = 3
 CONVENTIONS = (CONVENTION_RHR, CONVENTION_SIGNED, CONVENTION_JAPANESE)
 LABEL_MODES = (LABEL_INDEX, LABEL_MAIN, LABEL_NONE)
 ROAD_ERROR_MODES = ("skip", "error")
@@ -221,7 +221,7 @@ OPERATIONS = {
             "target_boundary": _arg("str | None", None, "対象境界（例 A/B）。None は境界が 1 種類のときだけ自動"),
             "attitude_labels": _arg("[str] | None", None, "参考にする姿勢の区分。None は対象の両隣（A/B なら A と B、境界自身に姿勢があればそれも）"),
             "smoothness": _arg("str", DEFAULT_SMOOTHNESS, "露頭への敏感さ。local（近くの露頭に敏感）/ standard / smooth（広域の曲がりだけ）/ almost_planar（参考姿勢の平均で 1 枚の平面）", allowed=list(SMOOTHNESS)),
-            "integration": _arg("str", DEFAULT_INTEGRATION, "面の作り方。line（各境界点からの直線積分）/ poisson（格子全体の最小二乗。姿勢が一様に散らばる 20 点以上で良い。偏在した配置では line が僅差で良い）", allowed=list(INTEGRATIONS)),
+            "integration": _arg("str", DEFAULT_INTEGRATION, "面の作り方。line（各境界点からの直線積分）/ poisson（格子全体の最小二乗。ほぼ平面でノイズがあるときに滑らかな面になりやすい。緩い褶曲の合成テストでは line より誤差が大きかった。既定は line）", allowed=list(INTEGRATIONS)),
             "boundary_weight": _arg("float", 2.0, "走向・傾斜を持つ対象境界の行の事前重み（層内の姿勢は 1）。0 より大きい有限の数", allowed="> 0"),
             "suppress_outliers": _arg("bool", True, "周囲から大きくずれた姿勢の重みを Huber 法で下げる（消さない）。参考姿勢 3 点以下では下げない"),
             "model_name": _arg("str | None", None, "試行の名前"),
@@ -254,12 +254,34 @@ OPERATIONS = {
         },
     },
     "reload_trial": {
-        "summary": "保存済みの trial_NN.json を読み、同じ試行を再描画する（v1・v2 も読める）。",
+        "summary": "保存済みの trial_NN.json を読み、同じ試行を再描画する（v1〜v3 も読める。層序は推定して補う）。",
         "args": {
             "json_path": _arg("str | None", None, "JSON のパス"),
             "trial_number": _arg("int | None", None, "json_path の代わりに試行の番号（保存フォルダから探す）"),
             "dem": _DEM,
+            "stratigraphy_policy": _arg(
+                "str", "keep",
+                "読み込んだ試行の層序が現在の層序と違うときの扱い。keep は現在の層序を保つ（足りない層・境界だけ補う）、replace は読み込んだ層序に置き換える。ダイアログは出さない",
+                allowed=["keep", "replace"],
+            ),
         },
+        "errors": ["invalid_argument: stratigraphy_policy が keep / replace 以外、または層序が不正"],
+    },
+    "get_stratigraphy": {
+        "summary": "層（上が新しい順）と境界（関係・切断順・構成する層）、それぞれの露頭数（位置のみ / 姿勢あり）と試行の有無を返す。露頭は表が正本で、ここは層序の付加情報だけ。",
+        "args": {},
+    },
+    "set_stratigraphy": {
+        "summary": "層序を置き換えて保存する。表にある区分で足りないものは、自動で補う。今の作図は選んだ 1 境界ごとで、不整合・断層による切断の合成はまだしない（値は保持だけ）。",
+        "args": {
+            "units": _arg("list[dict]", None, "[{label: 'A', order: 0, colour: '#RRGGBB' | None}]。order は上が 0（新しい）。label に「/」は使えない"),
+            "contacts": _arg(
+                "list[dict]", None,
+                "[{label: 'A/B' または断層 ID, relation: conformable|unconformable|fault|none（整合/不整合/断層/境界なし も可）, priority: 整数, units: [層, 層]}]。"
+                "priority は整合・境界なしで 0、不整合・断層で 1〜99（大きいほど後から切る）。隣り合わない D/A も可。「境界なし」は未確認または接していない境界で、線を引かない",
+            ),
+        },
+        "errors": ["invalid_argument: 重複、未登録の層、関係・優先順位・色の不正"],
     },
     "delete_trial": {"summary": "試行のグループを地図から外す（JSON は残る）。", "args": {"trial_name": _arg("str", None, "Trial_NN_<model>")}},
     "export_vector": {
@@ -461,6 +483,7 @@ class GeolRouteMapperAPI:
             },
             "active_trial": dock._active_trial,
             "trials": [g.name() for g in trial_groups.list_trials(root)],
+            "stratigraphy": dock.stratigraphy_report(),
             "project_saved": bool(project.fileName()),
             "project_path": project.fileName(),
         }
@@ -803,6 +826,7 @@ class GeolRouteMapperAPI:
         trial_data = {
             "model_name": (model_name or trial_groups.auto_model_name("planar")).strip(),
             "mode": "planar",
+            "stratigraphy": dock.stratigraphy_for_run(),
             "contour_interval": dock.st_contour_interval.value(),
             "params": {
                 "x0": float(x0),
@@ -878,6 +902,7 @@ class GeolRouteMapperAPI:
         trial_data = {
             "model_name": (model_name or trial_groups.auto_model_name("boundary", params.get("target_boundary"))).strip(),
             "mode": "boundary",
+            "stratigraphy": dock.stratigraphy_for_run(stratigraphy.triples_from_params(params)),
             "contour_interval": dock.st_contour_interval.value(),
             "params": params,
             "style": {"boundary_color": "#D32F2F", "contour_color": "#7B1FA2"},
@@ -924,6 +949,7 @@ class GeolRouteMapperAPI:
         trial_data = {
             "model_name": (model_name or trial_groups.auto_model_name("curved")).strip(),
             "mode": "curved",
+            "stratigraphy": dock.stratigraphy_for_run(),
             "contour_interval": dock.st_contour_interval.value(),
             "params": {
                 "interpolation": "dip_constrained",
@@ -982,8 +1008,10 @@ class GeolRouteMapperAPI:
         return {"deleted": trial_name}
 
     @_operation
-    def reload_trial(self, json_path=None, trial_number=None, dem=None):
+    def reload_trial(self, json_path=None, trial_number=None, dem=None, stratigraphy_policy="keep"):
         dock = self._dock()
+        if stratigraphy_policy not in ("keep", "replace"):
+            raise ValueError("stratigraphy_policy は keep か replace にしてください。")
         if json_path is None:
             if trial_number is None:
                 raise ValueError("json_path か trial_number のどちらかを渡してください。")
@@ -995,8 +1023,28 @@ class GeolRouteMapperAPI:
         group_name = dock._execute_structure_trial(
             dem_layer, trial_data, save_json=False, executed_by="api"
         )
-        dock._apply_trial_data_to_ui(trial_data, table_policy="append")
-        return {"group_name": group_name, "mode": trial_data.get("mode"), "json_path": json_path}
+        before = dock.stratigraphy()
+        dock._apply_trial_data_to_ui(
+            trial_data, table_policy="append", stratigraphy_policy=stratigraphy_policy
+        )
+        different = not stratigraphy.same(trial_data["stratigraphy"], before)
+        return {
+            "group_name": group_name,
+            "mode": trial_data.get("mode"),
+            "json_path": json_path,
+            "stratigraphy_differs": bool(different and (before["units"] or before["contacts"])),
+            "stratigraphy_policy": stratigraphy_policy,
+        }
+
+    @_operation
+    def get_stratigraphy(self):
+        return self._dock().stratigraphy_report()
+
+    @_operation
+    def set_stratigraphy(self, units=None, contacts=None):
+        dock = self._dock()
+        dock.set_stratigraphy({"units": units or [], "contacts": contacts or []})
+        return dock.stratigraphy_report()
 
     def load_trial_json(self, json_path, dem=None):
         """Older name of ``reload_trial``."""

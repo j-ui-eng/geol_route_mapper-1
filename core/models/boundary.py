@@ -9,8 +9,9 @@
         on both sides of the target.
     smoothness: ``local`` / ``standard`` (default) / ``smooth`` / ``almost_planar``.
     integration: ``line`` (default; straight-line integral from each boundary point) or
-        ``poisson`` (global least squares on a grid; better with evenly spread readings,
-        20 or more).
+        ``poisson`` (global least squares on a grid; gives a smoother surface for a nearly
+        planar bed with noisy readings, but had a larger error than ``line`` on gentle folds
+        in the synthetic tests).
     boundary_weight: prior weight of a target-boundary row that carries an attitude
         (default 2.0; ordinary attitudes weigh 1).
     suppress_outliers: lower the weight of readings far from their surroundings

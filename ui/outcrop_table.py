@@ -108,6 +108,7 @@ class OutcropTableMixin:
         finally:
             self.cv_table.blockSignals(False)
         # what every cell edit would have triggered, once
+        self._apply_row_filter()
         self._refresh_boundary_choices()
         self._refresh_reference()
         self._show_row_attitude()
@@ -245,8 +246,8 @@ class OutcropTableMixin:
         self.bd_integration.setCurrentIndex(self.bd_integration.findData(DEFAULT_INTEGRATION))
         self.bd_integration.setToolTip(
             "面の作り方。直線積分: 各境界点から直線に沿って勾配を積分する（既定）。\n"
-            "Poisson 積分: 格子全体で勾配に合う面を最小二乗で解く。姿勢が一様に散らばる 20 点以上で有利。\n"
-            "姿勢が偏った配置では直線積分が僅差で良い。両方の試行を作って重ねて比べられます。"
+            "Poisson 積分: 格子全体で勾配に合う面を最小二乗で解く。ほぼ平面でノイズがあるとき、滑らかな面になりやすい。\n"
+            "緩い褶曲の合成テストでは、直線積分より誤差が大きかった。両方の試行を作って重ねて比べられます。"
         )
         form.addRow("面の作り方:", self.bd_integration)
         self.bd_suppress = QCheckBox("外れ値を抑える", panel)
@@ -293,6 +294,7 @@ class OutcropTableMixin:
             self._rebuild_reference_checks(units, keep_choice=previous in targets)
         finally:
             self._bd_refreshing = False
+        self._refresh_stratigraphy()
 
     def _on_target_chosen(self, *_):
         if not self._bd_refreshing:
