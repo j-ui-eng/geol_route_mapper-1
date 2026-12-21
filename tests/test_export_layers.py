@@ -263,6 +263,33 @@ class ExportTabTest(LayerFixture):
         self._tick("Red", "TestDEM")
         self.assertEqual(self.dock.ex_summary.text(), "選択中: 2 件（ベクタ 1 / ラスタ 1）")
 
+    def test_list_is_filled_after_a_project_is_opened_and_when_the_tab_is_shown(self):
+        import os
+        import tempfile
+
+        from qgis.core import QgsVectorFileWriter
+
+        folder = tempfile.mkdtemp()
+        gpkg = os.path.join(folder, "data.gpkg")
+        QgsVectorFileWriter.writeAsVectorFormat(self.red, gpkg, "utf-8", self.red.crs(), "GPKG")
+        saved = os.path.join(folder, "p.qgz")
+        keep = self.project.layerTreeRoot().clone()  # noqa: F841
+        self.project.removeMapLayer(self.blue.id())
+        self.project.removeMapLayer(self.red.id())
+        opened = QgsVectorLayer(gpkg, "FromFile", "ogr")
+        self.project.addMapLayer(opened)
+        self.assertTrue(self.project.write(saved))
+        self.project.clear()
+        self.assertEqual(self.dock.ex_layer_list.count(), 0)
+        self.assertTrue(self.project.read(saved))  # no manual refresh
+        texts = [self.dock.ex_layer_list.item(i).text() for i in range(self.dock.ex_layer_list.count())]
+        self.assertIn("[ベクタ] FromFile", texts)
+        self.dock.ex_layer_list.clear()  # a stale list is rebuilt when Tab 3 is shown
+        self.dock.tabs.setCurrentIndex(0)
+        self.dock.tabs.setCurrentIndex(2)
+        self.assertEqual(self.dock.ex_layer_list.count(), len(texts))
+        self.project.clear()
+
     def test_ticks_survive_format_switch_and_tree_changes(self):
         self._tick("Red")
         for index in (1, 2, 0):

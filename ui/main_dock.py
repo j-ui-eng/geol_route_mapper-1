@@ -92,6 +92,17 @@ class GeolRouteMapperDockWidget(
         root = QgsProject.instance().layerTreeRoot()
         root.removedChildren.connect(self._on_layer_tree_changed)
         root.addedChildren.connect(self._on_layer_tree_changed)
+        # Layers of an opened project are not resolved while the tree is read, so the
+        # output list is also rebuilt once the project (or any layer) is really there.
+        project = QgsProject.instance()
+        project.readProject.connect(self._on_layer_tree_changed)
+        project.layersAdded.connect(self._on_layer_tree_changed)
+        project.layersRemoved.connect(self._on_layer_tree_changed)
+        project.cleared.connect(self._on_layer_tree_changed)
+
+    def _on_tab_changed(self, index):
+        if index == 2:  # always show the project's current layers on the output tab
+            self._refresh_export_list()
 
     def _on_layer_tree_changed(self, *args):
         self.sync_hypothesis_groups()
@@ -144,6 +155,7 @@ class GeolRouteMapperDockWidget(
         export_scroll.setWidgetResizable(True)
         export_scroll.setWidget(self._build_export_tab())
         self.tabs.addTab(export_scroll, "3. 出力")
+        self.tabs.currentChanged.connect(self._on_tab_changed)
 
         layout.addWidget(self.tabs)
         self.unsaved_warning_bar = QLabel(
