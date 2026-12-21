@@ -178,6 +178,28 @@ class AttitudeModesTest(unittest.TestCase):
             compose_attitude(MODE_JP, {"angle": "30", "side": "E", "dip": "0"}), "N30E 0"
         )
 
+    def test_a_refusal_is_written_once_not_in_both_the_reading_line_and_the_error_box(self):
+        from geol_route_mapper.ui.outcrop_entry_dialog import OutcropEntryDialog
+
+        dialog = OutcropEntryDialog(None, EntryMemory(), ["A", "B", "A/B"], 860.0, "36.0, 138.0")
+        dialog.kind_buttons["attitude"].click()
+        dialog.label.setCurrentText("A")
+        dialog.jp_angle.setText("30")
+        dialog.jp_dip.setText("50")  # no direction chosen: the reading line already says so
+        dialog._accept()
+        self.assertIsNone(dialog.entry)
+        message = dialog.reading.text()
+        self.assertTrue(message)
+        self.assertTrue(dialog.error.isHidden())
+        # nothing typed: the reading line shows the hint, so the box carries the reason
+        other = OutcropEntryDialog(None, EntryMemory(), ["A", "B", "A/B"], 860.0, "36.0, 138.0")
+        other.kind_buttons["attitude"].click()
+        other.label.setCurrentText("A")
+        other._accept()
+        self.assertIsNone(other.entry)
+        self.assertFalse(other.error.isHidden())
+        self.assertNotIn(other.error.text(), other.reading.text())
+
     def test_dialog_offers_only_fitting_directions_and_remembers_mode(self):
         from geol_route_mapper.ui.outcrop_entry_dialog import OutcropEntryDialog
 

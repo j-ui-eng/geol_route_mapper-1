@@ -359,13 +359,20 @@ class OutcropEntryDialog(QDialog):
         buttons.rejected.connect(self.reject)
         return buttons
 
+    def _show_refusal(self, message):
+        """Say why the point is refused, once: the reading line may already say it."""
+        if message in self.reading.text():
+            self.error.hide()
+            return
+        self.error.setText(message)
+        self.error.show()
+
     def _accept(self):
         z = self.z.value() if self._z_from_dem or self.z.value() > Z_MIN else None
         try:
             self.entry = build_entry(self._kind(), self.label.currentText(), self._attitude_text(), z)
         except ValueError as exc:
-            self.error.setText(str(exc))
-            self.error.show()
+            self._show_refusal(str(exc))
             return
         self.memory.mode = self._mode()
         self.accept()
