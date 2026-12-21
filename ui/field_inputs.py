@@ -31,6 +31,7 @@ from ..core.coordinates import parse_latlon
 SCOPE, KEY = "geol_route_mapper", "inputs"
 from .outcrop_table import PASTE_COLUMNS
 from ..core.azimuth import azimuth_correction
+from ..core.outcrop_points import publish_azimuth_correction, refresh_input_symbols
 from ..core.boundary_rows import KIND_ATTITUDE, KIND_TEXT, infer_kind
 from .outcrop_marks import MarkHover, OutcropMarks
 
@@ -105,18 +106,37 @@ class FieldInputMixin:
         ):
             signal.connect(self._on_input_edited)
         self.dem_combo.layerChanged.connect(self._update_run_status)
+        self.dem_combo.layerChanged.connect(self._publish_correction)
+        QgsProject.instance().readProject.connect(self._publish_correction)
         self.visibilityChanged.connect(self._refresh_markers)
         QgsProject.instance().fileNameChanged.connect(self._update_unsaved_warning)
         self._restore_inputs()
         self._update_unsaved_warning()
         self._update_run_status()
+        self._publish_correction()
 
     def _on_input_edited(self, *_):
         if self._restoring:
             return
         QgsProject.instance().setDirty(True)
+        self._publish_correction()
         self._refresh_markers()
         self._update_run_status()
+
+    def _publish_correction(self):
+        """Tell readings layers how the entered strikes turn (declination + grid convergence)."""
+        layer = self.dem_combo.currentLayer()
+        crs = self._model_crs()
+        if layer is None or crs is None:
+            publish_azimuth_correction(-self.st_declination.value())
+            return
+        centre = layer.extent().center()
+        if layer.crs() != crs:
+            centre = QgsCoordinateTransform(layer.crs(), crs, QgsProject.instance()).transform(centre)
+        publish_azimuth_correction(azimuth_correction(self.st_declination.value(), centre.x(), centre.y(), crs))
+        for item in QgsProject.instance().mapLayers().values():
+            if hasattr(item, "fields"):
+                refresh_input_symbols(item)
 
     # -- keep the input with the project --------------------------------
     def _widget_values(self, names):

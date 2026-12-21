@@ -260,14 +260,41 @@ MAP_TIP = (
 )
 
 
+CORRECTION_VARIABLE = "grm_azimuth_correction"
+INPUT_STRIKE_EXPRESSION = f'"strike" + coalesce(@{CORRECTION_VARIABLE}, 0)'
+
+
+def publish_azimuth_correction(correction_deg):
+    """Store the azimuth correction (declination and grid convergence) as a project variable.
+
+    A layer of readings turns its symbols by this value, so it lies on the trial's own
+    Attitudes symbols, which are turned by the same correction.
+    """
+    from qgis.core import QgsExpressionContextUtils, QgsProject
+
+    QgsExpressionContextUtils.setProjectVariable(QgsProject.instance(), CORRECTION_VARIABLE, float(correction_deg))
+
+
+def refresh_input_symbols(layer):
+    """Make an existing readings layer follow the published correction. True if it was changed."""
+    index = layer.fields().indexFromName("symbol_strike")
+    if index < 0 or layer.fields().indexFromName("strike") < 0:
+        return False
+    if layer.fields().fieldOrigin(index) != layer.fields().OriginExpression:
+        return False
+    layer.updateExpressionField(index, INPUT_STRIKE_EXPRESSION)
+    return True
+
+
 def style_input_layer(layer):
     """T marks and a hover text for a point layer of readings (fields ``strike``, ``dip``, ``kind``, ``label``).
 
     ``kind`` is ``boundary`` or ``attitude`` (or ``境界`` / ``姿勢``). The strike is shown as
-    it is stored; a virtual field ``symbol_strike`` carries it to the symbol. Returns the layer.
+    it is entered; a virtual field ``symbol_strike`` carries it, turned by the published azimuth correction
+    (project variable ``grm_azimuth_correction``), to the symbol so it lies on the trial's own marks. Returns the layer.
     """
     if layer.fields().indexFromName("symbol_strike") < 0:
-        layer.addExpressionField('"strike"', QgsField("symbol_strike", QVariant.Double))
+        layer.addExpressionField(INPUT_STRIKE_EXPRESSION, QgsField("symbol_strike", QVariant.Double))
     root = QgsRuleBasedRenderer.Rule(None)
     boundary = "\"kind\" IN ('boundary', '境界')"
     labels = sorted({str(v) for v in layer.uniqueValues(layer.fields().indexFromName("label")) if v})

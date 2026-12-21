@@ -253,6 +253,33 @@ class InputMarksTest(unittest.TestCase):
         self.assertEqual(len(layer.renderer().rootRule().children()), 2)
         self.assertIn("label", layer.mapTipTemplate())
 
+    def test_readings_layer_turns_with_the_declination_like_the_trial_marks(self):
+        from qgis.core import QgsExpressionContextUtils, QgsFeature, QgsGeometry, QgsPointXY, QgsProject, QgsVectorLayer
+        from geol_route_mapper.core.azimuth import azimuth_correction
+        from geol_route_mapper.core.outcrop_points import CORRECTION_VARIABLE, style_input_layer
+
+        _, dock = self._dock()
+        layer = QgsVectorLayer(
+            "Point?crs=EPSG:6676&field=name:string&field=kind:string&field=label:string"
+            "&field=strike:double&field=dip:double", "readings", "memory",
+        )
+        feature = QgsFeature(layer.fields())
+        feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(0, 0)))
+        feature.setAttributes(["a", "attitude", "A", 30.0, 20.0])
+        layer.dataProvider().addFeatures([feature])
+        style_input_layer(layer)
+        QgsProject.instance().addMapLayer(layer)
+        dock.st_declination.setValue(8.0)
+        symbol_strike = next(layer.getFeatures())["symbol_strike"]
+        scope = QgsExpressionContextUtils.projectScope(QgsProject.instance())
+        correction = scope.variable(CORRECTION_VARIABLE)
+        self.assertAlmostEqual(correction, azimuth_correction(8.0, 0, 0, dock._model_crs()), delta=0.5)
+        self.assertAlmostEqual(symbol_strike, 30.0 + correction, places=6)
+        self.assertLess(symbol_strike, 30.0)  # west declination turns the mark to the left
+        dock.st_declination.setValue(0.0)
+        self.assertAlmostEqual(next(layer.getFeatures())["symbol_strike"], 30.0, delta=1.0)
+        QgsProject.instance().removeMapLayer(layer.id())
+
     def test_label_colour_tells_unit_and_boundary(self):
         from geol_route_mapper.core.outcrop_points import label_colour
 
