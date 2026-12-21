@@ -13,7 +13,8 @@ from . import graticule, layer_select, north_mark
 # Paper in mm, portrait (width, height). B4 is JIS B4.
 PAPERS = {"A4": (210.0, 297.0), "B4": (257.0, 364.0), "A3": (297.0, 420.0)}
 SCALES = (2500, 5000, 10000)
-MARGIN_MM = 16.0  # blank border: room for the longitude/latitude labels and the page number
+MARGIN_MM = 18.0  # blank border: longitude/latitude labels next to the frame, page numbers outside them
+GUIDE_BAND_MM = 10.0  # outer strip (from the paper edge) for the neighbour page numbers
 OVERLAP_RATIO = 0.05  # shared strip between neighbouring pages, as a share of the map frame
 MAX_OVERLAP_RATIO = 0.25
 NORTH_MARK_MM = 24.0  # side of the square north mark inside the map frame
@@ -107,6 +108,33 @@ def page_label(number, total, row, col):
     return f"{number}/{total} (R{row}-C{col})"
 
 
+def neighbour_pages(row, col, rows, cols):
+    """Page numbers (1, 2, 3 ... row by row) reached by leaving page ``(row, col)``.
+
+    Returns:
+        dict: ``{"north", "south", "east", "west"}``; None where the grid ends
+        (so a one-page layout has no neighbours).
+    """
+    def number(r, c):
+        return (r - 1) * cols + c
+
+    return {
+        "north": number(row - 1, col) if row > 1 else None,
+        "south": number(row + 1, col) if row < rows else None,
+        "east": number(row, col + 1) if col < cols else None,
+        "west": number(row, col - 1) if col > 1 else None,
+    }
+
+
+_ARROWS = {"north": "↑", "south": "↓", "east": "→", "west": "←"}
+
+
+def neighbour_texts(row, col, rows, cols):
+    """``{"north": "↑ 1", ...}`` for the sides that have a neighbour."""
+    found = neighbour_pages(row, col, rows, cols)
+    return {side: f"{_ARROWS[side]} {number}" for side, number in found.items() if number is not None}
+
+
 def plan_text(rows, cols):
     """Text such as ``予定: 2 枚（縦 1 × 横 2）``."""
     return f"予定: {rows * cols} 枚（縦 {rows} × 横 {cols}）"
@@ -154,7 +182,8 @@ def resolve_print_area(dem_layer=None, extent=None, view=None):
 
 
 def layout_name(paper, landscape, scale):
-    return f"ルートマップ {paper}{'横' if landscape else '縦'} 1:{scale:,}"
+    """``Print_A4_P_5000`` (``P`` portrait, ``L`` landscape)."""
+    return f"Print_{paper}_{'L' if landscape else 'P'}_{int(scale)}"
 
 
 def create_print_layout(
@@ -179,7 +208,7 @@ def create_print_layout(
         paper (str): ``A4``, ``B4`` or ``A3``.
         landscape (bool): Page orientation.
         scale (int): Scale denominator.
-        name (str, optional): Layout name; a number is added if it exists.
+        name (str, optional): Layout name (default ``Print_A4_P_5000``); ``_02``, ``_03`` ... is added if it exists.
         layers (list, optional): Layers every map item draws, fixed in the layout
             (front first, like the layer tree). ``None`` follows the visible
             layers; an empty list is an error.
@@ -209,6 +238,7 @@ def create_print_layout(
         page = QgsLayoutItemPage(layout)
         page.setPageSize(QgsLayoutSize(page_w, page_h, QgsUnitTypes.LayoutMillimeters))
         collection.addPage(page)
+    rows, cols = max(p[0] for p in pages), max(p[1] for p in pages)
     interval = graticule.choose_page_intervals(pages[0][2], crs)  # one step for every page
     for index, (row, col, rect) in enumerate(pages):
         map_item = QgsLayoutItemMap(layout)
@@ -223,15 +253,16 @@ def create_print_layout(
         graticule.add_graticule(map_item, *interval)
         label = page_label(index + 1, len(pages), row, col)
         _add_page_furniture(layout, map_item, index, rect, crs, (page_w, page_h), scale, label, declination_west_deg)
+        _add_neighbour_guides(layout, index, (page_w, page_h), neighbour_texts(row, col, rows, cols))
     project.layoutManager().addLayout(layout)
     return layout
 
 
 def _free_name(project, base):
-    """``base``, or ``base (2)``, ``base (3)`` ... if a layout already has that name."""
+    """``base``, or ``base_02``, ``base_03`` ... if a layout already has that name."""
     final, number = base, 2
     while project.layoutManager().layoutByName(final) is not None:
-        final, number = f"{base} ({number})", number + 1
+        final, number = f"{base}_{number:02d}", number + 1
     return final
 
 
@@ -291,6 +322,30 @@ def _add_page_furniture(layout, map_item, index, rect, crs, page_size, scale, la
     mark.setBackgroundEnabled(True)
     mark.setBackgroundColor(QColor(255, 255, 255, 200))
     _place(layout, mark, index, MARGIN_MM + map_w - NORTH_MARK_MM - 2.0, MARGIN_MM + 2.0, NORTH_MARK_MM, NORTH_MARK_MM)
+
+
+def _add_neighbour_guides(layout, index, page_size, texts):
+    """``↑ 1`` ... in the outer strip of each side, beyond the longitude/latitude labels."""
+    from qgis.core import QgsLayoutItemLabel
+    from qgis.PyQt.QtCore import Qt
+    from qgis.PyQt.QtGui import QColor, QFont
+
+    page_w, page_h = page_size
+    band, h = GUIDE_BAND_MM, 6.0
+    spots = {  # side: (x, y, width, height) in mm on the page
+        "north": ((page_w - 20.0) / 2, 2.0, 20.0, h),
+        "south": ((page_w - 20.0) / 2, page_h - 2.0 - h, 20.0, h),
+        "west": (1.5, (page_h - h) / 2, band, h),
+        "east": (page_w - 1.5 - band, (page_h - h) / 2, band, h),
+    }
+    for side, text in texts.items():
+        label = QgsLayoutItemLabel(layout)
+        label.setText(text)
+        label.setFont(QFont("Yu Gothic", 9))
+        label.setFontColor(QColor("black"))
+        label.setHAlign(Qt.AlignHCenter)
+        label.setVAlign(Qt.AlignVCenter)
+        _place(layout, label, index, *spots[side])
 
 
 def _mm(value):

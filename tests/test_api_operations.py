@@ -287,10 +287,10 @@ class PrintApiTest(ApiTestCase):
 
 class PrintOptionsApiTest(ApiTestCase):
     def test_overlap_ratio_is_planned_and_range_checked(self):
-        base = self.assert_ok(self.api.plan_print_layout("A4", False, 5000, extent=[0, 0, 1700, 1000], crs="EPSG:6676"))
+        base = self.assert_ok(self.api.plan_print_layout("A4", False, 5000, extent=[0, 0, 1600, 1000], crs="EPSG:6676"))
         self.assertEqual(base["overlap_ratio"], 0.05)
         wide = self.assert_ok(
-            self.api.plan_print_layout("A4", False, 5000, extent=[0, 0, 1700, 1000], crs="EPSG:6676", overlap_ratio=0.25)
+            self.api.plan_print_layout("A4", False, 5000, extent=[0, 0, 1600, 1000], crs="EPSG:6676", overlap_ratio=0.25)
         )
         self.assertGreater(wide["pages"], base["pages"])
         for bad in (-0.1, 0.3):
@@ -311,11 +311,22 @@ class PrintOptionsApiTest(ApiTestCase):
         self.assertEqual(own["declination_west_deg"], -3.0)
         json.dumps(made)
 
+    def test_layout_name_is_english_and_an_explicit_name_wins(self):
+        with no_dialogs():
+            first = self.assert_ok(self.api.create_print_layout("A4", False, 5000, dem="TestDEM"))
+            second = self.assert_ok(self.api.create_print_layout("A4", False, 5000, dem="TestDEM"))
+            named = self.assert_ok(self.api.create_print_layout("A4", True, 2500, dem="TestDEM", name="My_Map"))
+        self.assertEqual(first["layout_name"], "Print_A4_P_5000")
+        self.assertEqual(second["layout_name"], "Print_A4_P_5000_02")
+        self.assertEqual(named["layout_name"], "My_Map")
+        json.dumps(named)
+
     def test_describe_lists_the_new_arguments(self):
         operations = self.assert_ok(self.api.describe())["operations"]
         for name in ("plan_print_layout", "create_print_layout"):
             self.assertIn("overlap_ratio", operations[name]["args"])
         self.assertIn("declination_west_deg", operations["create_print_layout"]["args"])
+        self.assertIn("name", operations["create_print_layout"]["args"])
         self.assertEqual(operations["create_print_layout"]["args"]["overlap_ratio"]["default"], 0.05)
 
 

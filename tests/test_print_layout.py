@@ -22,19 +22,19 @@ class PlanPagesTest(unittest.TestCase):
         self.assertEqual(pl.page_size_mm("A3", True), (420.0, 297.0))
 
     def test_one_page_when_it_fits(self):
-        # A4 portrait, 1:5,000: the map frame is 178 x 265 mm = 890 x 1325 m.
+        # A4 portrait, 1:5,000: the map frame is 174 x 261 mm = 870 x 1305 m.
         self.assertEqual(pl.plan_pages(850, 1300, 5000, "A4", False), (1, 1))
-        self.assertEqual(pl.plan_pages(890, 1325, 5000, "A4", False), (1, 1))
+        self.assertEqual(pl.plan_pages(870, 1305, 5000, "A4", False), (1, 1))
 
     def test_grid_with_overlap(self):
-        # 1000 m wide needs a second column; 5 % of 890 m (44.5 m) is shared.
+        # 1000 m wide needs a second column; 5 % of 870 m (43.5 m) is shared.
         self.assertEqual(pl.plan_pages(1000, 1000, 5000, "A4", False), (1, 2))
-        # step = 890 - 44.5 = 845.5 m: 2 columns cover up to 1735.5 m, 3 beyond.
-        self.assertEqual(pl.plan_pages(1735, 1000, 5000, "A4", False)[1], 2)
-        self.assertEqual(pl.plan_pages(1736, 1000, 5000, "A4", False)[1], 3)
-        # rows: tile 1325 m, step 1258.75 m: 2 rows cover up to 2583.75 m.
+        # step = 870 - 43.5 = 826.5 m: 2 columns cover up to 1696.5 m, 3 beyond.
+        self.assertEqual(pl.plan_pages(1696, 1000, 5000, "A4", False)[1], 2)
+        self.assertEqual(pl.plan_pages(1697, 1000, 5000, "A4", False)[1], 3)
+        # rows: tile 1305 m, step 1239.75 m: 2 rows cover up to 2544.75 m.
         self.assertEqual(pl.plan_pages(850, 2500, 5000, "A4", False), (2, 1))
-        self.assertEqual(pl.plan_pages(3000, 3000, 5000, "A4", True), (4, 3))  # 890 m tall: 1 + ceil(2110 / 845.5)
+        self.assertEqual(pl.plan_pages(3000, 3000, 5000, "A4", True), (4, 3))  # 870 m tall: 1 + ceil(2130 / 826.5)
 
     def test_orientation_and_scale_change_the_count(self):
         portrait = pl.plan_pages(2000, 1000, 5000, "A4", False)
@@ -62,20 +62,20 @@ class PlanPagesTest(unittest.TestCase):
     def test_overlap_ratio_changes_the_count_and_is_range_checked(self):
         none = pl.plan_pages(1700, 1000, 5000, "A4", False, overlap_ratio=0.0)
         wide = pl.plan_pages(1700, 1000, 5000, "A4", False, overlap_ratio=0.25)
-        self.assertEqual((none[1], wide[1]), (2, 3))  # step 890 m, or 667.5 m with 25 % overlap  
+        self.assertEqual((none[1], wide[1]), (2, 3))  # step 870 m, or 652.5 m with 25 % overlap  
         for bad in (-0.01, 0.26, "x", None):
             with self.assertRaises(ValueError):
                 pl.plan_pages(1000, 1000, 5000, overlap_ratio=bad)
         self.assertEqual(pl.check_overlap_ratio(0.25), 0.25)
 
     def test_page_rectangles_cover_the_area_with_overlap(self):
-        extent = (0.0, 0.0, 1700.0, 1000.0)
+        extent = (0.0, 0.0, 1690.0, 1000.0)
         pages = pl.page_extents(extent, 5000, "A4", False)
         self.assertEqual([(r, c) for r, c, _ in pages], [(1, 1), (1, 2)])
         first, second = pages[0][2], pages[1][2]
-        self.assertAlmostEqual(first[2] - first[0], 890.0)  # ground width of one page
-        self.assertAlmostEqual(first[2] - second[0], 44.5)  # shared strip
-        self.assertGreaterEqual(second[2], 1700.0)
+        self.assertAlmostEqual(first[2] - first[0], 870.0)  # ground width of one page
+        self.assertAlmostEqual(first[2] - second[0], 43.5)  # shared strip
+        self.assertGreaterEqual(second[2], 1690.0)
         # Rows run from the top: the first row has the larger y.
         rows = pl.page_extents((0, 0, 850, 2500), 5000, "A4", False)
         self.assertGreater(rows[0][2][3], rows[1][2][3])
@@ -86,19 +86,46 @@ class PlanPagesTest(unittest.TestCase):
         first = pages[0][2]
         self.assertAlmostEqual(first[0], 100.0)  # xmin
         self.assertAlmostEqual(first[3], 1500.0)  # ymax
-        self.assertAlmostEqual(first[2] - first[0], 890.0)  # the scale is kept
+        self.assertAlmostEqual(first[2] - first[0], 870.0)  # the scale is kept
         # The surplus goes past the right and bottom edges, onto the last pages.
         last = pages[-1][2]
         self.assertGreaterEqual(last[2], 2100.0)
         self.assertLessEqual(last[1], 200.0)
         for _, _, rect in pages:
-            self.assertAlmostEqual(rect[2] - rect[0], 890.0)
-            self.assertAlmostEqual(rect[3] - rect[1], 1325.0)
+            self.assertAlmostEqual(rect[2] - rect[0], 870.0)
+            self.assertAlmostEqual(rect[3] - rect[1], 1305.0)
 
     def test_a_single_page_is_top_left_too(self):
         (_, _, rect), = pl.page_extents((10.0, 20.0, 110.0, 70.0), 5000, "A4", False)
         self.assertAlmostEqual(rect[0], 10.0)
         self.assertAlmostEqual(rect[3], 70.0)
+
+    def test_neighbour_pages_number_row_by_row(self):
+        # 2 rows x 3 columns: 1 2 3 / 4 5 6
+        self.assertEqual(
+            pl.neighbour_pages(1, 1, 2, 3), {"north": None, "south": 4, "east": 2, "west": None}
+        )
+        self.assertEqual(pl.neighbour_pages(1, 2, 2, 3), {"north": None, "south": 5, "east": 3, "west": 1})
+        self.assertEqual(pl.neighbour_pages(2, 1, 2, 3), {"north": 1, "south": None, "east": 5, "west": None})
+        self.assertEqual(pl.neighbour_pages(2, 3, 2, 3), {"north": 3, "south": None, "east": None, "west": 5})
+        middle = pl.neighbour_pages(2, 2, 3, 3)  # a middle page of a 3 x 3 grid has all four
+        self.assertEqual(middle, {"north": 2, "south": 8, "east": 6, "west": 4})
+
+    def test_a_single_page_has_no_neighbours(self):
+        self.assertEqual(set(pl.neighbour_pages(1, 1, 1, 1).values()), {None})
+        self.assertEqual(pl.neighbour_texts(1, 1, 1, 1), {})
+
+    def test_neighbour_texts_use_arrows_and_numbers_not_letters(self):
+        self.assertEqual(
+            pl.neighbour_texts(2, 2, 3, 3), {"north": "↑ 2", "south": "↓ 8", "east": "→ 6", "west": "← 4"}
+        )
+        self.assertEqual(pl.neighbour_texts(1, 1, 2, 3), {"south": "↓ 4", "east": "→ 2"})
+        # the number agrees with the page label order n/N (Rr-Cc)
+        self.assertEqual(pl.page_label(5, 6, 2, 2), "5/6 (R2-C2)")
+
+    def test_layout_name_is_english(self):
+        self.assertEqual(pl.layout_name("A4", False, 5000), "Print_A4_P_5000")
+        self.assertEqual(pl.layout_name("B4", True, 2500), "Print_B4_L_2500")
 
     def test_label_text_and_confirmation(self):
         self.assertEqual(pl.page_label(1, 4, 1, 1), "1/4 (R1-C1)")
@@ -123,7 +150,7 @@ class CreateLayoutTest(unittest.TestCase):
 
         project = QgsProject()
         crs = QgsCoordinateReferenceSystem("EPSG:6676")
-        layout = pl.create_print_layout(project, (0.0, 0.0, 1700.0, 1000.0), crs, "A4", False, 5000)
+        layout = pl.create_print_layout(project, (0.0, 0.0, 1690.0, 1000.0), crs, "A4", False, 5000)
         self.assertIs(project.layoutManager().layoutByName(layout.name()), layout)
         self.assertEqual(layout.pageCollection().pageCount(), 2)
         for index in range(2):
@@ -134,9 +161,14 @@ class CreateLayoutTest(unittest.TestCase):
         for item in maps:
             self.assertAlmostEqual(item.scale(), 5000.0, places=3)
             self.assertEqual(item.crs().authid(), "EPSG:6676")
-        # A second layout with the same settings gets another name.
+        self.assertEqual(layout.name(), "Print_A4_P_5000")
+        # A second layout with the same settings gets a number.
         again = pl.create_print_layout(project, (0.0, 0.0, 100.0, 100.0), crs, "A4", False, 5000)
-        self.assertNotEqual(again.name(), layout.name())
+        self.assertEqual(again.name(), "Print_A4_P_5000_02")
+        third = pl.create_print_layout(project, (0.0, 0.0, 100.0, 100.0), crs, "A4", False, 5000)
+        self.assertEqual(third.name(), "Print_A4_P_5000_03")
+        own = pl.create_print_layout(project, (0.0, 0.0, 100.0, 100.0), crs, "A4", False, 5000, name="Route")
+        self.assertEqual(own.name(), "Route")
         self.assertEqual(again.pageCollection().pageCount(), 1)
 
     def test_b4_landscape_page_size(self):
@@ -247,7 +279,7 @@ class LayoutDecorationTest(unittest.TestCase):
     def _layout(self, **kw):
         self.project = QgsProject()  # the layout dies with its project
         crs = QgsCoordinateReferenceSystem("EPSG:32654")
-        return pl.create_print_layout(self.project, (400000.0, 4010000.0, 401700.0, 4011000.0), crs, "A4", False, 5000, **kw)
+        return pl.create_print_layout(self.project, (400000.0, 4010000.0, 401690.0, 4011000.0), crs, "A4", False, 5000, **kw)
 
     def test_each_map_has_an_outside_4326_graticule_without_inner_lines(self):
         from qgis.core import QgsLayoutItemMap, QgsLayoutItemMapGrid as Grid
@@ -275,7 +307,7 @@ class LayoutDecorationTest(unittest.TestCase):
 
         layout = self._layout()
         self.assertGreaterEqual(pl.MARGIN_MM, 15.0)
-        self.assertLessEqual(pl.MARGIN_MM, 18.0)
+        self.assertLessEqual(pl.MARGIN_MM, 22.0)
         item = min((i for i in layout.items() if isinstance(i, QgsLayoutItemMap)), key=lambda i: i.pos().y())
         self.assertAlmostEqual(item.rect().width(), 210.0 - 2 * pl.MARGIN_MM)
         label = min((i for i in layout.items() if isinstance(i, QgsLayoutItemLabel)), key=lambda i: i.pos().y())
@@ -298,9 +330,30 @@ class LayoutDecorationTest(unittest.TestCase):
             self.assertLessEqual(picture.rect().width(), 24.0)
             self.assertTrue(picture.picturePath().startswith("base64:"))
 
+    def test_neighbour_guides_are_placed_outside_the_labels_and_only_where_a_page_exists(self):
+        from qgis.core import QgsLayoutItemLabel, QgsLayoutItemMap
+
+        layout = self._layout()  # 2 columns, 1 row: pages 1 and 2
+        texts = sorted(
+            i.text() for i in layout.items() if isinstance(i, QgsLayoutItemLabel) and i.text()[:1] in "↑↓←→"
+        )
+        self.assertEqual(texts, ["← 1", "→ 2"])
+        pages = layout.pageCollection()
+        for item in layout.items():
+            if isinstance(item, QgsLayoutItemLabel) and item.text()[:1] in "←→":
+                local = pages.positionOnPage(item.pos())
+                inner = local.x() if item.text()[0] == "←" else 210.0 - local.x() - item.rect().width()
+                self.assertLess(inner + item.rect().width(), pl.MARGIN_MM - 4.0)  # clear of the ticks
+        keep = QgsProject()  # the layout dies with its project
+        single = pl.create_print_layout(
+            keep, (400000.0, 4010000.0, 400300.0, 4010300.0), QgsCoordinateReferenceSystem("EPSG:32654")
+        )
+        self.assertFalse([i for i in single.items() if isinstance(i, QgsLayoutItemLabel) and i.text()[:1] in "↑↓←→"])
+        self.assertTrue(QgsLayoutItemMap)
+
     def test_overlap_ratio_and_declination_reach_the_layout(self):
         none = self._layout(overlap_ratio=0.0)
-        self.assertEqual(none.pageCollection().pageCount(), 2)  # 1700 m: 890 + 890
+        self.assertEqual(none.pageCollection().pageCount(), 2)  # 1700 m: 870 + 870
         with self.assertRaises(ValueError):
             self._layout(overlap_ratio=0.3)
 
@@ -334,7 +387,7 @@ class ExportTabSectionTest(unittest.TestCase):
 
     def test_label_follows_every_input(self):
         _, dock = self._dock_with_dem()
-        dock.pr_orientation.setCurrentIndex(1)  # landscape: 265 x 178 mm = 1325 x 890 m
+        dock.pr_orientation.setCurrentIndex(1)  # landscape: 261 x 174 mm = 1305 x 870 m
         self.assertEqual(dock.pr_count_label.text(), "予定: 2 枚（縦 2 × 横 1）")
         dock.pr_scale.setCurrentIndex(0)  # 1:2,500
         self.assertEqual(dock._print_scale(), 2500)

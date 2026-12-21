@@ -308,6 +308,7 @@ OPERATIONS = {
         "errors": [f"too_many_pages: {print_layout.CONFIRM_ABOVE} 枚超。planned に見積もりを返し、何も作らない"],
     },
     "show_dock": {"summary": "ドックを表示する。", "args": {}},
+            "name": _arg("str | None", None, "レイアウト名。None は Print_<用紙>_<P|L>_<縮尺>（例 Print_A4_P_5000）。同名があれば _02, _03 を付ける"),
     "hide_dock": {"summary": "ドックを隠す。", "args": {}},
     "set_tab": {"summary": "タブを切り替える（0 ベースマップ、1 地層モデル、2 出力）。", "args": {"index": _arg("int", None, "タブ番号", allowed="0..2")}},
     "set_dem": {"summary": "入力 DEM を選ぶ。", "args": {"dem": _DEM}},
@@ -1130,6 +1131,7 @@ class GeolRouteMapperAPI:
                 "too_many_pages",
                 f"{plan['pages']} 枚になります（上限 {plan['limit']} 枚）。",
                 "縮尺・用紙・範囲を見直すか、allow_large=True で再実行してください。",
+        name=None,
                 planned=plan,
             )
         layout = print_layout.create_print_layout(
@@ -1143,3 +1145,4 @@ class GeolRouteMapperAPI:
         if open_designer:
             dock.iface.openLayoutDesigner(layout)
         return {"layout_name": layout.name(), "declination_west_deg": west, **plan}
+            name=name or None,
