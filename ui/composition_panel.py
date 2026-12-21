@@ -5,6 +5,8 @@ The button asks ``core/composition.py`` for a plan, shows what is wrong or what 
 and runs it after one confirmation. The API calls the same methods without any dialog.
 """
 
+import os
+
 from qgis.core import Qgis
 from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtWidgets import QApplication, QFileDialog, QMessageBox, QProgressDialog
@@ -34,9 +36,19 @@ def describe_plan(plan):
 class CompositionMixin:
     """Dock methods of the composition: inputs, plan, run, and the button."""
 
+    def _projected_dem(self, dem):
+        """``dem`` in ground metres; a reprojected copy is made once and reused while the layer is unchanged."""
+        key = (dem.id(), dem.source(), dem.crs().authid(), dem.crs().toWkt())
+        cached = getattr(self, "_projected_dem_cache", None)
+        if cached and cached[0] == key and cached[1].isValid() and os.path.exists(cached[1].source()):
+            return cached[1]
+        projected = ensure_projected_dem(dem, iface=self.iface)
+        self._projected_dem_cache = (key, projected)
+        return projected
+
     def composition_inputs(self, dem, smoothness=None, integration=None, interval=None, declination_west_deg=None):
         """``(projected DEM, stratigraphy, rows, options)`` from the panel (arguments override it)."""
-        proj_dem = ensure_projected_dem(dem, iface=self.iface)
+        proj_dem = self._projected_dem(dem)
         rows = normalise_rows(self._read_boundary_outcrops())
         if not rows:
             raise ValueError("露頭テーブルに行がありません。")
@@ -62,7 +74,7 @@ class CompositionMixin:
         result = composition.run_composition(
             proj_dem, strat, rows, proj_dem.crs().authid(), options,
             outputs_dir(default_trials_dir()), self._trials_dir(), executed_by=executed_by, save_json=save_json,
-            progress=progress,
+            progress=progress, source_layer=dem,
         )
         self._last_composition = result
         self.sync_hypothesis_groups()
@@ -72,7 +84,7 @@ class CompositionMixin:
     def reload_composition_for(self, dem, json_path, executed_by="ui"):
         """Draw a saved ``composition_NN.json`` again; ValueError (Japanese) when it is unusable."""
         record = composition.load_composition_json(json_path)
-        proj_dem = ensure_projected_dem(dem, iface=self.iface)
+        proj_dem = self._projected_dem(dem)
         result = composition.reload_composition(
             proj_dem, record, proj_dem.crs().authid(),
             outputs_dir(default_trials_dir()), self._trials_dir(), executed_by=executed_by,

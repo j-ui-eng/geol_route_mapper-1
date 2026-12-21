@@ -100,6 +100,42 @@ class TestProgress(tc.CompositionCase):
         self.assertEqual(np.shape(lattice(np.array([0.5]), np.array([0.5]))), (1,))
 
 
+    def test_no_saved_layer_reads_a_work_folder_and_old_work_folders_are_swept(self):
+        with no_dialogs():
+            result = self.assert_ok(self.api.run_stratigraphy_model(dem="FoldDEM", smoothness="local", save_json=False))
+        group = self.project.layerTreeRoot().findGroup(result["group_name"])
+        layers = [node.layer() for node in group.findLayers()]
+        self.assertTrue(layers)
+        for layer in layers:
+            self.assertNotIn("geol_comp_", layer.source())
+            self.assertTrue(layer.isValid() and layer.featureCount() > 0, layer.name())
+        import time
+
+        with tempfile.TemporaryDirectory() as root:
+            old, young, other = (os.path.join(root, n) for n in ("geol_comp_old", "geol_comp_young", "geol_struct_old"))
+            for path in (old, young, other):
+                os.makedirs(path)
+                open(os.path.join(path, "a.txt"), "w").close()
+            past = time.time() - 3600
+            os.utime(old, (past, past))
+            os.utime(other, (past, past))
+            self.assertEqual(composition.sweep_work_dirs(600, root), 1)
+            self.assertEqual(sorted(os.listdir(root)), ["geol_comp_young", "geol_struct_old"])
+
+    def test_the_record_keeps_the_chosen_dem_not_its_reprojected_copy_and_the_copy_is_made_once(self):
+        import json
+
+        from qgis.core import QgsRasterLayer
+
+        copy = QgsRasterLayer(self.dem.source(), "FoldDEM_utm_ab12cd")
+        with no_dialogs(), patch.object(composition_panel, "ensure_projected_dem", return_value=copy) as warp:
+            self.dock.plan_composition_for(self.dem, smoothness="local")
+            result = self.dock.run_composition_for(self.dem, smoothness="local")
+        self.assertEqual(warp.call_count, 1)
+        with open(result["composition_path"], encoding="utf-8") as handle:
+            record = json.load(handle)
+        self.assertEqual((record["dem"]["name"], record["dem"]["source"]), ("FoldDEM", self.dem.source()))
+
     def click(self, cancel_at):
         FakeDialog.cancel_at, FakeDialog.seen = cancel_at, []
         with patch.object(composition_panel, "QProgressDialog", FakeDialog), patch.object(

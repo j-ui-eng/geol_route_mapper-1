@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 
 import numpy as np
 from qgis.core import QgsProject
@@ -46,6 +47,8 @@ class CompositionCancelled(Exception):
 LATTICE_MAX = 160  # surfaces are solved on at most this many nodes per side, then interpolated
 OUT_NODATA = -9999.0
 _FILE = re.compile(r"^composition_(\d+)\.json$", re.IGNORECASE)
+WORK_PREFIX = "geol_comp_"
+STALE_SECONDS = 600  # a work folder this old belongs to no run that is still going
 
 
 # ----------------------------------------------------------------------
@@ -440,7 +443,8 @@ def _contact_report(label, contact, result, finite):
 
 
 def run_composition(
-    dem_layer, strat, rows, crs, options, folder, trials_dir, executed_by="ui", save_json=True, progress=None
+    dem_layer, strat, rows, crs, options, folder, trials_dir, executed_by="ui", save_json=True, progress=None,
+    source_layer=None,
 ):
     """Compose, draw and register one ``Composite_NN`` group; returns a JSON-ready dict.
 
@@ -454,6 +458,8 @@ def run_composition(
         folder: where the vector layers are saved; ``trials_dir``: where the JSON goes.
         progress: optional ``progress(done, total, text) -> bool`` called before each contact is
             drawn; ``False`` stops the run (``CompositionCancelled``) before anything is saved or added.
+        source_layer: the DEM layer the person chose, when ``dem_layer`` is its reprojected copy; the
+            record keeps this layer's name and source, not the temporary file's.
 
     Raises:
         ValueError: the plan has errors (the messages, one per line).
@@ -472,7 +478,9 @@ def run_composition(
     outcome = _draw(
         dem_layer, strat, rows, corrected, crs, options, composed, (terrain, gt, proj), group_name, folder, progress
     )
-    record = _record(dem_layer, strat, rows, crs, options, composed, plan, outcome, group_name, index, executed_by)
+    record = _record(
+        dem_layer, strat, rows, crs, options, composed, plan, outcome, group_name, index, executed_by, source_layer
+    )
     path = None
     if save_json:
         try:
@@ -482,11 +490,38 @@ def run_composition(
     return {**outcome["summary"], "group_name": group_name, "composition_path": path, "warnings": record["warnings"]}
 
 
+def sweep_work_dirs(max_age_s=STALE_SECONDS, temp_root=None):
+    """Delete old ``geol_comp_*`` work folders of this plugin in the temp folder; returns how many went.
+
+    The files of a finished run may still be held open for a while by QGIS's OGR connection pool, so
+    a folder that could not be removed right after the run is removed by a later run. Nothing else in
+    the temp folder is touched: only directories whose name starts with ``WORK_PREFIX``.
+    """
+    root = temp_root or tempfile.gettempdir()
+    removed = 0
+    try:
+        entries = list(os.scandir(root))
+    except OSError:
+        return 0
+    for entry in entries:
+        if not (entry.is_dir(follow_symlinks=False) and entry.name.startswith(WORK_PREFIX)):
+            continue
+        try:
+            if time.time() - entry.stat().st_mtime < max_age_s:
+                continue
+        except OSError:  # gone already, or not ours to read: leave it
+            continue
+        shutil.rmtree(entry.path, ignore_errors=True)
+        removed += not os.path.exists(entry.path)
+    return removed
+
+
 def _draw(dem_layer, strat, rows, corrected, crs, options, composed, raster, group_name, folder, progress=None):
     terrain, gt, proj = raster
     contacts = {c["label"]: c for c in strat["contacts"]}
-    work_dir = tempfile.mkdtemp(prefix="geol_comp_")
-    per_contact, reports = {}, []
+    sweep_work_dirs()
+    work_dir = tempfile.mkdtemp(prefix=WORK_PREFIX)
+    per_contact, reports, layers, marks = {}, [], [], None
     try:
         total = len(composed["contacts"])
         for done, (label, result) in enumerate(composed["contacts"].items()):
@@ -502,16 +537,17 @@ def _draw(dem_layer, strat, rows, corrected, crs, options, composed, raster, gro
             )
             if not per_contact[label]:
                 composed["warnings"].append(f"境界「{label}」は DEM と交わらないため、線がありません。")
-    except BaseException:
-        per_contact.clear()  # the layers hold their files open; drop them before the folder goes
+        layers = _ordered_layers(per_contact, strat)
+        marks = _attitude_layer(rows, corrected, crs, f"Attitudes_{group_name}")
+        # persist_layers copies everything into a GeoPackage in ``folder``: the saved layers never read work_dir
+        saved = persist_layers(([marks] if marks else []) + layers, folder, group_name)
+        group = _register(group_name, saved, len(reports))
+        return {"summary": {"contacts": reports, "layers": [layer.name() for layer in saved]}, "group": group}
+    finally:  # done, failed or cancelled: the layers on work_dir hold their files open, so let them go first
+        per_contact.clear()
+        layers = marks = None
         gc.collect()
         shutil.rmtree(work_dir, ignore_errors=True)
-        raise
-    layers = _ordered_layers(per_contact, strat)
-    marks = _attitude_layer(rows, corrected, crs, f"Attitudes_{group_name}")
-    saved = persist_layers(([marks] if marks else []) + layers, folder, group_name)
-    group = _register(group_name, saved, len(reports))
-    return {"summary": {"contacts": reports, "layers": [layer.name() for layer in saved]}, "group": group}
 
 
 def _register(group_name, layers, count):
@@ -525,7 +561,7 @@ def _register(group_name, layers, count):
     return group
 
 
-def _record(dem_layer, strat, rows, crs, options, composed, plan, outcome, group_name, index, executed_by):
+def _record(dem_layer, strat, rows, crs, options, composed, plan, outcome, group_name, index, executed_by, source_layer=None):
     return {
         "schema_version": COMPOSITION_SCHEMA,
         "kind": "composition",
@@ -534,7 +570,7 @@ def _record(dem_layer, strat, rows, crs, options, composed, plan, outcome, group
         "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
         "executed_by": executed_by,
         "dem": {
-            "name": dem_layer.name(), "source": dem_layer.source(), "crs": crs,
+            "name": (source_layer or dem_layer).name(), "source": (source_layer or dem_layer).source(), "crs": crs,
             "pixel_size_m": [abs(dem_layer.rasterUnitsPerPixelX()), abs(dem_layer.rasterUnitsPerPixelY())],
             "size_px": [dem_layer.width(), dem_layer.height()],
         },
