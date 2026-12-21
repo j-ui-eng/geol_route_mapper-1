@@ -26,7 +26,7 @@ from qgis.core import (
     QgsCoordinateReferenceSystem,
     QgsProject,
 )
-from ..core import layer_select, print_layout, trial_groups
+from ..core import layer_select, north_mark, print_layout, trial_groups
 from ..core.exporter import (
     export_layers_to_vector,
     export_to_mbtiles,
@@ -283,6 +283,9 @@ class ExportTabMixin:
         form.addRow("縮尺:", self.pr_scale)
         self.pr_count_label = QLabel(page)
         form.addRow(self.pr_count_label)
+        self.pr_decl_label = QLabel(page)
+        self.pr_decl_label.setToolTip("北マークの磁北は、Tab 2 の「磁気偏角」から取ります。")
+        form.addRow(self.pr_decl_label)
         return page
 
     def _connect_export_signals(self):
@@ -293,6 +296,7 @@ class ExportTabMixin:
             combo.currentIndexChanged.connect(self._update_print_count)
         self.pr_scale.currentTextChanged.connect(self._update_print_count)
         self.ex_range.changed.connect(self._update_print_count)
+        self.st_declination.valueChanged.connect(self._update_decl_label)
         self.dem_combo.layerChanged.connect(self._update_print_count)
         self.iface.mapCanvas().extentsChanged.connect(self._update_print_count)
 
@@ -356,6 +360,9 @@ class ExportTabMixin:
             x1 - x0, y1 - y0, scale, self.pr_paper.currentText(), self.pr_orientation.currentData()
         )
 
+    def _update_decl_label(self, *_):
+        self.pr_decl_label.setText(f"磁北偏角: {north_mark.declination_phrase(self.st_declination.value())}（Tab 2 の設定）")
+
     def _update_print_count(self, *_):
         if not hasattr(self, "ex_run_btn"):
             return
@@ -366,6 +373,7 @@ class ExportTabMixin:
         self.pr_count_label.setText(
             "予定: 範囲または縮尺を確認してください" if plan is None else print_layout.plan_text(*plan)
         )
+        self._update_decl_label()
         self.ex_run_btn.setEnabled(self._current_format() != "print" or plan is not None)
 
     def _confirm_many_pages(self, plan):
@@ -412,6 +420,7 @@ class ExportTabMixin:
                 self.pr_orientation.currentData(),
                 scale,
                 layers=layers,
+                declination_west_deg=self.st_declination.value(),
             )
             self.iface.openLayoutDesigner(layout)
             notify_user(
