@@ -6,7 +6,7 @@ import shutil
 import tempfile
 
 from qgis.core import Qgis, QgsCoordinateReferenceSystem, QgsMapLayerProxyModel, QgsProject
-from qgis.gui import QgsCollapsibleGroupBox, QgsMapLayerComboBox, QgsProjectionSelectionWidget
+from qgis.gui import QgsMapLayerComboBox, QgsProjectionSelectionWidget
 from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtWidgets import (
     QApplication,
@@ -45,10 +45,10 @@ class DataImportMixin:
 
     # -- the box ------------------------------------------------------------
     def _build_import_box(self, parent):
-        box = QgsCollapsibleGroupBox("データから読込", parent)
-        box.setSaveCollapsedState(False)
-        box.setCollapsed(True)
+        box = self.im_panel = QWidget(parent)  # opened by the "データから読込" button
+        box.setVisible(False)
         form = QFormLayout(box)
+        form.setContentsMargins(0, 0, 0, 0)
         self.im_source = QComboBox(box)
         self.im_source.addItem("QGIS の点レイヤ", SOURCE_LAYER)
         self.im_source.addItem("ファイル（CSV / GPKG / GeoJSON / SHP）", SOURCE_FILE)

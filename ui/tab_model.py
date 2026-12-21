@@ -9,19 +9,14 @@ from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtWidgets import (
     QAbstractItemView,
     QApplication,
-    QComboBox,
-    QDoubleSpinBox,
     QFileDialog,
-    QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QMessageBox,
     QPushButton,
-    QRadioButton,
     QScrollArea,
-    QTableWidget,
     QTableWidgetItem,
     QTabWidget,
     QTreeWidget,
@@ -35,9 +30,6 @@ from qgis.core import (
     QgsCoordinateTransform,
     QgsPointXY,
     QgsProject,
-)
-from qgis.gui import (
-    QgsCollapsibleGroupBox,
 )
 from ..core import trial_groups
 from ..core.azimuth import (
@@ -88,15 +80,13 @@ from .extra_tools import (
     CancelledError,
     run_with_progress,
 )
-from .theme import mark_hint
-from .outcrop_table import COL_ENABLED, COL_LABEL, COL_X, COL_Y, COL_Z
+from .outcrop_table import COL_X, COL_Y, COL_Z
 from .common import (
     _style_primary,
     COORD_LATLON,
     COORD_PROJECTED,
     WGS84,
     OUTCROPS_KEY,
-    _shrinkable,
     _value_range,
     _table_rows,
 )
@@ -119,20 +109,6 @@ class ModelTabMixin:
         self.st_subtabs.addTab(self._build_review_scroll(), "仮説比較")
         return self.st_subtabs
 
-    def _build_input_scroll(self):
-        """Sub-tab 1: outcrops, then the model, then the output settings."""
-        scroll = QScrollArea(self.st_subtabs)
-        scroll.setWidgetResizable(True)
-        tab = QWidget()
-        vbox = QVBoxLayout(tab)
-        vbox.setSpacing(8)
-        vbox.addWidget(self._build_outcrop_step(tab))
-        vbox.addWidget(self._build_model_step(tab))
-        vbox.addWidget(self._build_range_box(tab))
-        vbox.addStretch(1)
-        scroll.setWidget(tab)
-        return scroll
-
     def _build_review_scroll(self):
         """Sub-tab 2: the trials made so far, to show, compare, rename and delete."""
         scroll = QScrollArea(self.st_subtabs)
@@ -145,56 +121,6 @@ class ModelTabMixin:
         scroll.setWidget(tab)
         return scroll
 
-    def _build_outcrop_step(self, parent):
-        """Step 1: coordinate display, declination, the outcrop list and reading from data."""
-        data_box = QGroupBox("1. 露頭", parent)
-        data_layout = QVBoxLayout(data_box)
-        data_form = QFormLayout()
-
-        self.st_coord_mode = QComboBox(data_box)
-        self.st_coord_mode.addItem("緯度経度 (WGS84 / JGD2011)", COORD_LATLON)
-        self.st_coord_mode.addItem("DEM の座標系 (X, Y: m)", COORD_PROJECTED)
-        _shrinkable(self.st_coord_mode)
-        data_form.addRow("座標の表示:", self.st_coord_mode)
-
-        self.st_declination = QDoubleSpinBox(data_box)
-        self.st_declination.setRange(-30.0, 30.0)
-        self.st_declination.setDecimals(1)
-        self.st_declination.setSingleStep(0.5)
-        self.st_declination.setSuffix(" °")
-        self.st_declination.setToolTip(
-            "走向が磁北基準のとき、偏角を西偏を正で入力します（国土地理院の値）。\n"
-            "クリノメーターで補正済みなら 0 にします。投影座標の真北とのずれは自動で補正します。"
-        )
-        data_form.addRow("磁気偏角 (西偏):", self.st_declination)
-        self.st_coord_label = QLabel(data_box)
-        self.st_coord_label.setWordWrap(True)
-        data_form.addRow(self.st_coord_label)
-        data_layout.addLayout(data_form)
-        data_layout.addWidget(self._build_outcrop_list(data_box))
-        data_layout.addWidget(self._build_stratigraphy_panel(data_box))
-        return data_box
-
-    def _build_model_step(self, parent):
-        """Step 2: the model (plane from one row, or boundary + surrounding attitudes)."""
-        method_box = QGroupBox("2. モデル", parent)
-        method_layout = QVBoxLayout(method_box)
-        self.st_radio_planar = QRadioButton("平面（基準にする 1 露頭）", method_box)
-        self.st_radio_curved = QRadioButton("境界＋周囲姿勢", method_box)
-        self.st_radio_curved.setChecked(True)
-        method_layout.addWidget(self.st_radio_planar)
-        method_layout.addWidget(self.st_radio_curved)
-        self.pl_method_panel = self._build_planar_method_panel(method_box)
-        method_layout.addWidget(self.pl_method_panel)
-        self.cv_method_panel = self._build_curved_method_panel(method_box)
-        method_layout.addWidget(self.cv_method_panel)
-        self.st_radio_planar.toggled.connect(
-            lambda checked: self._show_model_page(0 if checked else 1)
-        )
-        self._show_model_page(1)
-        return method_box
-
-    @staticmethod
     def _collapsible(title, parent):
         box = QgsCollapsibleGroupBox(title, parent)
         box.setSaveCollapsedState(False)
@@ -252,103 +178,9 @@ class ModelTabMixin:
         row.addWidget(self.st_load_json_btn)
         return row
 
-    def _build_range_box(self, parent):
-        outer = QGroupBox("3. 出力設定", parent)
-        column = QVBoxLayout(outer)
-        column.setContentsMargins(6, 6, 6, 6)
-
-        out_form = QFormLayout()
-        interval_row = QHBoxLayout()
-        self.st_contour_interval = QDoubleSpinBox(outer)
-        self.st_contour_interval.setRange(1.0, 500.0)
-        self.st_contour_interval.setValue(10.0)
-        self.st_contour_interval.setSuffix(" m")
-        self.st_sync_interval_btn = QPushButton("ベースマップと同じ", outer)
-        self.st_sync_interval_btn.setToolTip(
-            "Tab 1 の主曲線間隔と同じ値に揃えます（地形等高線と地層境界の交点で一致します）。"
-        )
-        self.st_sync_interval_btn.clicked.connect(
-            lambda: self.st_contour_interval.setValue(self.bm_contour_interval.value())
-        )
-        interval_row.addWidget(self.st_contour_interval, 1)
-        interval_row.addWidget(self.st_sync_interval_btn)
-        out_form.addRow("地層等高線間隔:", interval_row)
-        column.addLayout(out_form)
-        return outer
-
     def _active_trial_group(self):
         """Name of the hypothesis group currently shown."""
         return self._active_trial
-
-    def _build_curved_method_panel(self, parent):
-        panel = QWidget(parent)
-        vbox = QVBoxLayout(panel)
-        vbox.setContentsMargins(0, 0, 0, 0)
-        note = QLabel(
-            "対象境界の露頭（位置）を通り、周囲の姿勢の平均に沿って境界面を引きます。"
-            "角度ではなく法線を平均します。",
-            panel,
-        )
-        mark_hint(note)
-        vbox.addWidget(note)
-        vbox.addWidget(self._build_boundary_choices(panel))
-        return panel
-
-    def _build_planar_method_panel(self, parent):
-        panel = QWidget(parent)
-        form = QFormLayout(panel)
-        form.setContentsMargins(0, 0, 0, 0)
-        note = QLabel("基準の露頭の走向・傾斜から、1 枚の平面で解析します。", panel)
-        mark_hint(note)
-        form.addRow(note)
-        form.addRow("基準露頭:", self._build_reference_combo(panel))
-        self.cv_table.itemChanged.connect(self._refresh_reference)
-        return panel
-
-    def _build_outcrop_list(self, parent):
-        """The single outcrop list: map-click entry, reading from data, and the table."""
-        page = QWidget(parent)
-        vbox = QVBoxLayout(page)
-        vbox.setContentsMargins(0, 0, 0, 0)
-        vbox.addWidget(self._build_pick_button(page))
-        vbox.addWidget(self._build_import_box(page))
-
-        vbox.addLayout(self._build_row_filter(page))
-        self.cv_table = QTableWidget(3, 8, page)
-        self.cv_table.setMinimumHeight(224)  # header and about six rows
-        header = self.cv_table.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.Stretch)
-        header.setSectionResizeMode(COL_ENABLED, QHeaderView.ResizeToContents)
-        header.moveSection(COL_ENABLED, COL_LABEL)  # the "use" check box is shown last
-        for r in range(self.cv_table.rowCount()):
-            self._set_row_enabled(r, True)
-        self.cv_table.itemChanged.connect(self._split_table_pair)
-        vbox.addWidget(self.cv_table)
-
-        btn_row = QHBoxLayout()
-        add_btn = QPushButton("行を追加", page)
-        add_btn.clicked.connect(self._add_table_row)
-        del_btn = QPushButton("選択行削除", page)
-        del_btn.clicked.connect(self._remove_selected_table_row)
-        clear_btn = QPushButton("全消去", page)
-        clear_btn.clicked.connect(self._clear_table)
-        fill_z = QPushButton("空の標高を DEM から補完", page)
-        fill_z.clicked.connect(self._fill_elevations)
-        for button in (add_btn, del_btn, clear_btn, fill_z):
-            btn_row.addWidget(button)
-        vbox.addLayout(btn_row)
-        vbox.addWidget(self._build_row_attitude(page))
-
-        hint = QLabel(
-            "地図で露頭を追加すると、種別（境界／姿勢）・区分（境界は A/B、姿勢は A）・走向傾斜"
-            "（N30E 50W や 30/50）を続けて入力できます。表は直接編集でき、境界の走向・傾斜は空でかまいません。",
-            page,
-        )
-        mark_hint(hint)
-        vbox.addWidget(hint)
-
-
-        return page
 
     # ------------------------------------------------------------------
     # Coordinate input (latitude/longitude or DEM CRS)

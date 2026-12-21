@@ -15,6 +15,7 @@ from qgis.PyQt.QtWidgets import (
     QAbstractItemView,
     QComboBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QMessageBox,
     QPushButton,
@@ -66,14 +67,13 @@ class StratigraphyPanelMixin:
         self.st_strat_box = box
         layout = QVBoxLayout(box)
         hint = QLabel(
-            "層は上が新しい順です。関係が「境界なし」の境界は、未確認または接していないもので、線を引きません。"
-            "今の作図は、選んだ 1 境界ごとです。",
+            "層は上が新しい順です。「境界なし」は未確認または接していない境界で、線を引きません。",
             box,
         )
         mark_hint(hint)
         layout.addWidget(hint)
 
-        self.st_units_table = self._small_table(["色", "層", "位置のみ", "姿勢あり"], box)
+        self.st_units_table = self._small_table(["色", "層", "位置", "姿勢"], box, ["", "", "位置のみの露頭数", "姿勢ありの露頭数"])
         self.st_units_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.st_units_table.setSelectionMode(QAbstractItemView.SingleSelection)
         layout.addWidget(self.st_units_table)
@@ -87,7 +87,10 @@ class StratigraphyPanelMixin:
         move.addStretch(1)
         layout.addLayout(move)
 
-        self.st_contacts_table = self._small_table(["境界", "関係", "切断順", "位置のみ", "姿勢あり", "試行"], box)
+        self.st_contacts_table = self._small_table(
+            ["境界", "関係", "切断順", "位置", "姿勢", "試行"], box,
+            ["", "", "大きいほど後から切る", "位置のみの露頭数", "姿勢ありの露頭数", "この境界で試行を作ったか"],
+        )
         layout.addWidget(self.st_contacts_table)
 
         self._strat = strat.load_from_project(QgsProject.instance())
@@ -100,9 +103,14 @@ class StratigraphyPanelMixin:
         return box
 
     @staticmethod
-    def _small_table(headers, parent):
+    def _small_table(headers, parent, tips):
         table = QTableWidget(0, len(headers), parent)
         table.setHorizontalHeaderLabels(headers)
+        for column, tip in enumerate(tips):
+            if tip:
+                table.horizontalHeaderItem(column).setToolTip(tip)
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        table.horizontalHeader().setMinimumSectionSize(32)
         table.verticalHeader().setVisible(False)
         table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         table.setMaximumHeight(160)
@@ -208,18 +216,19 @@ class StratigraphyPanelMixin:
 
     def _fill_contacts_table(self, contacts):
         table = self.st_contacts_table
+        table.setRowCount(0)  # drops the old cell widgets; none is left over at the corner
         table.setRowCount(len(contacts))
         for row, contact in enumerate(contacts):
             label = contact["label"]
             table.setItem(row, 0, QTableWidgetItem(label))
-            combo = QComboBox(table)
+            combo = QComboBox()  # the table takes it over in setCellWidget
             for key in strat.RELATIONS:
                 combo.addItem(strat.RELATION_TEXT[key], key)
                 combo.setItemData(combo.count() - 1, RELATION_TIPS[key], Qt.ToolTipRole)
             combo.setCurrentIndex(strat.RELATIONS.index(contact["relation"]))
             combo.currentIndexChanged.connect(lambda _i, l=label, c=combo: self._on_relation_chosen(l, c))
             table.setCellWidget(row, 1, combo)
-            spin = QSpinBox(table)
+            spin = QSpinBox()
             spin.setRange(0, strat.MAX_PRIORITY)
             spin.setValue(contact["priority"])
             spin.setEnabled(contact["relation"] in strat.CUTTING)

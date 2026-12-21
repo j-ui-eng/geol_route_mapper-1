@@ -109,11 +109,8 @@ class UnifiedTab2UiTest(unittest.TestCase):
         _, dock = self._dock()
         for removed in ("pl_lat", "pl_lon", "pl_x0", "pl_pick_btn", "cv_import_layer"):
             self.assertFalse(hasattr(dock, removed), removed)
-        import_boxes = [
-            b for b in dock.findChildren(QgsCollapsibleGroupBox) if b.title() == "データから読込"
-        ]
-        self.assertEqual(len(import_boxes), 1)
-        self.assertTrue(import_boxes[0].isCollapsed())
+        self.assertTrue(dock.im_panel.isHidden())  # opened by the "データから読込" button
+        self.assertEqual([b for b in dock.findChildren(QgsCollapsibleGroupBox) if b.title() == "データから読込"], [])
 
     def test_pick_deactivate_resets_toggle_and_planar_reference_handles_boundary(self):
         _, dock = self._dock()

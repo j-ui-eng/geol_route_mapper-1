@@ -31,6 +31,7 @@ from .planar_reference import PlanarReferenceMixin
 from .range_selector import RectanglePickMixin
 from .stratigraphy_panel import StratigraphyPanelMixin
 from .tab_model import ModelTabMixin
+from .tab_model_layout import ModelLayoutMixin
 from .common import _style_primary
 from .theme import apply_theme, mark_status
 
@@ -59,6 +60,7 @@ class GeolRouteMapperDockWidget(
     ExportTabMixin,
     ExtraToolsMixin,
     FieldInputMixin,
+    ModelLayoutMixin,
     ModelTabMixin,
     OutcropPickerMixin,
     OutcropTableMixin,

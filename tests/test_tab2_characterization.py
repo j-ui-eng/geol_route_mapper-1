@@ -12,7 +12,8 @@ from ui_patch import patch_ui  # noqa: E402
 import test_coordinates_and_trials as coords  # noqa: E402  (starts QGIS)
 
 from qgis.core import QgsProject  # noqa: E402
-from qgis.PyQt.QtWidgets import QGroupBox  # noqa: E402
+from qgis.PyQt.QtWidgets import QGroupBox, QLabel  # noqa: E402
+from qgis.gui import QgsCollapsibleGroupBox  # noqa: E402
 
 HEADERS = ["X (m)", "Y (m)", "Z (m)", "走向", "傾斜 (°)", "使用", "種別", "区分"]
 # DEM coordinate rows: x, y, z (900 + column), strike, dip, kind, label (columns 0-4, 6, 7).
@@ -54,7 +55,7 @@ class TestTab2Characterization(unittest.TestCase):
         self.assertEqual([dock.st_subtabs.tabText(i) for i in range(dock.st_subtabs.count())], ["入力・作図", "仮説比較"])
         scroll = dock.st_subtabs.widget(0)
         titles = [box.title() for box in scroll.widget().findChildren(QGroupBox) if box.parent() is scroll.widget()]
-        self.assertEqual(titles, ["1. 露頭", "2. モデル", "3. 出力設定"])
+        self.assertEqual(titles, ["1. 露頭データ", "2. 層・境界と露頭表", "3. モデル"])
         self.assertTrue(dock.st_radio_curved.isChecked())
         self.assertTrue(dock.pl_method_panel.isHidden())
         self.assertFalse(dock.cv_method_panel.isHidden())
@@ -64,6 +65,51 @@ class TestTab2Characterization(unittest.TestCase):
         dock.st_radio_planar.setChecked(True)
         self.assertFalse(dock.pl_method_panel.isHidden())
         self.assertTrue(dock.cv_method_panel.isHidden())
+
+    def test_the_steps_keep_their_order_and_nothing_is_disabled(self):
+        dock = self._dock()
+        step = lambda widget: widget.parent()  # noqa: E731  (the group box that holds it)
+        order = [dock.cv_pick_btn, dock.cv_table, dock.st_radio_curved]
+        tops = [step(w).mapTo(dock.st_subtabs.widget(0).widget(), step(w).rect().topLeft()).y() for w in order]
+        self.assertEqual(tops, sorted(tops))
+        for widget in (dock.cv_pick_btn, dock.im_toggle_btn, dock.cv_table, dock.st_row_filter, dock.st_radio_planar,
+                       dock.st_radio_curved, dock.bd_target, dock.st_run_btn):
+            self.assertTrue(widget.isEnabled(), widget)
+
+    def test_the_closed_parts_start_closed_and_the_hints_are_short(self):
+        dock = self._dock()
+        self.assertTrue(dock._detail_box.isCollapsed())
+        self.assertTrue(dock.st_strat_box.isCollapsed())
+        self.assertTrue(dock.im_panel.isHidden())
+        self.assertFalse(dock.im_toggle_btn.isChecked())
+        row_attitude = [b for b in dock.findChildren(QgsCollapsibleGroupBox) if b.title().startswith("選択行")]
+        self.assertTrue(row_attitude and row_attitude[0].isCollapsed())
+        hints = [label for label in dock.st_subtabs.widget(0).widget().findChildren(QLabel) if label.objectName() == "hint"]
+        self.assertLessEqual(len(hints), 2)
+
+    def test_the_import_panel_opens_and_closes_with_its_button(self):
+        dock = self._dock()
+        self.assertEqual(dock.im_toggle_btn.text(), "データから読込 ▸")
+        dock.im_toggle_btn.click()
+        self.assertFalse(dock.im_panel.isHidden())
+        self.assertEqual(dock.im_toggle_btn.text(), "データから読込 ▾")
+        self.assertEqual([b.title() for b in dock.findChildren(QgsCollapsibleGroupBox) if b.title() == "データから読込"], [])
+        dock.im_toggle_btn.click()
+        self.assertTrue(dock.im_panel.isHidden())
+        self.assertEqual(dock.im_toggle_btn.text(), "データから読込 ▸")
+
+    def test_the_detail_title_shows_the_declination_and_the_interval(self):
+        dock = self._dock()
+        self.assertEqual(dock._detail_box.title(), "詳細設定（偏角 0°・間隔 10 m）")
+        dock.st_declination.setValue(7.5)
+        self.assertEqual(dock._detail_box.title(), "詳細設定（偏角 W7.5°・間隔 10 m）")
+        dock.st_declination.setValue(-3.0)
+        dock.st_contour_interval.setValue(2.5)
+        self.assertEqual(dock._detail_box.title(), "詳細設定（偏角 E3°・間隔 2.5 m）")
+        dock.bm_contour_interval.setValue(20)
+        dock.st_sync_interval_btn.click()
+        self.assertEqual(dock._detail_box.title(), "詳細設定（偏角 E3°・間隔 20 m）")
+        self.assertEqual([w.parent() is dock._detail_box for w in (dock.st_coord_mode, dock.st_declination, dock.st_contour_interval)], [True] * 3)
 
     def test_the_table_columns_are_x_y_z_strike_dip_use_kind_label(self):
         dock = self._dock()
