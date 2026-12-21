@@ -1,0 +1,121 @@
+# -*- coding: utf-8 -*-
+"""Tab 2: draw every contact of the stratigraphy at once ("層序モデルを一括作図").
+
+The button asks ``core/composition.py`` for a plan, shows what is wrong or what will happen,
+and runs it after one confirmation. The API calls the same methods without any dialog.
+"""
+
+from qgis.core import Qgis
+from qgis.PyQt.QtCore import Qt
+from qgis.PyQt.QtWidgets import QApplication, QMessageBox
+
+from ..core import composition
+from ..core.attitude_field import DEFAULT_INTEGRATION, DEFAULT_SMOOTHNESS
+from ..core.azimuth import azimuth_correction
+from ..core.boundary_rows import normalise_rows
+from ..core.persistence import outputs_dir
+from ..core.trials import default_trials_dir
+from ..core.utils import ensure_projected_dem, log_error, notify_user
+
+TITLE = "層序モデルを一括作図"
+
+
+def describe_plan(plan):
+    """The confirmation text: what is drawn, what cuts what, what is left out."""
+    lines = [f"作図する境界: {'、'.join(c['label'] for c in plan['contacts'] if c['status'] == 'run')}"]
+    lines += [f"切断: 「{c['target']}」を不整合・断層「{c['by']}」の{'下側' if c['side'] == 'below' else '上側'}だけ残す" for c in plan["cuts"]]
+    lines += [f"分割: 断層「{s['fault']}」が「{s['target']}」を 2 つのブロックに分ける" for s in plan["splits"]]
+    if plan["skipped"]:
+        lines.append(f"境界なし（線を引かない）: {'、'.join(plan['skipped'])}")
+    lines += plan["warnings"]
+    return "\n".join(lines)
+
+
+class CompositionMixin:
+    """Dock methods of the composition: inputs, plan, run, and the button."""
+
+    def composition_inputs(self, dem, smoothness=None, integration=None, interval=None, declination_west_deg=None):
+        """``(projected DEM, stratigraphy, rows, options)`` from the panel (arguments override it)."""
+        proj_dem = ensure_projected_dem(dem, iface=self.iface)
+        rows = normalise_rows(self._read_boundary_outcrops())
+        if not rows:
+            raise ValueError("露頭テーブルに行がありません。")
+        west = self.st_declination.value() if declination_west_deg is None else float(declination_west_deg)
+        options = {
+            "smoothness": smoothness or self.bd_smoothness.currentData() or DEFAULT_SMOOTHNESS,
+            "integration": integration or self.bd_integration.currentData() or DEFAULT_INTEGRATION,
+            "contour_interval": self.st_contour_interval.value() if interval is None else float(interval),
+            "declination_west_deg": west,
+            "azimuth_correction_deg": azimuth_correction(west, rows[0][0], rows[0][1], proj_dem.crs()),
+        }
+        return proj_dem, self.stratigraphy_for_run(), rows, options
+
+    def plan_composition_for(self, dem, **choices):
+        """The plan of a composition with the panel's table and stratigraphy (nothing is drawn)."""
+        proj_dem, strat, rows, options = self.composition_inputs(dem, **choices)
+        plan, _ = composition.plan_for(strat, rows, options)
+        return plan
+
+    def run_composition_for(self, dem, executed_by="ui", save_json=True, **choices):
+        """Plan and draw; ``ValueError`` (the messages, one per line) when the plan has errors."""
+        proj_dem, strat, rows, options = self.composition_inputs(dem, **choices)
+        result = composition.run_composition(
+            proj_dem, strat, rows, proj_dem.crs().authid(), options,
+            outputs_dir(default_trials_dir()), self._trials_dir(), executed_by=executed_by, save_json=save_json,
+        )
+        self._last_composition = result
+        self.sync_hypothesis_groups()
+        self._refresh_export_list()
+        return result
+
+    # Dialogs: separate methods so that a test can answer them.
+    def _show_composition_errors(self, errors):
+        QMessageBox.warning(self, TITLE, "作図できません。\n\n" + "\n".join(errors))
+
+    def _confirm_composition(self, plan):
+        answer = QMessageBox.question(
+            self, TITLE, describe_plan(plan) + "\n\nこの内容で作図しますか？", QMessageBox.Ok | QMessageBox.Cancel
+        )
+        return answer == QMessageBox.Ok
+
+    def _on_compose_clicked(self):
+        self._clear_error_highlight()
+        dem = self.st_dem_combo.currentLayer()
+        if dem is None:
+            self._highlight_error("入力DEMを選択してください。")
+            self._notify_missing_dem()
+            return
+        if not self._dem_usable(dem):
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            plan = self.plan_composition_for(dem)
+            QApplication.restoreOverrideCursor()
+            if plan["errors"]:
+                self._show_composition_errors(plan["errors"])
+                return
+            if not self._confirm_composition(plan):
+                return
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            result = self.run_composition_for(dem)
+            self._announce_composition(result)
+        except Exception as exc:  # noqa: BLE001 - shown to the person, not raised into Qt
+            log_error("Composition failed", exc)
+            self._highlight_error(exc)
+            notify_user(self.iface, "GeolRouteMapper", f"層序モデルの作図エラー: {exc}", level=Qgis.Critical)
+        finally:
+            while QApplication.overrideCursor() is not None:
+                QApplication.restoreOverrideCursor()
+
+    def _announce_composition(self, result):
+        """One quiet line in the status label and the message bar."""
+        eroded = max((c["eroded_share"] for c in result["contacts"]), default=0.0)
+        outside = max((c["outside_hull_share"] for c in result["contacts"]), default=0.0)
+        text = (
+            f"{result['group_name']}: {len(result['contacts'])} 境界。"
+            f"切断された面積は最大 {eroded:.0%}、露頭の外側（外挿）は最大 {outside:.0%}。"
+        )
+        if result["warnings"]:
+            text += " " + " ".join(result["warnings"])
+        self.st_status.setText(text)
+        notify_user(self.iface, "GeolRouteMapper", text, level=Qgis.Warning if result["warnings"] else Qgis.Info)

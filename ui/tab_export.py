@@ -49,7 +49,7 @@ FORMATS = (
     ("mbtiles", "MBTiles（オフライン地図）", "MBTiles を出力"),
     ("print", "印刷レイアウト", "印刷レイアウトを作成"),
 )
-TRIAL_PREFIXES = ("Trial_", "試行_", "Model_")
+TRIAL_PREFIXES = ("Trial_", "試行_", "Model_", "Composite_")
 ROLE_ID, ROLE_GROUP, ROLE_KIND = Qt.UserRole, Qt.UserRole + 1, Qt.UserRole + 2
 
 

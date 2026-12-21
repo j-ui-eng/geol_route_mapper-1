@@ -92,6 +92,12 @@ class StratigraphyPanelMixin:
             ["", "", "大きいほど後から切る", "位置のみの露頭数", "姿勢ありの露頭数", "この境界で試行を作ったか"],
         )
         layout.addWidget(self.st_contacts_table)
+        self.st_compose_btn = QPushButton("層序モデルを一括作図", box)
+        self.st_compose_btn.setToolTip(
+            "層序の全境界を 1 回で作図し、不整合と断層で切った結果を Composite_NN グループに入れます。"
+        )
+        self.st_compose_btn.clicked.connect(self._on_compose_clicked)
+        layout.addWidget(self.st_compose_btn)
 
         self._strat = strat.load_from_project(QgsProject.instance())
         self._strat_busy = False

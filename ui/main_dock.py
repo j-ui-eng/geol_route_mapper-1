@@ -33,6 +33,7 @@ from .stratigraphy_panel import StratigraphyPanelMixin
 from .tab_model import ModelTabMixin
 from .tab_model_layout import ModelLayoutMixin
 from .common import _style_primary
+from .composition_panel import CompositionMixin
 from .theme import apply_theme, mark_status
 
 
@@ -56,6 +57,7 @@ from .theme import apply_theme, mark_status
 
 class GeolRouteMapperDockWidget(
     BasemapTabMixin,
+    CompositionMixin,
     DataImportMixin,
     ExportTabMixin,
     ExtraToolsMixin,
@@ -77,6 +79,7 @@ class GeolRouteMapperDockWidget(
         super().__init__("GeolRouteMapper", parent)
         self.iface = iface
         self.setObjectName("GeolRouteMapperDockWidget")
+        self._last_composition = None  # result of the last 層序モデルを一括作図
         self._trial_rasters = {}  # group name -> {dem, stratum, crs}
         self._active_trial = None
         self._prev_map_tool = None

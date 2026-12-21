@@ -245,6 +245,30 @@ OPERATIONS = {
         },
         "returns": "run_planar_model と同じ",
     },
+    "plan_stratigraphy_model": {
+        "summary": "層序の全境界を一括作図する前の事前見積（何も作らない・ダイアログなし）。露頭テーブルと層序（Tab 2）を使う。逆転と切断の検出のため、境界ごとに面を試し当てはめる。",
+        "args": {
+            "dem": _DEM,
+            "smoothness": _arg("str", "standard", "露頭への敏感さ", allowed=list(SMOOTHNESS)),
+            "integration": _arg("str", DEFAULT_INTEGRATION, "面の作り方", allowed=list(INTEGRATIONS)),
+            "declination_west_deg": _DECL,
+        },
+        "returns": "runnable（実行できるか）、errors、warnings、contacts（label, relation, priority, units, boundary_points, attitudes, own_attitudes, status=run/skipped/excluded/no_data/error）、cuts（target, by, side=below/above）、splits（fault, target）、faults、skipped、excluded（逆転の疑いで除く境界）、side_checks",
+        "errors": ["errors が空でなければ run_stratigraphy_model は実行されない（priority の重複、不整合が 2 層を分けない、不整合を境界がまたぐ、不整合・断層の姿勢が 0 件など）"],
+    },
+    "run_stratigraphy_model": {
+        "summary": "層序の全境界を一括で作図する。境界ごとに面を当てはめ、不整合と断層で切り、Composite_NN グループに境界線・地層等高線・断層線（Fault_<ID>）を入れる。composition_NN.json を保存する（試行 JSON は v4 のまま）。",
+        "args": {
+            "dem": _DEM,
+            "smoothness": _arg("str", "standard", "露頭への敏感さ", allowed=list(SMOOTHNESS)),
+            "integration": _arg("str", DEFAULT_INTEGRATION, "面の作り方", allowed=list(INTEGRATIONS)),
+            "contour_interval": _arg("float | None", None, "地層等高線の間隔。None は Tab 2 の値", unit="m"),
+            "declination_west_deg": _DECL,
+            "save_json": _arg("bool", True, "composition_NN.json を保存する"),
+        },
+        "returns": "group_name（Composite_NN）、composition_path、layers（作ったレイヤ名）、contacts（label, relation, blocks, eroded_share=切断された面積の割合, band_share=断層帯の割合, outside_hull_share=露頭の外側（外挿）の割合, valid_pixels）、warnings、executed_by='api'",
+        "errors": ["invalid_stratigraphy: plan の errors をそのまま返す（errors 配列）。何も作らない"],
+    },
     "list_trials": {"summary": "試行（Trial_NN_*）の一覧、表示中の試行、概要を返す。", "args": {}},
     "select_trial": {
         "summary": "試行を表示する。overlay=False は選んだ試行だけ、True は今の表示に重ねる。",
@@ -484,6 +508,10 @@ class GeolRouteMapperAPI:
             "active_trial": dock._active_trial,
             "trials": [g.name() for g in trial_groups.list_trials(root)],
             "stratigraphy": dock.stratigraphy_report(),
+            "composition": {
+                "groups": [g.name() for g in trial_groups.list_composites(root)],
+                "last": dock._last_composition,
+            },
             "project_saved": bool(project.fileName()),
             "project_path": project.fileName(),
         }
@@ -1053,6 +1081,42 @@ class GeolRouteMapperAPI:
             "stratigraphy_differs": bool(different and (before["units"] or before["contacts"])),
             "stratigraphy_policy": stratigraphy_policy,
         }
+
+    @_operation
+    def plan_stratigraphy_model(
+        self, dem=None, smoothness="standard", integration=DEFAULT_INTEGRATION, declination_west_deg=None
+    ):
+        dock = self._dock()
+        plan = dock.plan_composition_for(
+            self._resolve_dem(dem), smoothness=smoothness, integration=integration,
+            declination_west_deg=declination_west_deg,
+        )
+        return {**{k: v for k, v in plan.items() if k != "ok"}, "runnable": plan["ok"]}
+
+    @_operation
+    def run_stratigraphy_model(
+        self,
+        dem=None,
+        smoothness="standard",
+        integration=DEFAULT_INTEGRATION,
+        contour_interval=None,
+        declination_west_deg=None,
+        save_json=True,
+    ):
+        dock = self._dock()
+        dem_layer = self._resolve_dem(dem)
+        choices = {
+            "smoothness": smoothness, "integration": integration, "interval": contour_interval,
+            "declination_west_deg": declination_west_deg,
+        }
+        plan = dock.plan_composition_for(dem_layer, **choices)
+        if plan["errors"]:
+            raise ApiError(
+                "invalid_stratigraphy", "\n".join(plan["errors"]),
+                "plan_stratigraphy_model() の errors を直してから再実行してください。", errors=plan["errors"],
+            )
+        result = dock.run_composition_for(dem_layer, executed_by="api", save_json=save_json, **choices)
+        return {**result, "executed_by": "api"}
 
     @_operation
     def get_stratigraphy(self):
