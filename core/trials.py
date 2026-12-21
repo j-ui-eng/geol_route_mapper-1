@@ -105,6 +105,8 @@ def load_trial_json(json_path):
             data = json.load(f)
     except json.JSONDecodeError as exc:
         raise ValueError(f"試行 JSON を読めません（{exc.lineno} 行目付近が不正）: {json_path}") from exc
+    if isinstance(data, dict) and data.get("kind") == "composition":
+        raise ValueError(f"層序モデルの記録（composition）です。試行 JSON ではありません: {json_path}")
     if not isinstance(data, dict) or "mode" not in data:
         raise ValueError(f"試行 JSON の形式が不正です: {json_path}")
     return normalize_trial_data(data)

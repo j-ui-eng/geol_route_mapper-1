@@ -76,6 +76,16 @@ def _line_layer(colour, width):
     return layer
 
 
+FAULT_COLOUR = "#2A0A3D"
+
+
+def style_fault(layer):
+    """A heavy dark-violet line on a white casing: apart from the red boundaries on any background."""
+    symbol = QgsLineSymbol([_line_layer("#FFFFFF", 2.1), _line_layer(FAULT_COLOUR, 1.2)])
+    layer.setRenderer(QgsSingleSymbolRenderer(symbol))
+    return layer
+
+
 def style_boundary(layer):
     """Red line on a white casing, so it reads over any contours."""
     symbol = QgsLineSymbol([_line_layer("#FFFFFF", 1.7), _line_layer(BOUNDARY_COLOUR, 0.85)])

@@ -20,6 +20,7 @@ IMPORT_KEY = "geolroutemapper/import"
 BASEMAP_NAME = "Basemap"
 RANK_TRIAL, RANK_IMPORT, RANK_BASEMAP, RANK_OTHER = range(4)
 _TRIAL = re.compile(r"^(?:Trial|試行)_(\d+)_(.*)$")
+_COMPOSITE = re.compile(r"^Composite_(\d+)$")
 
 
 def _child_groups(node):
@@ -32,6 +33,17 @@ def _number(group):
 
 def is_trial(node):
     return isinstance(node, QgsLayerTreeGroup) and _TRIAL.match(node.name()) is not None
+
+
+def is_composite(node):
+    """True for a ``Composite_NN`` group (the layers of one stratigraphic composition)."""
+    return isinstance(node, QgsLayerTreeGroup) and _COMPOSITE.match(node.name()) is not None
+
+
+def list_composites(root):
+    """Composition groups, oldest first."""
+    found = [g for g in _child_groups(root) if is_composite(g)]
+    return sorted(found, key=lambda g: int(_COMPOSITE.match(g.name()).group(1)))
 
 
 def auto_model_name(mode, target_boundary=None):
@@ -66,7 +78,7 @@ def all_group_names(root):
 def _rank(node):
     """Where a top-level node belongs in the order (see the module docstring)."""
     if isinstance(node, QgsLayerTreeGroup):
-        if is_trial(node) or node.name().startswith(LEGACY_MODEL_PREFIX):
+        if is_trial(node) or is_composite(node) or node.name().startswith(LEGACY_MODEL_PREFIX):
             return RANK_TRIAL
         if node.customProperty(IMPORT_KEY):
             return RANK_IMPORT
@@ -85,6 +97,11 @@ def insertion_index(root, rank):
 
 def add_trial_group(root, name):
     """A new top-level group at the very top (the newest trial is the first one)."""
+    return root.insertGroup(insertion_index(root, RANK_TRIAL), name)
+
+
+def add_composite_group(root, name):
+    """A new ``Composite_NN`` group at the very top, level with the trials."""
     return root.insertGroup(insertion_index(root, RANK_TRIAL), name)
 
 
