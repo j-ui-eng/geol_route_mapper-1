@@ -14,6 +14,7 @@ _MODULES = (
     "outcrop_table",
     "outcrop_picker",
     "planar_reference",
+    "stratigraphy_panel",
 )
 
 

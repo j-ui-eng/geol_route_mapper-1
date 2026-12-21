@@ -172,6 +172,7 @@ class ModelTabMixin:
         data_form.addRow(self.st_coord_label)
         data_layout.addLayout(data_form)
         data_layout.addWidget(self._build_outcrop_list(data_box))
+        data_layout.addWidget(self._build_stratigraphy_panel(data_box))
         return data_box
 
     def _build_model_step(self, parent):
@@ -312,6 +313,7 @@ class ModelTabMixin:
         vbox.addWidget(self._build_pick_button(page))
         vbox.addWidget(self._build_import_box(page))
 
+        vbox.addLayout(self._build_row_filter(page))
         self.cv_table = QTableWidget(3, 8, page)
         self.cv_table.setMinimumHeight(224)  # header and about six rows
         header = self.cv_table.horizontalHeader()
@@ -756,6 +758,7 @@ class ModelTabMixin:
             trial_data = self._boundary_trial_data(model_name, interval)
         self._add_latlon(trial_data)
         self._add_azimuth_correction(trial_data)
+        trial_data["stratigraphy"] = self.stratigraphy_for_run()
         return trial_data
 
     def _notify_trial_created(self, group_name):
@@ -869,15 +872,20 @@ class ModelTabMixin:
         finally:
             QApplication.restoreOverrideCursor()
 
-    def _apply_trial_data_to_ui(self, trial_data, table_policy="ask"):
+    def _apply_trial_data_to_ui(self, trial_data, table_policy="ask", stratigraphy_policy="ask"):
         """Put a trial's settings back into the inputs; False when the person cancelled.
 
         A plane becomes one table row: ``table_policy`` is ``"ask"`` (UI) or ``"append"``
         (API, never a dialog) and only matters when the table already has several rows.
+        ``stratigraphy_policy`` (``"ask"``, ``"keep"`` or ``"replace"``) says what to do when the
+        trial's stratigraphy differs from the panel's; only ``"ask"`` opens a dialog.
         """
         p = trial_data.get("params", {})
         crs = trial_data.get("crs", "")
         if trial_data.get("mode") != "planar" and table_policy == "ask" and not self._confirm_table_replace():
+            return False
+        decision = self._resolve_stratigraphy_policy(trial_data, stratigraphy_policy)
+        if decision is None:
             return False
         if trial_data.get("mode") == "planar":
             source = QgsCoordinateReferenceSystem(crs)
@@ -899,6 +907,8 @@ class ModelTabMixin:
                     p.get("suppress_outliers", True),
                     p.get("integration"),
                 )
+        if decision == "replace":
+            self.set_stratigraphy(trial_data["stratigraphy"])
         return True
 
     def _confirm_table_replace(self):

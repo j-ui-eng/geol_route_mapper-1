@@ -29,6 +29,7 @@ from .outcrop_picker import OutcropPickerMixin
 from .outcrop_table import OutcropTableMixin
 from .planar_reference import PlanarReferenceMixin
 from .range_selector import RectanglePickMixin
+from .stratigraphy_panel import StratigraphyPanelMixin
 from .tab_model import ModelTabMixin
 from .common import _style_primary
 from .theme import apply_theme, mark_status
@@ -63,6 +64,7 @@ class GeolRouteMapperDockWidget(
     OutcropTableMixin,
     PlanarReferenceMixin,
     RectanglePickMixin,
+    StratigraphyPanelMixin,
     QDockWidget,
 ):
     """Main DockWidget providing Basemap, Structure Modeling, and Export tabs."""

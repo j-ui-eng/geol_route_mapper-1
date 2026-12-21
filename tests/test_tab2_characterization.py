@@ -83,13 +83,14 @@ class TestTab2Characterization(unittest.TestCase):
         self.assertEqual(dem.id(), self.dem.id())
         self.assertEqual(call.kwargs, {"save_json": True})
         self.assertEqual(
-            sorted(trial), ["azimuth_correction_deg", "contour_interval", "declination_west_deg", "mode", "model_name", "params", "style"]
+            sorted(trial), ["azimuth_correction_deg", "contour_interval", "declination_west_deg", "mode", "model_name", "params", "stratigraphy", "style"]
         )
         self.assertEqual((trial["mode"], trial["model_name"], trial["contour_interval"]), ("planar", "Planar", 10.0))
         self.assertEqual(trial["style"], {"boundary_color": "#D32F2F", "contour_color": "#7B1FA2"})
         self.assertEqual(sorted(trial["params"]), ["dip_deg", "origin_latlon", "strike_deg", "x0", "y0", "z0"])
         self.assertEqual((trial["params"]["x0"], trial["params"]["z0"]), (-43495.0, 950.0))
         self.assertEqual(trial["declination_west_deg"], 7.5)
+        self.assertEqual(trial["stratigraphy"], {"units": [], "contacts": []})  # a plane has no units
         self.assertAlmostEqual(trial["azimuth_correction_deg"], -7.5 + 0.29, delta=0.1)
 
     def test_a_boundary_run_hands_over_every_row_and_the_choices(self):
@@ -115,6 +116,8 @@ class TestTab2Characterization(unittest.TestCase):
             [["boundary", "A/B", 1], ["boundary", "A/B", 2], ["attitude", "A", 3], ["attitude", "B", 4]],
         )
         self.assertEqual(len(params["control_points_latlon"]), 4)
+        self.assertEqual([u["label"] for u in trial["stratigraphy"]["units"]], ["A", "B"])
+        self.assertEqual([(c["label"], c["relation"]) for c in trial["stratigraphy"]["contacts"]], [("A/B", "conformable")])
 
     def test_a_run_registers_the_group_the_properties_the_json_and_the_run_record(self):
         project = QgsProject.instance()

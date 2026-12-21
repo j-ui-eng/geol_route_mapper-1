@@ -92,7 +92,7 @@ class OutcropPickerMixin:
 
     def _add_clicked_outcrop(self, first, second, z):
         """Ask for the outcrop at ``(first, second)``; add it to the table when accepted."""
-        labels = [label for _, label, _ in self._table_units()]
+        labels = list(dict.fromkeys([*(label for _, label, _ in self._table_units()), *self._registered_labels()]))
         where = f"{first}, {second}"
         dialog = OutcropEntryDialog(self, self._entry_memory, labels, z, where)
         if dialog.exec_() != QDialog.Accepted:
