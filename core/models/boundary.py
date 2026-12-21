@@ -8,6 +8,9 @@
     attitude_labels: labels whose readings the surface follows; None picks the units
         on both sides of the target.
     smoothness: ``local`` / ``standard`` (default) / ``smooth`` / ``almost_planar``.
+    integration: ``line`` (default; straight-line integral from each boundary point) or
+        ``poisson`` (global least squares on a grid; better with evenly spread readings,
+        20 or more).
     boundary_weight: prior weight of a target-boundary row that carries an attitude
         (default 2.0; ordinary attitudes weigh 1).
     suppress_outliers: lower the weight of readings far from their surroundings
@@ -20,16 +23,18 @@ from types import SimpleNamespace
 import numpy as np
 
 from ..attitude_field import (
+    DEFAULT_INTEGRATION,
     DEFAULT_SMOOTHNESS,
     SMOOTHNESS,
     AttitudeField,
+    check_integration,
     check_smoothness,
     outlier_report,
     outlier_warnings,
     robust_fit,
     coarse_axes,
     side_check,
-    stratum_elevation,
+    surface_elevation,
     upsample,
 )
 from ..boundary_rows import (
@@ -117,6 +122,7 @@ class BoundaryAttitudeModel(StructureModel):
             if has_attitude(row):
                 strike_dip_to_normal(row[STRIKE], row[DIP])  # raises on bad angles
         check_smoothness(params.get("smoothness") or DEFAULT_SMOOTHNESS)
+        check_integration(params.get("integration") or DEFAULT_INTEGRATION)
         boundary_weight(params)
         if not target:
             raise ModelInputError("対象境界が選ばれていません。", "境界の行（例: A/B）を入力し、対象境界を選んでください。")
@@ -153,6 +159,7 @@ class BoundaryAttitudeModel(StructureModel):
             references=[(no, row[LABEL], row[X], row[Y], row[KIND]) for no, row in references],
             field=AttitudeField(readings, smoothness, fit.weights),
             anchors=[r[:3] for r in target_rows(rows, target)],
+            integration=params.get("integration") or DEFAULT_INTEGRATION,
         )
 
     def build(self, dem_path, output_path, params, report=None):
@@ -165,7 +172,7 @@ class BoundaryAttitudeModel(StructureModel):
         uu, vv = np.meshgrid(u, v)
         x = gt[0] + uu * gt[1] + vv * gt[2]
         y = gt[3] + uu * gt[4] + vv * gt[5]
-        coarse = stratum_elevation(anchors, field, x.ravel(), y.ravel()).reshape(x.shape)
+        coarse = surface_elevation(run.integration, anchors, field, x.ravel(), y.ravel()).reshape(x.shape)
         _mask_and_write_stratum(output_path, terrain, nodata, gt, proj, upsample(coarse, rows, cols))
         if report is not None:
             report.setdefault("warnings", []).extend(field.warnings())
@@ -174,13 +181,15 @@ class BoundaryAttitudeModel(StructureModel):
 
     def surface_at(self, params, points):
         run = self._analysis(params)
-        return stratum_elevation(run.anchors, run.field, [p[0] for p in points], [p[1] for p in points])
+        return surface_elevation(
+            run.integration, run.anchors, run.field, [p[0] for p in points], [p[1] for p in points]
+        )
 
     def diagnose(self, params):
         run = self._analysis(params)
         check = side_check(
             run.rows, run.target, run.labels,
-            lambda xs, ys: stratum_elevation(run.anchors, run.field, xs, ys),
+            lambda xs, ys: surface_elevation(run.integration, run.anchors, run.field, xs, ys),
         )
         outliers = outlier_report(run.fit, run.references)
         warnings = outlier_warnings(outliers)  # the clamp note comes from build()
@@ -200,6 +209,7 @@ class BoundaryAttitudeModel(StructureModel):
         return (
             f"境界 {target} 基準 {len(target_rows(rows, target))}点＋姿勢 "
             f"{len(reference_rows(rows, labels))}点・{smooth}"
+            + ("・Poisson" if (params.get("integration") or DEFAULT_INTEGRATION) == "poisson" else "")
         )
 
     def anchor_xy(self, params):

@@ -360,6 +360,96 @@ def stratum_elevation(anchors, field, x, y, steps=INTEGRATION_STEPS):
     return result
 
 
+POISSON_NODES = 40  # grid nodes along the longer side of the domain
+POISSON_MU = 2500.0  # weight of the anchor constraints (a near-hard constraint)
+POISSON_MARGIN = 0.05  # domain padding, as a share of the longer side
+
+INTEGRATIONS = {"line": "直線積分", "poisson": "Poisson 積分"}
+DEFAULT_INTEGRATION = "line"
+
+
+def check_integration(name):
+    """The integration name itself; ValueError (Japanese) when it is unknown."""
+    if name not in INTEGRATIONS:
+        raise ValueError(f"integration は {list(INTEGRATIONS)} のどれかです（入力値: {name}）。")
+    return name
+
+
+def poisson_elevation(anchors, field, x, y):
+    """Surface elevation at ``(x, y)`` by global least squares on a grid (Poisson integration).
+
+    Minimises ``1/2 sum_edges (s_v - s_u - h g(m_e).e)^2 + mu/2 sum_k (c_k.s - z_k)^2``: the
+    grid surface follows the smoothed gradient field everywhere at once, so no path is
+    involved. ``c_k`` are bilinear weights at the anchors. The grid covers the anchors,
+    the readings and the query points; values between nodes are bilinear.
+    """
+    anchors = [tuple(float(v) for v in a[:3]) for a in anchors]
+    x = np.asarray(x, dtype=np.float64).ravel()
+    y = np.asarray(y, dtype=np.float64).ravel()
+    xs_all = np.concatenate([x, field.xy[:, 0], [a[0] for a in anchors]])
+    ys_all = np.concatenate([y, field.xy[:, 1], [a[1] for a in anchors]])
+    x0, x1, y0, y1 = xs_all.min(), xs_all.max(), ys_all.min(), ys_all.max()
+    pad = POISSON_MARGIN * max(x1 - x0, y1 - y0, 1.0)
+    x0, y0, x1, y1 = x0 - pad, y0 - pad, x1 + pad, y1 + pad
+    h = max(x1 - x0, y1 - y0) / (POISSON_NODES - 1)
+    nx = int(math.ceil((x1 - x0) / h)) + 1
+    ny = int(math.ceil((y1 - y0) / h)) + 1
+    index = np.arange(nx * ny).reshape(ny, nx)  # index[i, j]: i along y, j along x
+    gx_nodes = x0 + h * np.arange(nx)
+    gy_nodes = y0 + h * np.arange(ny)
+
+    # horizontal edges (u -> v along +x) and vertical edges (along +y)
+    hu, hv = index[:, :-1].ravel(), index[:, 1:].ravel()
+    hx = np.broadcast_to(gx_nodes[:-1] + 0.5 * h, (ny, nx - 1)).ravel()
+    hy = np.broadcast_to(gy_nodes[:, None], (ny, nx - 1)).ravel()
+    vu, vv = index[:-1, :].ravel(), index[1:, :].ravel()
+    vx = np.broadcast_to(gx_nodes[None, :], (ny - 1, nx)).ravel()
+    vy = np.broadcast_to((gy_nodes[:-1] + 0.5 * h)[:, None], (ny - 1, nx)).ravel()
+    gxh, _ = field.gradient(hx, hy)
+    _, gyv = field.gradient(vx, vy)
+    u = np.concatenate([hu, vu])
+    v = np.concatenate([hv, vv])
+    rhs = h * np.concatenate([gxh, gyv])
+
+    count = nx * ny
+    lhs = np.zeros((count, count))
+    np.add.at(lhs, (u, u), 1.0)
+    np.add.at(lhs, (v, v), 1.0)
+    np.add.at(lhs, (u, v), -1.0)
+    np.add.at(lhs, (v, u), -1.0)
+    b = np.zeros(count)
+    np.add.at(b, v, rhs)
+    np.add.at(b, u, -rhs)
+    for ax, ay, az in anchors:
+        fx = float(np.clip((ax - x0) / h, 0.0, nx - 1.000001))
+        fy = float(np.clip((ay - y0) / h, 0.0, ny - 1.000001))
+        j, i = int(fx), int(fy)
+        tx, ty = fx - j, fy - i
+        nodes = [index[i, j], index[i, j + 1], index[i + 1, j], index[i + 1, j + 1]]
+        weights = np.array([(1 - tx) * (1 - ty), tx * (1 - ty), (1 - tx) * ty, tx * ty])
+        lhs[np.ix_(nodes, nodes)] += POISSON_MU * np.outer(weights, weights)
+        b[nodes] += POISSON_MU * az * weights
+    surface = np.linalg.solve(lhs, b).reshape(ny, nx)
+
+    fx = np.clip((x - x0) / h, 0.0, nx - 1.000001)
+    fy = np.clip((y - y0) / h, 0.0, ny - 1.000001)
+    j, i = fx.astype(int), fy.astype(int)
+    tx, ty = fx - j, fy - i
+    return (
+        surface[i, j] * (1 - tx) * (1 - ty)
+        + surface[i, j + 1] * tx * (1 - ty)
+        + surface[i + 1, j] * (1 - tx) * ty
+        + surface[i + 1, j + 1] * tx * ty
+    )
+
+
+def surface_elevation(integration, anchors, field, x, y):
+    """Elevation by the chosen integration (``line`` or ``poisson``)."""
+    if check_integration(integration) == "poisson":
+        return poisson_elevation(anchors, field, x, y)
+    return stratum_elevation(anchors, field, x, y)
+
+
 def coarse_axes(count, limit):
     """Pixel-centre positions (in pixel units) of a coarse grid covering ``count`` pixels."""
     number = min(count, limit)

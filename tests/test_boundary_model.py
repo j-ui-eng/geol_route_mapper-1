@@ -158,6 +158,27 @@ class FieldMathTest(unittest.TestCase):
         got = af.stratum_elevation([(10, 20, 800.0)], field, xs, ys)
         np.testing.assert_allclose(got, plane_z(40, 25, 10, 20, 800.0)(xs, ys), atol=1e-6)
 
+    def test_poisson_integration_gives_the_exact_plane_for_uniform_readings(self):
+        field = af.AttitudeField([(0, 0, 40, 25), (500, 300, 40, 25), (-200, 100, 40, 25)])
+        xs, ys = np.array([300.0, -100.0, 700.0]), np.array([50.0, 400.0, -300.0])
+        got = af.poisson_elevation([(10, 20, 800.0)], field, xs, ys)
+        np.testing.assert_allclose(got, plane_z(40, 25, 10, 20, 800.0)(xs, ys), atol=1e-6)
+
+    def test_poisson_integration_holds_a_single_boundary_point_and_stays_near_the_line_integral(self):
+        readings = [(0, 0, 30, 20), (400, 0, 40, 25), (0, 400, 35, 22), (400, 400, 38, 24)]
+        field = af.AttitudeField(readings, "smooth")
+        xs, ys = np.array([100.0, 250.0, 300.0]), np.array([100.0, 300.0, 50.0])
+        at_anchor = af.poisson_elevation([(200, 200, 500.0)], field, [200.0], [200.0])
+        self.assertAlmostEqual(float(at_anchor[0]), 500.0, delta=1e-3)
+        line = af.stratum_elevation([(200, 200, 500.0)], field, xs, ys)
+        poisson = af.poisson_elevation([(200, 200, 500.0)], field, xs, ys)
+        self.assertLess(float(np.abs(line - poisson).max()), 5.0)
+
+    def test_integration_names(self):
+        self.assertEqual(af.DEFAULT_INTEGRATION, "line")
+        with self.assertRaises(ValueError):
+            af.check_integration("spline")
+
     def test_every_boundary_point_is_passed_exactly(self):
         field = af.AttitudeField([(0, 0, 30, 20), (400, 0, 40, 25)])
         anchors = [(100, 100, 500.0), (300, 200, 520.0), (200, -100, 470.0)]
@@ -396,6 +417,25 @@ class ModelTest(unittest.TestCase):
         create_planar_stratum_raster(dem, planar_path, 100, 100, 150, 35, 20)
         np.testing.assert_allclose(read_raster(boundary_path), read_raster(planar_path), atol=1e-3)
 
+    def test_poisson_integration_builds_the_same_plane_and_is_validated(self):
+        v_valley = lambda x, y: 100.0 + 0.5 * np.abs(x - 100.0)  # noqa: E731
+        dem = self.path("pv.tif")
+        write_dem(dem, 40, 5.0, v_valley)
+        line_path, poisson_path = self.path("l.tif"), self.path("po.tif")
+        rows = [
+            row(100, 100, 150, None, None, "boundary", "A/B"),
+            row(40, 160, 120, 35, 20, "attitude", "A"),
+            row(160, 40, 120, 35, 20, "attitude", "B"),
+        ]
+        base = {"outcrops": rows, "target_boundary": "A/B"}
+        self.model.build(dem, line_path, base)
+        self.model.build(dem, poisson_path, {**base, "integration": "poisson"})
+        np.testing.assert_allclose(read_raster(poisson_path), read_raster(line_path), atol=0.05)
+        self.assertIn("Poisson", self.model.summary({**base, "integration": "poisson"}))
+        self.assertNotIn("Poisson", self.model.summary(base))
+        with self.assertRaises(ValueError):
+            self.model.validate({**base, "integration": "spline"})
+
     def test_a_dem_larger_than_the_coarse_grid_is_still_exact_to_the_edges(self):
         dem = self.path("big.tif")
         write_dem(dem, 300, 1.0, lambda x, y: 100.0 + 0 * x)
@@ -609,6 +649,16 @@ class BoundaryApiTest(ApiTestCase):
         self.assertTrue(result["side_check"]["judged"])
         self.assertEqual(result["side_check"]["reversed"], [])
         self.assertEqual(result["warnings"], [])
+
+    def test_poisson_integration_runs_through_the_api_and_is_saved(self):
+        with no_dialogs():
+            result = self.assert_ok(self.run_model(model_name="Poi", integration="poisson"))
+        self.assertEqual(result["integration"], "poisson")
+        self.assertLess(result["misfit_m"]["max_abs"], 0.05)
+        self.assertEqual(load_trial_json(result["json_path"])["params"]["integration"], "poisson")
+        default = self.assert_ok(self.run_model(model_name="Lin"))
+        self.assertEqual(default["integration"], "line")
+        self.assert_failed(self.run_model(model_name="Bad", integration="spline"), "invalid_argument")
 
     def test_trial_json_round_trip_and_reload_keep_one_array(self):
         result = self.assert_ok(self.run_model(model_name="Rt"))
