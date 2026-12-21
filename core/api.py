@@ -34,7 +34,7 @@ from .attitude_field import (
     check_integration,
     check_smoothness,
 )
-from .boundary_rows import boundary_labels, default_attitude_labels, normalise_rows
+from .boundary_rows import LABEL, TABLE_ROW, boundary_labels, default_attitude_labels, normalise_rows, target_rows
 from .errors import ModelInputError
 from .models import get_model
 from .models.boundary import boundary_weight as _checked_boundary_weight
@@ -210,7 +210,7 @@ OPERATIONS = {
             "declination_west_deg": _DECL,
             "save_json": _arg("bool", True, "trial_NN.json を保存する"),
         },
-        "returns": "group_name、json_path、misfit_m（max_abs と露頭ごと）、executed_by='api'",
+        "returns": "group_name、json_path、misfit_m（max_abs と露頭ごと。per_outcrop は label=地図の番号、no、row=表の行番号［境界モデルのみ］、unit_label=区分名［A/B など］、misfit_m）、executed_by='api'",
         "errors": ["invalid_argument: 垂直層（傾斜 90° 以上）、範囲外の走向"],
     },
     "run_boundary_model": {
@@ -762,6 +762,19 @@ class GeolRouteMapperAPI:
     # Models and trials
     # ------------------------------------------------------------------
     @staticmethod
+    def _point_origins(trial_data):
+        """``(table row, unit label)`` of each point the trial draws, in the layer's order.
+
+        A boundary trial draws the points of its target boundary; other modes do not carry
+        the table row, so both are None there.
+        """
+        if trial_data["mode"] != "boundary":
+            return []
+        params = trial_data["params"]
+        rows = normalise_rows(params.get("outcrops") or [])
+        return [(r[TABLE_ROW], r[LABEL]) for r in target_rows(rows, params.get("target_boundary", ""))]
+
+    @staticmethod
     def _run_trial(dock, dem_layer, trial_data, save_json):
         """Execute the trial and describe it (group, JSON path, misfit of each outcrop)."""
         group_name = dock._execute_structure_trial(
@@ -769,12 +782,14 @@ class GeolRouteMapperAPI:
         )
         last = dock._last_trial
         misfits = []
+        origin = GeolRouteMapperAPI._point_origins(trial_data)
         for layer in QgsProject.instance().mapLayersByName(f"Outcrops_{group_name}"):
-            misfits = [
-                {"label": f["label"], "misfit_m": f["misfit_m"]}
-                for f in layer.getFeatures()
-                if f["misfit_m"] is not None
-            ]
+            for f in layer.getFeatures():
+                if f["misfit_m"] is None:
+                    continue
+                row, unit = origin[f["no"] - 1] if f["no"] <= len(origin) else (None, None)
+                # ``label`` is the number written on the map; ``row`` and ``unit_label`` say which input it was
+                misfits.append({"label": f["label"], "no": f["no"], "row": row, "unit_label": unit, "misfit_m": f["misfit_m"]})
         return {
             "group_name": group_name,
             "active_trial": dock._active_trial,
@@ -994,6 +1009,9 @@ class GeolRouteMapperAPI:
         dock._active_trial = trial_name
         if overlay:
             group.setItemVisibilityChecked(True)
+            shown = [g for g in trial_groups.list_trials(QgsProject.instance().layerTreeRoot()) if g.isVisible()]
+            if len(shown) >= 2:
+                dock._paint_comparison(shown)  # the same colours as the "重ねて表示" button
         else:
             dock.set_exclusive_hypothesis_visibility(trial_name)
         groups = trial_groups.list_trials(QgsProject.instance().layerTreeRoot())

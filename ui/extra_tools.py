@@ -191,19 +191,30 @@ class ExtraToolsMixin:
                 "一覧で試行を 2 件以上選んでください（Ctrl を押しながらクリック）。", level=Qgis.Warning,
             )
             return
-        self._restore_boundary_colors()
-        legend = []
+        shown_groups = []
         root = QgsProject.instance().layerTreeRoot()
         for group in trial_groups.list_trials(root):
             shown = group.name() in names
             group.setItemVisibilityChecked(shown)
             if shown:
-                color = COMPARE_COLORS[len(legend) % len(COMPARE_COLORS)]
-                self._paint_boundary(group, color)
-                self._painted.add(group.name())
-                legend.append(f'<span style="color:{color}">■</span> {group.name()}')
+                shown_groups.append(group)
                 if group.parent() is not None:
                     group.parent().setItemVisibilityChecked(True)
+        self._paint_comparison(shown_groups)
+
+    def _paint_comparison(self, groups):
+        """Give each shown trial its own boundary colour and list them; the saved style is not touched.
+
+        Shared by the "重ねて表示" button and the API's ``select_trial(overlay=True)``.
+        Showing one trial alone goes through ``_end_comparison``, which restores the red.
+        """
+        self._restore_boundary_colors()
+        legend = []
+        for group in groups:
+            color = COMPARE_COLORS[len(legend) % len(COMPARE_COLORS)]
+            self._paint_boundary(group, color)
+            self._painted.add(group.name())
+            legend.append(f'<span style="color:{color}">■</span> {group.name()}')
         self.st_compare_legend.setText("<br>".join(legend))
 
     def _end_comparison(self):

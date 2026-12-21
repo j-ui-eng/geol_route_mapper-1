@@ -718,6 +718,35 @@ class BoundaryApiTest(ApiTestCase):
         self.assertEqual(result["side_check"]["reversed"], [])
         self.assertEqual(result["warnings"], [])
 
+    def test_misfit_entries_say_which_row_and_unit_each_point_was(self):
+        rows = [[0, 0, 100, None, None, "boundary", "B/C"], *self.ROWS]
+        result = self.assert_ok(self.api.run_boundary_model(
+            dem="TestDEM", outcrops=rows, target_boundary="A/B", contour_interval=20.0, model_name="Row"))
+        entry = result["misfit_m"]["per_outcrop"][0]
+        self.assertEqual((entry["label"], entry["no"], entry["row"], entry["unit_label"]), ("1", 1, 2, "A/B"))
+        self.assertEqual(entry["misfit_m"], 0.0)
+
+    def boundary_colours(self, *groups):
+        colours = []
+        for name in groups:
+            layer = QgsProject.instance().mapLayersByName(f"Geologic_Boundary_{name}")[0]
+            symbol = layer.renderer().symbol()
+            colours.append(symbol.symbolLayer(symbol.symbolLayerCount() - 1).color().name())
+        return colours
+
+    def test_overlay_gives_each_shown_trial_its_own_colour_and_single_view_restores_it(self):
+        first = self.assert_ok(self.run_model(model_name="One"))["group_name"]
+        second = self.assert_ok(self.run_model(model_name="Two", integration="poisson"))["group_name"]
+        self.assert_ok(self.api.select_trial(first))
+        self.assertEqual(self.boundary_colours(first, second), ["#d32f2f", "#d32f2f"])
+        self.assert_ok(self.api.select_trial(second, overlay=True))
+        one, two = self.boundary_colours(first, second)
+        self.assertNotEqual(one, two)
+        self.assertIn(first, self.plugin.dock_widget.st_compare_legend.text())
+        self.assert_ok(self.api.select_trial(first))
+        self.assertEqual(self.boundary_colours(first, second), ["#d32f2f", "#d32f2f"])
+        self.assertEqual(self.plugin.dock_widget.st_compare_legend.text(), "")
+
     def test_poisson_integration_runs_through_the_api_and_is_saved(self):
         with no_dialogs():
             result = self.assert_ok(self.run_model(model_name="Poi", integration="poisson"))
