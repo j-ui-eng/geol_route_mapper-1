@@ -418,7 +418,7 @@ class ExportTabSectionTest(unittest.TestCase):
             dock._on_create_print_layout()  # nothing ticked: refused
         dock.iface.openLayoutDesigner.assert_not_called()
         self.assertIn("選ばれていません", notify.call_args[0][2])
-        dock._tick_export_layers(lambda item: item.data(tab_export.ROLE_KIND) == "raster")
+        dock._tick_export_layers(lambda item: item.data(0, tab_export.ROLE_KIND) == "raster")
         with patch.object(tab_export, "notify_user"):
             dock._on_create_print_layout()
         dock.iface.openLayoutDesigner.assert_called_once()

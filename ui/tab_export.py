@@ -11,13 +11,13 @@ from qgis.PyQt.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
-    QListWidget,
-    QListWidgetItem,
     QLineEdit,
     QPushButton,
     QSizePolicy,
     QSpinBox,
     QStackedWidget,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -69,50 +69,66 @@ class ExportTabMixin:
             while top is not None and top.parent() is not None and top.parent() is not root:
                 top = top.parent()
             group = top.name() if top is not None and top is not root else ""
-            name = f"{group} / {layer.name()}" if group else layer.name()
-            entries.append((f"{KIND_TAG[layer_select.kind_of(layer)]} {name}", layer, group))
+            entries.append((f"{KIND_TAG[layer_select.kind_of(layer)]} {layer.name()}", layer, group))
         return entries
 
+    def _export_leaf_items(self):
+        """Every layer row of the tree (group rows excluded), top to bottom."""
+        tree = self.ex_layer_list
+        leaves = []
+        for i in range(tree.topLevelItemCount()):
+            top = tree.topLevelItem(i)
+            if top.childCount() == 0 and top.data(0, ROLE_ID) is not None:
+                leaves.append(top)
+            leaves += [top.child(j) for j in range(top.childCount())]
+        return leaves
+
     def _refresh_export_list(self):
-        """Rebuild the list; layers the user ticked stay ticked."""
-        listing = getattr(self, "ex_layer_list", None)
-        if listing is None:
+        """Rebuild the tree (one checkable row per group); layers the user ticked stay ticked."""
+        tree = getattr(self, "ex_layer_list", None)
+        if tree is None:
             return
         ticked = self._ticked_ids()
-        listing.blockSignals(True)
-        listing.clear()
+        tree.blockSignals(True)
+        tree.clear()
+        parents = {}
         for label, layer, group in self._export_entries():
-            item = QListWidgetItem(label, listing)
-            item.setData(ROLE_ID, layer.id())
-            item.setData(ROLE_GROUP, group)
-            item.setData(ROLE_KIND, layer_select.kind_of(layer))
-            item.setCheckState(Qt.Checked if layer.id() in ticked else Qt.Unchecked)
-        listing.blockSignals(False)
+            if group and group not in parents:
+                parent = QTreeWidgetItem(tree, [group])
+                parent.setFlags(parent.flags() | Qt.ItemIsUserCheckable | Qt.ItemIsAutoTristate)
+                parent.setCheckState(0, Qt.Unchecked)
+                parents[group] = parent
+            item = QTreeWidgetItem(parents[group] if group else tree, [label])
+            item.setFlags((item.flags() | Qt.ItemIsUserCheckable) & ~Qt.ItemIsAutoTristate)
+            item.setData(0, ROLE_ID, layer.id())
+            item.setData(0, ROLE_GROUP, group)
+            item.setData(0, ROLE_KIND, layer_select.kind_of(layer))
+            item.setCheckState(0, Qt.Checked if layer.id() in ticked else Qt.Unchecked)
+        tree.expandAll()
+        tree.blockSignals(False)
         self._update_export_state()
 
     def _ticked_ids(self):
-        listing = self.ex_layer_list
         return {
-            listing.item(i).data(ROLE_ID)
-            for i in range(listing.count())
-            if listing.item(i).checkState() == Qt.Checked
+            item.data(0, ROLE_ID)
+            for item in self._export_leaf_items()
+            if item.checkState(0) == Qt.Checked
         }
 
     def _tick_export_layers(self, wanted):
         """Tick the layers for which ``wanted(item)`` is true; untick the rest."""
-        listing = self.ex_layer_list
-        listing.blockSignals(True)
-        for i in range(listing.count()):
-            item = listing.item(i)
-            item.setCheckState(Qt.Checked if wanted(item) else Qt.Unchecked)
-        listing.blockSignals(False)
+        tree = self.ex_layer_list
+        tree.blockSignals(True)
+        for item in self._export_leaf_items():
+            item.setCheckState(0, Qt.Checked if wanted(item) else Qt.Unchecked)
+        tree.blockSignals(False)
         self._update_export_state()
 
     def _check_export_groups(self, prefixes):
         """Tick the layers of groups whose name starts with a prefix; untick the rest."""
         self._tick_export_layers(
             lambda item: bool(prefixes)
-            and (item.data(ROLE_GROUP) or "").startswith(tuple(prefixes))
+            and (item.data(0, ROLE_GROUP) or "").startswith(tuple(prefixes))
         )
 
     def _shown_ids(self):
@@ -121,13 +137,13 @@ class ExportTabMixin:
     def _check_visible_trials(self):
         shown = self._shown_ids()
         self._tick_export_layers(
-            lambda item: (item.data(ROLE_GROUP) or "").startswith(TRIAL_PREFIXES)
-            and item.data(ROLE_ID) in shown
+            lambda item: (item.data(0, ROLE_GROUP) or "").startswith(TRIAL_PREFIXES)
+            and item.data(0, ROLE_ID) in shown
         )
 
     def _check_visible_layers(self):
         shown = self._shown_ids()
-        self._tick_export_layers(lambda item: item.data(ROLE_ID) in shown)
+        self._tick_export_layers(lambda item: item.data(0, ROLE_ID) in shown)
 
     def _export_layers(self, kind=None):
         """Layers the user ticked, top to bottom (never implied by visibility)."""
@@ -176,9 +192,10 @@ class ExportTabMixin:
     def _build_layer_box(self, tab):
         box = QGroupBox("1. 出力するレイヤ", tab)
         layout = QVBoxLayout(box)
-        self.ex_layer_list = QListWidget(box)
+        self.ex_layer_list = QTreeWidget(box)
+        self.ex_layer_list.setHeaderHidden(True)
         self.ex_layer_list.setMinimumHeight(140)
-        self.ex_layer_list.setMaximumHeight(200)
+        self.ex_layer_list.setMaximumHeight(220)
         layout.addWidget(self.ex_layer_list)
         row = QHBoxLayout()
         for text, action in (

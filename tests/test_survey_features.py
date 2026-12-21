@@ -113,11 +113,11 @@ class DockToolsTest(unittest.TestCase):
         trial.addLayer(third)
         self.dock._refresh_export_list()
         self.assertEqual(self.dock._export_layers(), [])  # nothing is implied
-        listing = self.dock.ex_layer_list
-        self.assertEqual(listing.count(), 3)
-        for i in range(listing.count()):
-            if listing.item(i).text() == "[ベクタ] second":
-                listing.item(i).setCheckState(Qt.Checked)
+        leaves = self.dock._export_leaf_items()
+        self.assertEqual(len(leaves), 3)
+        for item in leaves:
+            if item.text(0) == "[ベクタ] second":
+                item.setCheckState(0, Qt.Checked)
         self.assertEqual([l.name() for l in self.dock._export_layers()], ["second"])
         self.dock._check_export_groups(("Trial_",))
         self.assertEqual([l.name() for l in self.dock._export_layers()], ["third"])

@@ -107,10 +107,9 @@ class ExportChoiceTest(unittest.TestCase):
 
     def _tick(self, dock, names):
         dock._refresh_export_list()
-        for i in range(dock.ex_layer_list.count()):
-            item = dock.ex_layer_list.item(i)
-            name = item.text().split("] ", 1)[1].split(" / ")[-1]  # "[ベクタ] group / name"
-            item.setCheckState(Qt.Checked if name in names else Qt.Unchecked)
+        for item in dock._export_leaf_items():
+            name = item.text(0).split("] ", 1)[1]  # "[ベクタ] name"
+            item.setCheckState(0, Qt.Checked if name in names else Qt.Unchecked)
 
     def _layer(self, name):
         layer = QgsVectorLayer("Point?crs=EPSG:6676&field=id:integer", name, "memory")

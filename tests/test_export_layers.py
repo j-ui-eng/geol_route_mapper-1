@@ -251,13 +251,13 @@ class ExportTabTest(LayerFixture):
         self.dock._refresh_export_list()
 
     def _tick(self, *names):
-        self.dock._tick_export_layers(lambda item: item.text().split("] ", 1)[1].split(" / ")[-1] in names)
+        self.dock._tick_export_layers(lambda item: item.text(0).split("] ", 1)[1] in names)
 
     def _names(self):
         return [l.name() for l in self.dock._export_layers()]
 
     def test_list_shows_kind_labels_and_a_summary(self):
-        texts = [self.dock.ex_layer_list.item(i).text() for i in range(self.dock.ex_layer_list.count())]
+        texts = [i.text(0) for i in self.dock._export_leaf_items()]
         self.assertIn("[ベクタ] Blue", texts)
         self.assertIn("[ラスタ] TestDEM", texts)
         self._tick("Red", "TestDEM")
@@ -280,15 +280,40 @@ class ExportTabTest(LayerFixture):
         self.project.addMapLayer(opened)
         self.assertTrue(self.project.write(saved))
         self.project.clear()
-        self.assertEqual(self.dock.ex_layer_list.count(), 0)
+        self.assertEqual(self.dock._export_leaf_items(), [])
         self.assertTrue(self.project.read(saved))  # no manual refresh
-        texts = [self.dock.ex_layer_list.item(i).text() for i in range(self.dock.ex_layer_list.count())]
+        texts = [i.text(0) for i in self.dock._export_leaf_items()]
         self.assertIn("[ベクタ] FromFile", texts)
         self.dock.ex_layer_list.clear()  # a stale list is rebuilt when Tab 3 is shown
         self.dock.tabs.setCurrentIndex(0)
         self.dock.tabs.setCurrentIndex(2)
-        self.assertEqual(self.dock.ex_layer_list.count(), len(texts))
+        self.assertEqual(len(self.dock._export_leaf_items()), len(texts))
         self.project.clear()
+
+    def test_a_group_row_ticks_all_its_layers_and_shows_a_partial_state(self):
+        root = self.project.layerTreeRoot()
+        group = root.addGroup("Trial_01_Planar")
+        first, second = self._square("T_one", GREEN), self._square("T_two", GREEN)
+        for layer in (first, second):
+            self._into(group, layer)
+        self.dock._refresh_export_list()
+        tree = self.dock.ex_layer_list
+        parents = [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())]
+        parent = [p for p in parents if p.text(0) == "Trial_01_Planar"][0]
+        self.assertEqual(parent.childCount(), 2)
+        self.assertEqual(parent.checkState(0), Qt.Unchecked)
+        parent.setCheckState(0, Qt.Checked)  # one click on the group
+        self.assertEqual(sorted(self._names()), ["T_one", "T_two"])
+        self.assertEqual(self.dock.ex_summary.text(), "選択中: 2 件（ベクタ 2 / ラスタ 0）")
+        parent.child(0).setCheckState(0, Qt.Unchecked)
+        self.assertEqual(parent.checkState(0), Qt.PartiallyChecked)
+        self.assertEqual(self._names(), ["T_two"])
+        parent.setCheckState(0, Qt.Unchecked)
+        self.assertEqual(self._names(), [])
+        parent.child(1).setCheckState(0, Qt.Checked)  # survives a rebuild and a format switch
+        self.dock.ex_format.setCurrentIndex(1)
+        self.dock._refresh_export_list()
+        self.assertEqual(self._names(), ["T_two"])
 
     def test_ticks_survive_format_switch_and_tree_changes(self):
         self._tick("Red")
@@ -375,8 +400,8 @@ class ExportTabTest(LayerFixture):
         self.assertEqual(len(set(texts)), 3)
 
     def test_checkbox_state_is_a_check_state(self):
-        item = self.dock.ex_layer_list.item(0)
-        item.setCheckState(Qt.Checked)
+        item = self.dock._export_leaf_items()[0]
+        item.setCheckState(0, Qt.Checked)
         self.assertEqual(len(self.dock._export_layers()), 1)
 
 
