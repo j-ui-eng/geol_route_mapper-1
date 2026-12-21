@@ -440,7 +440,7 @@ class TestStructureModeler(unittest.TestCase):
             "model_name": "Legacy", "mode": "planar", "declination_west_deg": 6.2,
             "outcrops": [{"id": "OC_OLD"}], "params": planar,
         }))
-        self.assertEqual(v1["schema_version"], 3)
+        self.assertEqual(v1["schema_version"], 4)
         self.assertEqual(v1["declination_west_deg"], 6.2)
         self.assertNotIn("outcrops", v1)
         # v2: the second declination key and the removed fields are folded away.

@@ -1,15 +1,16 @@
 # -*- coding: utf-8 -*-
-"""Trial files: numbering, saving and loading ``trial_NN.json`` (schema v3)."""
+"""Trial files: numbering, saving and loading ``trial_NN.json`` (schema v4)."""
 
 import datetime
 import json
 import os
 import re
 
+from . import stratigraphy
 from .models import get_model
 from .utils import log_info
 
-TRIAL_SCHEMA_VERSION = 3
+TRIAL_SCHEMA_VERSION = 4
 # Fields of schema 1 and 2 that no longer exist.
 _DROPPED_KEYS = ("outcrops", "dip_only_weight", "alpha_overlay", "intersections",
                  "trust_distance", "elev_min", "elev_max", "extent")
@@ -33,9 +34,11 @@ def next_trial_index(trials_dir, group_names=()):
 
 
 def normalize_trial_data(trial_data):
-    """A schema-3 copy of ``trial_data`` (v1 and v2 are accepted).
+    """A schema-4 copy of ``trial_data`` (v1 to v3 are accepted).
 
-    Raises ValueError for a trial that uses a model which no longer exists.
+    Older files have no ``stratigraphy``: it is inferred from every label in the rows (all
+    contacts conformable). Raises ValueError for a trial that uses a model which no longer
+    exists, or whose stored stratigraphy cannot be used.
     """
     payload = dict(trial_data)
     payload["schema_version"] = TRIAL_SCHEMA_VERSION
@@ -53,10 +56,20 @@ def normalize_trial_data(trial_data):
         model = get_model(payload["mode"])  # refuses a model that no longer exists, even with no params
         if params:
             model.validate(params)
+    payload["stratigraphy"] = _trial_stratigraphy(payload.get("stratigraphy"), params)
     payload.setdefault("trial_id", payload.get("group_name", ""))
     # Files written before the field existed were made in the panel.
     payload.setdefault("executed_by", "ui")
     return payload
+
+
+def _trial_stratigraphy(stored, params):
+    if stored is None:
+        return stratigraphy.from_params(params)
+    try:
+        return stratigraphy.normalise(stored)
+    except ValueError as exc:
+        raise ValueError(f"試行 JSON の層序が不正です: {exc}") from exc
 
 
 def save_trial_json(trial_data, trials_dir=None, trial_index=None):

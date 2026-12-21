@@ -341,7 +341,7 @@ class ModelAndTrialApiTest(ApiTestCase):
         with open(result["json_path"], encoding="utf-8") as handle:
             saved = json.load(handle)
         self.assertEqual(saved["executed_by"], "api")
-        self.assertEqual(saved["schema_version"], 3)
+        self.assertEqual(saved["schema_version"], 4)
         self.assertIn("created_at", saved)
 
     def test_old_trial_files_default_to_ui(self):
