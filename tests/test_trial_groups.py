@@ -101,7 +101,6 @@ class TestTrialGroups(unittest.TestCase):
         tree = dock.st_hyp_tree
         self.assertEqual(tree.topLevelItemCount(), 3)
         self.assertTrue(second.isVisible() and not first.isVisible())
-        self.assertGreaterEqual(dock.st_model_name.findText("Custom"), 0)
 
         tree.setCurrentItem(tree.topLevelItem(0))
         self.assertTrue(first.isVisible() and not second.isVisible())

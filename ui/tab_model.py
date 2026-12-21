@@ -152,7 +152,7 @@ class ModelTabMixin:
         method_layout = QVBoxLayout(method_box)
         self.st_radio_planar = QRadioButton("平面（基準にする 1 露頭）", method_box)
         self.st_radio_curved = QRadioButton("境界＋周囲姿勢", method_box)
-        self.st_radio_planar.setChecked(True)
+        self.st_radio_curved.setChecked(True)
         method_layout.addWidget(self.st_radio_planar)
         method_layout.addWidget(self.st_radio_curved)
         self.pl_method_panel = self._build_planar_method_panel(method_box)
@@ -164,7 +164,7 @@ class ModelTabMixin:
         self.st_radio_planar.toggled.connect(
             lambda checked: self._show_model_page(0 if checked else 1)
         )
-        self._show_model_page(0)
+        self._show_model_page(1)
 
         # Step 3: Output settings
         vbox.addWidget(self._build_range_box(tab))
@@ -255,16 +255,6 @@ class ModelTabMixin:
         column.setContentsMargins(6, 6, 6, 6)
 
         out_form = QFormLayout()
-        self.st_model_name = QComboBox(outer)
-        self.st_model_name.setEditable(True)
-        self.st_model_name.setInsertPolicy(QComboBox.NoInsert)
-        self.st_model_name.addItems(trial_groups.MODEL_PRESETS)
-        self.st_model_name.setToolTip(
-            "仮説をまとめるグループ名（例: Monoclinic, Fold, FmA_Base）です。\n"
-            "レイヤパネルの試行グループ名「Trial_NN_<名前>」になります。"
-        )
-        out_form.addRow("モデル名 (グループ):", self.st_model_name)
-
         interval_row = QHBoxLayout()
         self.st_contour_interval = QDoubleSpinBox(outer)
         self.st_contour_interval.setRange(1.0, 500.0)
@@ -732,6 +722,12 @@ class ModelTabMixin:
         }
         return group_name
 
+    def _auto_model_name(self):
+        """Trial group name made from the chosen model (no input field)."""
+        if self.st_radio_planar.isChecked():
+            return trial_groups.auto_model_name("planar")
+        return trial_groups.auto_model_name("boundary", self.bd_target.currentText())
+
     def _on_run_structure_model(self):
         self._clear_error_highlight()
         dem = self.st_dem_combo.currentLayer()
@@ -743,7 +739,7 @@ class ModelTabMixin:
             return
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            model_name = self.st_model_name.currentText().strip() or "hypothesis"
+            model_name = self._auto_model_name()
             c_interval = self.st_contour_interval.value()
             if self.st_radio_planar.isChecked():
                 reference = self._planar_reference()
@@ -896,7 +892,6 @@ class ModelTabMixin:
             if not self._show_planar_trial(p, source, table_policy):
                 return False
             self.st_radio_planar.setChecked(True)
-        self.st_model_name.setCurrentText(str(trial_data.get("model_name", "hypothesis")))
         self.st_contour_interval.setValue(float(trial_data.get("contour_interval", 10.0)))
         self.st_declination.setValue(float(trial_data.get("declination_west_deg", 0.0)))
         if trial_data.get("mode") != "planar":
@@ -955,14 +950,6 @@ class ModelTabMixin:
             if name == active:
                 tree.setCurrentItem(item)
         tree.blockSignals(False)
-
-        combo = self.st_model_name
-        current = combo.currentText()
-        for group in groups:
-            model = trial_groups.model_name_of(group)
-            if combo.findText(model) < 0:
-                combo.addItem(model)
-        combo.setCurrentText(current)
 
         self._active_trial = active
         if active is not None:

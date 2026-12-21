@@ -801,7 +801,7 @@ class GeolRouteMapperAPI:
                 )
             x0, y0, z0, strike_deg, dip_deg = table
         trial_data = {
-            "model_name": (model_name or dock.st_model_name.currentText() or "hypothesis").strip(),
+            "model_name": (model_name or trial_groups.auto_model_name("planar")).strip(),
             "mode": "planar",
             "contour_interval": dock.st_contour_interval.value(),
             "params": {
@@ -876,7 +876,7 @@ class GeolRouteMapperAPI:
         )
         get_model("boundary").validate(params)
         trial_data = {
-            "model_name": (model_name or dock.st_model_name.currentText() or "hypothesis").strip(),
+            "model_name": (model_name or trial_groups.auto_model_name("boundary", params.get("target_boundary"))).strip(),
             "mode": "boundary",
             "contour_interval": dock.st_contour_interval.value(),
             "params": params,
@@ -922,7 +922,7 @@ class GeolRouteMapperAPI:
                 else [row[:3] for row in attitudes]
             )
         trial_data = {
-            "model_name": (model_name or dock.st_model_name.currentText() or "hypothesis").strip(),
+            "model_name": (model_name or trial_groups.auto_model_name("curved")).strip(),
             "mode": "curved",
             "contour_interval": dock.st_contour_interval.value(),
             "params": {

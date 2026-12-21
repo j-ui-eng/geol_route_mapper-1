@@ -17,6 +17,7 @@ try:
 except ImportError:
     from tests.test_structure_modeler import _create_v_valley_dem  # noqa: F401
 
+from geol_route_mapper.core import trial_groups
 from geol_route_mapper.core.attitude import parse_attitude
 from geol_route_mapper.core.exporter import export_layers_to_vector
 from geol_route_mapper.core.roads import (
@@ -35,13 +36,14 @@ class TestTableInput(unittest.TestCase):
 
 
 
-    def test_default_model_name_follows_the_mode(self):
-        self.dock.st_model_name.setCurrentText("Monoclinic")
-        self.dock.st_radio_curved.setChecked(True)
-        self.assertEqual(self.dock.st_model_name.currentText(), "Boundary")
-        self.dock.st_model_name.setCurrentText("MyBed")
+    def test_the_model_name_is_made_from_the_model_and_has_no_input_field(self):
+        self.assertFalse(hasattr(self.dock, "st_model_name"))
+        self.assertTrue(self.dock.st_radio_curved.isChecked())  # boundary model is the default
+        self.assertEqual(trial_groups.auto_model_name("boundary", "Fm. A / 上部"), "Fm_A")
+        self.assertEqual(trial_groups.auto_model_name("boundary", "上部"), "Boundary")
+        self.assertEqual(trial_groups.auto_model_name("planar", "X"), "Planar")
         self.dock.st_radio_planar.setChecked(True)
-        self.assertEqual(self.dock.st_model_name.currentText(), "MyBed")
+        self.assertEqual(self.dock._auto_model_name(), "Planar")
 
     def test_pull_downs_write_a_row_that_reads_back(self):
         dock = self.dock

@@ -106,7 +106,7 @@ class TestPersistenceAndPicking(unittest.TestCase):
         self.assertTrue(project.write())
         project.clear()
         self.assertTrue(project.read(project_path))
-        group = project.layerTreeRoot().findGroup("Trial_01_Monoclinic")
+        group = project.layerTreeRoot().findGroup("Trial_01_Planar")
         layers = [node.layer() for node in group.findLayers()]
         self.assertEqual(len(layers), 3)
         folder = os.path.join(self.tmp, "survey_geol")

@@ -48,15 +48,12 @@ SAVED_WIDGETS = (
 )
 # Saved elsewhere in the state; listed so that a new project starts clean.
 RESET_WIDGETS = (
-    "st_model_name",
     "st_contour_interval",
     "st_radio_planar",
     "ex_vector_format",
     "ex_z_min",
     "ex_z_max",
 )
-# Default model names that follow the structure mode; other names are kept.
-MODE_NAMES = ("Monoclinic", "Boundary")
 
 
 
@@ -93,7 +90,6 @@ class FieldInputMixin:
             signal.connect(self._on_input_edited)
         for selector in self._selectors():
             selector.changed.connect(self._on_input_edited)
-        self.st_radio_planar.toggled.connect(self._follow_mode_name)
         self.cv_table.currentCellChanged.connect(self._show_row_attitude)
         self.cv_table.itemChanged.connect(self._show_row_attitude)
         self.cv_table.installEventFilter(self)
@@ -102,7 +98,6 @@ class FieldInputMixin:
             self.st_radio_planar.toggled,
             self.st_coord_mode.currentIndexChanged,
             self.st_declination.valueChanged,
-            self.st_model_name.currentTextChanged,
         ):
             signal.connect(self._on_input_edited)
         self.dem_combo.layerChanged.connect(self._update_run_status)
@@ -190,7 +185,6 @@ class FieldInputMixin:
     def _input_state(self):
         return {
             "dem": self.dem_combo.currentLayer().id() if self.dem_combo.currentLayer() else "",
-            "model": self.st_model_name.currentText(),
             "interval": self.st_contour_interval.value(),
             "coord_mode": self._coord_mode,
             "planar": self.st_radio_planar.isChecked(),
@@ -264,7 +258,6 @@ class FieldInputMixin:
             layer = QgsProject.instance().mapLayer(state.get("dem", ""))
             if layer is not None:
                 self.dem_combo.setLayer(layer)
-            self.st_model_name.setCurrentText(state["model"])
             self.st_contour_interval.setValue(state["interval"])
             # The stored values are already in the stored mode: do not convert.
             self.st_coord_mode.blockSignals(True)
@@ -386,10 +379,6 @@ class FieldInputMixin:
         self.tbl_dip.setValue(dip)
 
     # -- choices that depend on the input ---------------------------------
-    def _follow_mode_name(self, planar):
-        if not self._restoring and self.st_model_name.currentText() in MODE_NAMES:
-            self.st_model_name.setCurrentText(MODE_NAMES[0 if planar else 1])
-
 
     def _table_count(self):
         """Enabled rows that have both coordinates."""

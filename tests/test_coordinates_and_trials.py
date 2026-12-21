@@ -84,6 +84,7 @@ class TestDockLatLon(unittest.TestCase):
         iface.mapCanvas.return_value = QgsMapCanvas()
         dock = main_dock.GeolRouteMapperDockWidget(iface)
         dock.st_dem_combo.setLayer(self.dem)
+        dock.st_radio_planar.setChecked(True)
         trials = os.path.join(self.tmp, "trials")
         os.makedirs(trials)
         open(os.path.join(trials, "trial_05.json"), "w").close()

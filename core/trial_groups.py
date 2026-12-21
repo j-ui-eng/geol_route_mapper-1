@@ -10,11 +10,11 @@ them any more and nothing is removed automatically.
 """
 
 import re
+import unicodedata
 
 from qgis.core import QgsLayerTreeGroup, QgsProject
 
 LEGACY_MODEL_PREFIX = "Model_"
-MODEL_PRESETS = ("Monoclinic", "Fold")
 SUMMARY_KEY = "geolroutemapper/summary"
 IMPORT_KEY = "geolroutemapper/import"
 BASEMAP_NAME = "Basemap"
@@ -32,6 +32,14 @@ def _number(group):
 
 def is_trial(node):
     return isinstance(node, QgsLayerTreeGroup) and _TRIAL.match(node.name()) is not None
+
+
+def auto_model_name(mode, target_boundary=None):
+    """Group name for a new trial: ``Planar``, or the target boundary in ASCII letters and digits."""
+    if mode == "planar":
+        return "Planar"
+    cleaned = re.sub(r"[^0-9A-Za-z]+", "_", unicodedata.normalize("NFKC", target_boundary or "")).strip("_")
+    return cleaned or ("Curved" if mode == "curved" else "Boundary")
 
 
 def model_name_of(group):

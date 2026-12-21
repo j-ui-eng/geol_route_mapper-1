@@ -168,6 +168,7 @@ class TestImportAndDock(unittest.TestCase):
         dock = main_dock.GeolRouteMapperDockWidget(iface)
         dock.st_dem_combo.setLayer(dem)
         dock.st_coord_mode.setCurrentIndex(1)  # DEM coordinates
+        dock.st_radio_planar.setChecked(True)
         trials = os.path.join(self.tmp, "trials")
         errors = []
 
