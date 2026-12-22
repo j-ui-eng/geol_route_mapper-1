@@ -234,7 +234,7 @@ def create_print_layout(
         raise ValueError("印刷するレイヤが 1 つも指定されていません。")
     if not crs.isValid() or crs.isGeographic():
         raise ValueError("印刷レイアウトには、メートル単位の投影座標系が必要です。")
-    panel = map_legend.panel_width(project, layers, title, legend)
+    panel = map_legend.panel_width(project, layers, title or subtitle, legend)
     with_legend = map_legend.has_geology(project, layers) if legend is None else bool(legend)
     entries = map_legend.legend_entries(project, layers) if with_legend else None
     pages = page_extents(extent, scale, paper, landscape, overlap_ratio=overlap_ratio, panel=panel)

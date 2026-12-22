@@ -354,6 +354,7 @@ OPERATIONS = {
             "overlap_ratio": _arg("float", print_layout.OVERLAP_RATIO, "隣のページと重ねる割合（地図枠の幅・高さに対する比）", allowed="0.0..0.25"),
             "title": _arg("str | None", None, "図のタイトル。指定すると地図の右に欄を取る"),
             "legend": _arg("bool | None", None, "地質凡例の欄。None は地層ポリゴンを描くときだけ"),
+            "layers": _arg("list | None", None, "create_print_layout に渡すのと同じレイヤ。None は地図に表示中のレイヤ"),
         },
         "returns": "rows、cols、pages、needs_confirmation、text、overlap_ratio",
         "errors": ["invalid_argument: overlap_ratio が 0.0..0.25 の外"],
@@ -1320,8 +1321,10 @@ class GeolRouteMapperAPI:
         overlap_ratio=print_layout.OVERLAP_RATIO,
         title=None,
         legend=None,
+        layers=None,
     ):
-        panel = map_legend.panel_width(QgsProject.instance(), None, title, legend)
+        picked = None if layers is None else self._picked_layers(layers)
+        panel = map_legend.panel_width(QgsProject.instance(), picked, title, legend)
         plan, _, _ = self._print_plan(
             self._dock(), paper, landscape, scale, dem, extent, crs, overlap_ratio, panel
         )
@@ -1348,7 +1351,7 @@ class GeolRouteMapperAPI:
     ):
         picked = self._picked_layers(layers)
         dock = self._dock()
-        panel = map_legend.panel_width(QgsProject.instance(), picked, title, legend)
+        panel = map_legend.panel_width(QgsProject.instance(), picked, title or subtitle, legend)
         plan, area, scale = self._print_plan(
             dock, paper, landscape, scale, dem, extent, crs, overlap_ratio, panel
         )

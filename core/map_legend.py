@@ -58,7 +58,8 @@ def legend_entries(project=None, layers=None):
     for layer in _drawn(project, layers):
         name = layer.name()
         if name.startswith(LAYER_PREFIX):
-            for category in layer.renderer().categories():
+            # a person may have restyled the layer: only a categorised one lists its units
+            for category in getattr(layer.renderer(), "categories", list)():
                 units.setdefault(str(category.value()), category.symbol().color().name())
         elif name.startswith("Fault_"):
             lines.add("fault")

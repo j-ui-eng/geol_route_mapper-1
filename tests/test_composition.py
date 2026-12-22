@@ -15,7 +15,7 @@ import test_api_operations as ops  # noqa: E402  (starts QGIS)
 from test_api_operations import ApiTestCase, no_dialogs  # noqa: E402
 import fold_synth as fs  # noqa: E402
 
-from qgis.core import QgsLayoutItemLabel, QgsLayoutItemMap, QgsRasterLayer, QgsVectorLayer  # noqa: E402
+from qgis.core import QgsFillSymbol, QgsSingleSymbolRenderer, QgsLayoutItemLabel, QgsLayoutItemMap, QgsRasterLayer, QgsVectorLayer  # noqa: E402
 from qgis.PyQt.QtWidgets import QApplication  # noqa: E402
 
 from geol_route_mapper.core import map_legend, composition, surface_cutting, trial_groups  # noqa: E402
@@ -144,6 +144,21 @@ class TestUnconformityResult(CompositionCase):
         maps = [i for i in layout.items() if isinstance(i, QgsLayoutItemMap)]
         self.assertEqual(maps[0].sizeWithUnits().width(), 210.0 - 36.0 - map_legend.PANEL_MM)
         self.assertGreaterEqual(made["pages"], plain["pages"])
+
+    def test_a_record_without_the_polygons_key_draws_them(self):
+        record = json.load(open(self.result["composition_path"], encoding="utf-8"))
+        del record["polygons"]
+        self.assertTrue(composition.options_of(record)["polygons"])
+
+    def test_a_subtitle_alone_and_a_restyled_polygon_layer_still_print(self):
+        layer = self.layer_named("Geology_Polygons_Composite_01")
+        self.addCleanup(layer.setRenderer, layer.renderer().clone())
+        layer.setRenderer(QgsSingleSymbolRenderer(QgsFillSymbol.createSimple({})))
+        self.assertEqual(map_legend.legend_entries(self.project)["units"], [])
+        made = self.assert_ok(self.api.create_print_layout(scale=10000, dem="FoldDEM", subtitle="Sheet 1", legend=False))
+        layout = self.project.layoutManager().layoutByName(made["layout_name"])
+        self.addCleanup(self.project.layoutManager().removeLayout, layout)
+        self.assertIn("Sheet 1", [i.text() for i in layout.items() if isinstance(i, QgsLayoutItemLabel)])
 
     def test_polygons_can_be_left_out(self):
         with no_dialogs():
