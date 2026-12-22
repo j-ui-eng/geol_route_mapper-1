@@ -3,6 +3,7 @@
 
 from qgis.core import (
     Qgis,
+    QgsGeometryGeneratorSymbolLayer,
     QgsLineSymbol,
     QgsPalLayerSettings,
     QgsRuleBasedRenderer,
@@ -10,6 +11,7 @@ from qgis.core import (
     QgsSingleSymbolRenderer,
     QgsTextBufferSettings,
     QgsTextFormat,
+    QgsUnitTypes,
     QgsVectorLayerSimpleLabeling,
 )
 from qgis.PyQt.QtCore import Qt
@@ -82,6 +84,31 @@ FAULT_COLOUR = "#2A0A3D"
 def style_fault(layer):
     """A heavy dark-violet line on a white casing: apart from the red boundaries on any background."""
     symbol = QgsLineSymbol([_line_layer("#FFFFFF", 2.1), _line_layer(FAULT_COLOUR, 1.2)])
+    layer.setRenderer(QgsSingleSymbolRenderer(symbol))
+    return layer
+
+
+CONTACT_COLOUR = "#111111"
+WAVE_LENGTH_MM, WAVE_HEIGHT_MM = 3.0, 0.55
+
+
+def _wave_layer(colour, width):
+    """The line drawn as a wave of fixed size on paper (the convention for an unconformity)."""
+    wave = QgsGeometryGeneratorSymbolLayer.create(
+        {"geometryModifier": f"wave($geometry, {WAVE_LENGTH_MM}, {WAVE_HEIGHT_MM})"}
+    )
+    wave.setSymbolType(Qgis.SymbolType.Line)
+    wave.setUnits(QgsUnitTypes.RenderMillimeters)
+    wave.setSubSymbol(QgsLineSymbol([_line_layer(colour, width)]))
+    return wave
+
+
+def style_geologic_contact(layer, relation):
+    """Geological map lines: a thin black line for a conformable contact, a wave for an unconformity."""
+    if relation == "unconformable":
+        symbol = QgsLineSymbol([_wave_layer(CONTACT_COLOUR, 0.45)])
+    else:
+        symbol = QgsLineSymbol([_line_layer(CONTACT_COLOUR, 0.3)])
     layer.setRenderer(QgsSingleSymbolRenderer(symbol))
     return layer
 

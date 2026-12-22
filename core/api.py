@@ -265,8 +265,9 @@ OPERATIONS = {
             "contour_interval": _arg("float | None", None, "地層等高線の間隔。None は Tab 2 の値", unit="m"),
             "declination_west_deg": _DECL,
             "save_json": _arg("bool", True, "composition_NN.json を保存する"),
+            "polygons": _arg("bool", True, "地表の地層ポリゴン（Geology_Polygons_*）を作り、境界線を地質図の線種にする"),
         },
-        "returns": "group_name（Composite_NN）、composition_path（json_path も同じ値）、layers（作ったレイヤ名）、contacts（label, relation, blocks, eroded_share=切断された面積の割合, band_share=断層帯の割合, outside_hull_share=露頭の外側（外挿）の割合, valid_pixels）、warnings、executed_by='api'",
+        "returns": "group_name（Composite_NN）、composition_path（json_path も同じ値）、layers（作ったレイヤ名）、contacts（label, relation, blocks, eroded_share=切断された面積の割合, band_share=断層帯の割合, outside_hull_share=露頭の外側（外挿）の割合, valid_pixels）、units（層ごとの share と area_m2、新しい順）、warnings、executed_by='api'",
         "errors": ["invalid_stratigraphy: plan の errors をそのまま返す（errors 配列）。何も作らない"],
     },
     "reload_composition": {
@@ -1133,6 +1134,7 @@ class GeolRouteMapperAPI:
         contour_interval=None,
         declination_west_deg=None,
         save_json=True,
+        polygons=True,
     ):
         dock = self._dock()
         dem_layer = self._resolve_dem(dem)
@@ -1146,7 +1148,9 @@ class GeolRouteMapperAPI:
                 "invalid_stratigraphy", "\n".join(plan["errors"]),
                 "plan_stratigraphy_model() の errors を直してから再実行してください。", errors=plan["errors"],
             )
-        result = dock.run_composition_for(dem_layer, executed_by="api", save_json=save_json, **choices)
+        result = dock.run_composition_for(
+            dem_layer, executed_by="api", save_json=save_json, polygons=bool(polygons), **choices
+        )
         return {**result, "executed_by": "api"}
 
     @_operation
