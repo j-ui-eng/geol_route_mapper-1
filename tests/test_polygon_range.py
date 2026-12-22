@@ -139,6 +139,14 @@ class TestPickRelease(unittest.TestCase):
                 self._assert_released(dock, tool)
         self.assertIsNone(dock.bm_range.polygon)
 
+        dock.tabs.setCurrentIndex(2)
+        dock._start_polygon_pick(dock.ex_range)
+        tool = dock._rect_tool
+        next(
+            b for b in dock.ex_range.findChildren(QPushButton) if b.text() == "ベースマップと同じ"
+        ).click()
+        self._assert_released(dock, tool)
+
     def test_buttons_fit_a_405_px_dock(self):
         _, dock = self._dock()
         for selector in (dock.bm_range, dock.ex_range):

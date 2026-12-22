@@ -125,7 +125,8 @@ class RangeSelector(QWidget):
     def add_action(self, text, callback):
         """Add a caller-defined button below the standard ones."""
         button = QPushButton(text, self)
-        button.clicked.connect(callback)
+        button.clicked.connect(lambda *_: self.pickCancelRequested.emit())
+        button.clicked.connect(lambda *_: callback())
         self.extra_row.addWidget(button)
         return button
 
