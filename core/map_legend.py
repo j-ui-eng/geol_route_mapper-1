@@ -99,12 +99,19 @@ def add_panel(layout, index, page_size, margin, title, subtitle, scale, entries)
     bottom = page_size[1] - margin
     if entries["units"]:
         y = _label(layout, index, left, y, width, 6.0, "地層（上が新しい）", 9, bold=True) + 1.0
-        for label, colour in entries["units"]:
-            if y + BOX_H > bottom:
-                return
+        name_w = width - BOX_W - 3.0
+        # the line symbols below the units keep their room however long the column is
+        limit = bottom - 2.0 - ROW_MM * (len(entries["lines"]) + bool(entries["attitude"]))
+        for number, (label, colour) in enumerate(entries["units"]):
+            height = max(BOX_H, _text_height(label, 9, name_w))
+            last = number == len(entries["units"]) - 1
+            if y + height + (0.0 if last else ROW_MM) > limit:  # say so instead of dropping silently
+                left_out = len(entries["units"]) - number
+                y = _label(layout, index, left, y, width, BOX_H, f"ほか {left_out} 層は欄に入りません", 8) + 2.0
+                break
             _unit_box(layout, index, left, y, label, colour)
-            _label(layout, index, left + BOX_W + 3.0, y, width - BOX_W - 3.0, BOX_H, label, 9)
-            y += ROW_MM
+            _label(layout, index, left + BOX_W + 3.0, y, name_w, height, label, 9)
+            y += height + (ROW_MM - BOX_H)
     y += 2.0
     for kind in entries["lines"]:
         if y + BOX_H > bottom:
@@ -120,11 +127,16 @@ def add_panel(layout, index, page_size, margin, title, subtitle, scale, entries)
         _label(layout, index, left + BOX_W + 3.0, y, width - BOX_W - 3.0, BOX_H, "走向・傾斜", 9)
 
 
-def _text_height(text, size, width):
-    """Height in mm of a label that may wrap: full-width characters take the point size, others about 0.6 of it."""
+def _text_width(text, size):
+    """Width in mm on one line: full-width characters take the point size, others about 0.6 of it."""
     em = size * 0.3528
-    length = sum(em if ord(c) > 0x2E7F else em * 0.6 for c in text)
-    lines = max(math.ceil(length / (width - 4.0)), 1)
+    return sum(em if ord(c) > 0x2E7F else em * 0.6 for c in text)
+
+
+def _text_height(text, size, width):
+    """Height in mm of a label that may wrap."""
+    em = size * 0.3528
+    lines = max(math.ceil(_text_width(text, size) / (width - 4.0)), 1)
     return lines * em * 1.5 + 2.0
 
 
@@ -174,7 +186,8 @@ def _unit_box(layout, index, x, y, label, colour):
     box.setShapeType(QgsLayoutItemShape.Rectangle)
     box.setSymbol(QgsFillSymbol.createSimple({"color": colour, "outline_color": "#111111", "outline_width": "0.2"}))
     _place(layout, box, index, x, y, BOX_W, BOX_H)
-    _label(layout, index, x, y, BOX_W, BOX_H, label, 8, align=Qt.AlignHCenter)
+    if _text_width(label, 8) <= BOX_W - 1.0:  # a long name is only written beside the box
+        _label(layout, index, x, y, BOX_W, BOX_H, label, 8, align=Qt.AlignHCenter)
 
 
 def _line(layout, index, points, colour, width):

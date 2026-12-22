@@ -15,7 +15,7 @@ import test_api_operations as ops  # noqa: E402  (starts QGIS)
 from test_api_operations import ApiTestCase, no_dialogs  # noqa: E402
 import fold_synth as fs  # noqa: E402
 
-from qgis.core import QgsFillSymbol, QgsSingleSymbolRenderer, QgsLayoutItemLabel, QgsLayoutItemMap, QgsRasterLayer, QgsVectorLayer  # noqa: E402
+from qgis.core import QgsFillSymbol, QgsPrintLayout, QgsSingleSymbolRenderer, QgsLayoutItemLabel, QgsLayoutItemMap, QgsRasterLayer, QgsVectorLayer  # noqa: E402
 from qgis.PyQt.QtWidgets import QApplication  # noqa: E402
 
 from geol_route_mapper.core import map_legend, composition, surface_cutting, trial_groups  # noqa: E402
@@ -177,6 +177,34 @@ class TestUnconformityResult(CompositionCase):
         self.assertEqual(len(made), 1)
         self.addCleanup(self.project.layoutManager().removeLayout, made[0])
         self.assertIn("Panel title", [i.text() for i in made[0].items() if isinstance(i, QgsLayoutItemLabel)])
+
+    def test_a_long_column_says_what_the_legend_left_out(self):
+        entries = {"units": [(f"U{i}", "#cccccc") for i in range(40)], "lines": ["contact", "fault"], "attitude": True}
+        layout = QgsPrintLayout(self.project)
+        layout.initializeDefaults()
+        map_legend.add_panel(layout, 0, (297.0, 210.0), 18.0, "T", None, 5000, entries)
+        texts = [i.text() for i in layout.items() if isinstance(i, QgsLayoutItemLabel)]
+        self.assertTrue(any(t.startswith("ほか ") for t in texts))
+        self.assertIn("断層", texts)
+        self.assertIn("走向・傾斜", texts)
+
+    def test_a_long_unit_name_is_written_beside_its_box_only(self):
+        name = "美濃帯の付加コンプレックス"
+        entries = {"units": [(name, "#cccccc")], "lines": [], "attitude": False}
+        layout = QgsPrintLayout(self.project)
+        layout.initializeDefaults()
+        map_legend.add_panel(layout, 0, (297.0, 210.0), 18.0, "T", None, 5000, entries)
+        self.assertEqual([i.text() for i in layout.items() if isinstance(i, QgsLayoutItemLabel)].count(name), 1)
+
+    def test_a_reloaded_composition_draws_the_same_polygons(self):
+        def areas(group_name):
+            layer = self.layer_named(f"Geology_Polygons_{group_name}")
+            return sorted((f["unit_label"], round(f.geometry().area())) for f in layer.getFeatures())
+
+        with no_dialogs():
+            again = self.assert_ok(self.api.reload_composition(json_path=self.result["composition_path"]))
+        self.addCleanup(trial_groups.remove_trial, self.project.layerTreeRoot().findGroup(again["group_name"]))
+        self.assertEqual(areas(again["group_name"]), areas("Composite_01"))
 
     def test_polygons_can_be_left_out(self):
         with no_dialogs():
