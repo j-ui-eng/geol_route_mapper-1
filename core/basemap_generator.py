@@ -508,6 +508,8 @@ def join_dems(proj_dem, extra_dems, folder, extent=None):
     ]
     if not extras:
         return None
+    if folder is None:
+        raise ValueError("DEM をつなげるには出力フォルダ（folder）の指定が必要です。")
     bounds = None if extent is None else _extent_bounds(extent, proj_dem.crs())
     output = os.path.join(folder, f"DEM_mosaic_{uuid.uuid4().hex[:6]}.tif")
     if mosaic_dems(proj_dem.source(), extras, output, bounds=bounds) != output:

@@ -17,6 +17,8 @@ from osgeo import gdal, osr  # noqa: E402
 from qgis.core import QgsProject, QgsRasterLayer, QgsRectangle  # noqa: E402
 from qgis.PyQt.QtCore import Qt  # noqa: E402
 
+from geol_route_mapper.core import dem as dem_module  # noqa: E402
+from geol_route_mapper.core.basemap_generator import join_dems  # noqa: E402
 from geol_route_mapper.core.dem import mosaic_dems  # noqa: E402
 
 
@@ -114,12 +116,91 @@ class TestMosaic(unittest.TestCase):
         self.assertFalse(os.path.exists(out))
 
 
+class TestMosaicInputs(unittest.TestCase):
+    setUp = TestMosaic.setUp
+    _path = TestMosaic._path
+
+    def _out(self):
+        return os.path.join(self.tmp, "mosaic.tif")
+
+    def _fill(self, path, value, gdal_type=gdal.GDT_Float32, epsg=6676):
+        ds = gdal.GetDriverByName("GTiff").Create(path, 100, 100, 1, gdal_type)
+        ds.SetGeoTransform((-44000, 10, 0, 28500, 0, -10))
+        if epsg:
+            srs = osr.SpatialReference()
+            srs.ImportFromEPSG(epsg)
+            ds.SetProjection(srs.ExportToWkt())
+        ds.GetRasterBand(1).WriteArray(np.full((100, 100), value))
+        ds = None
+        return path
+
+    def test_dem_without_crs_is_refused_by_name(self):
+        west = self._path("west", -44000, 28500, 10, 100, 900)
+        bare = self._fill(os.path.join(self.tmp, "bare.tif"), 1.0, epsg=None)
+        for main, extra in ((west, bare), (bare, west)):
+            with self.assertRaisesRegex(ValueError, "CRS.*bare.tif"):
+                mosaic_dems(main, [extra], self._out())
+        self.assertFalse(os.path.exists(self._out()))
+
+    def test_undeclared_nan_does_not_hide_the_other_dem(self):
+        main = self._fill(os.path.join(self.tmp, "nan.tif"), np.nan)
+        other = self._fill(os.path.join(self.tmp, "int.tif"), 500, gdal.GDT_Int16)
+        for first, second in ((main, other), (other, main)):
+            mosaic_dems(first, [second], self._out())
+            self.assertEqual(_value(self._out(), -43500, 28000)[0], 500)
+
+    def test_finer_main_dem_sets_the_cell_size(self):
+        fine = self._path("fine", -44000, 28500, 5, 100, 900)
+        coarse = self._path("coarse", -43500, 28500, 10, 50, 900)
+        mosaic_dems(fine, [coarse], self._out())
+        self.assertAlmostEqual(_bounds(self._out())[4], 5.0)
+
+    def test_dems_far_apart_are_refused_before_writing(self):
+        west = self._path("west", -44000, 28500, 10, 100, 900)
+        far = self._path("far", 56000, 128500, 10, 100, 900)
+        with self.assertRaisesRegex(ValueError, "10,100 × 10,100"):
+            mosaic_dems(west, [far], self._out())
+        self.assertFalse(os.path.exists(self._out()))
+
+    def test_size_is_estimated_after_reprojection(self):
+        west = self._path("west", -44000, 28500, 10, 100, 900)
+        east_6676 = self._path("e6676", -42500, 28500, 10, 100, 2000)
+        east = os.path.join(self.tmp, "e4326.tif")
+        gdal.Warp(east, east_6676, dstSRS="EPSG:4326")
+        with patch.object(dem_module, "MAX_MOSAIC_PIXELS", 20_000):
+            with self.assertRaisesRegex(ValueError, "大きすぎます"):
+                mosaic_dems(west, [east], self._out())
+        with patch.object(dem_module, "MAX_MOSAIC_PIXELS", 40_000):
+            mosaic_dems(west, [east], self._out())
+
+    def test_failed_join_leaves_no_partial_file(self):
+        west = self._path("west", -44000, 28500, 10, 100, 900)
+        east = self._path("east", -43100, 28500, 10, 100, 900)
+
+        def broken(output, sources, **options):
+            open(output, "wb").close()
+            raise RuntimeError("disk full")
+
+        with patch.object(dem_module.gdal, "Warp", broken):
+            with self.assertRaises(RuntimeError):
+                mosaic_dems(west, [east], self._out())
+        self.assertFalse(os.path.exists(self._out()))
+
+    def test_joining_without_a_folder_is_refused(self):
+        west = QgsRasterLayer(self._path("west", -44000, 28500, 10, 100, 900), "west")
+        east = QgsRasterLayer(self._path("east", -43100, 28500, 10, 100, 900), "east")
+        with self.assertRaisesRegex(ValueError, "folder"):
+            join_dems(west, [east], None)
+
+
 class TestDockMosaic(unittest.TestCase):
     setUp_coords = coords.TestDockLatLon.setUp  # dem6676: X -44000..-43000
 
     def setUp(self):
+        # Cleanups run last-in first-out: registered first, the folder is removed after
+        # the project has released its layers.
+        self.addCleanup(lambda: shutil.rmtree(self.tmp, ignore_errors=True))
         self.setUp_coords()
-        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.east = QgsRasterLayer(
             _write(os.path.join(self.tmp, "east.tif"), -43000, 28500, 10, 100, 1000), "east"
         )

@@ -19,6 +19,8 @@ from .utils import LOG_TAG, log_error, log_info, notify_user
 FILL_DISTANCE_DEFAULT = 10  # pixels
 FILL_DISTANCE_MAX = 100
 MOSAIC_NODATA = -9999.0
+MAX_MOSAIC_PIXELS = 100_000_000  # Float32: about 400 MB before compression
+WARN_MOSAIC_PIXELS = 25_000_000
 
 
 def nodata_value(dem_layer):
@@ -133,23 +135,114 @@ def _srs(wkt):
     return srs
 
 
-def _bounds_in(path, target_wkt):
-    """``(xmin, ymin, xmax, ymax)`` of the raster at ``path`` in ``target_wkt``."""
-    dataset = gdal.Open(path)
+def _read_grid(path):
+    """``(geotransform, cols, rows, crs wkt)`` of the DEM at ``path``.
+
+    Raises:
+        ValueError: The DEM cannot be opened or has no CRS.
+    """
+    try:
+        dataset = gdal.Open(path)
+    except RuntimeError:  # GDAL raises instead when exceptions are on
+        dataset = None
     if dataset is None:
         raise ValueError(f"DEM を開けません: {path}")
-    try:
-        gt = dataset.GetGeoTransform()
-        xs = (gt[0], gt[0] + gt[1] * dataset.RasterXSize)
-        ys = (gt[3], gt[3] + gt[5] * dataset.RasterYSize)
-        source = _srs(dataset.GetProjection())
-    finally:
-        dataset = None
+    grid = (
+        dataset.GetGeoTransform(),
+        dataset.RasterXSize,
+        dataset.RasterYSize,
+        dataset.GetProjection(),
+    )
+    dataset = None
+    if not grid[3]:
+        raise ValueError(
+            f"座標系（CRS）のない DEM はつなげられません: {os.path.basename(path)}。"
+            "「投影法の割り当て」でファイルに座標系を書き込んでから選び直してください。"
+        )
+    return grid
+
+
+def _bounds_in(grid, target_wkt):
+    """``(xmin, ymin, xmax, ymax)`` of the ``_read_grid`` result in ``target_wkt``."""
+    gt, cols, rows, wkt = grid
+    xs = (gt[0], gt[0] + gt[1] * cols)
+    ys = (gt[3], gt[3] + gt[5] * rows)
     bounds = (min(xs), min(ys), max(xs), max(ys))
-    target = _srs(target_wkt)
+    source, target = _srs(wkt), _srs(target_wkt)
     if source.IsSame(target):
         return bounds
     return osr.CoordinateTransformation(source, target).TransformBounds(*bounds, 21)
+
+
+def _mosaic_bounds(grids, bounds):
+    """Output bounds on the first grid's cells: all ``grids``, limited to ``bounds``."""
+    gt, _, rows, wkt = grids[0]
+    cell_x, cell_y = abs(gt[1]), abs(gt[5])
+    origin_x, origin_y = gt[0], gt[3] + gt[5] * rows  # lower-left corner
+    boxes = [_bounds_in(grid, wkt) for grid in grids]
+    xmin = min(box[0] for box in boxes)
+    ymin = min(box[1] for box in boxes)
+    xmax = max(box[2] for box in boxes)
+    ymax = max(box[3] for box in boxes)
+    if bounds is not None:
+        xmin = max(xmin, bounds[0] - 2 * cell_x)
+        ymin = max(ymin, bounds[1] - 2 * cell_y)
+        xmax = min(xmax, bounds[2] + 2 * cell_x)
+        ymax = min(ymax, bounds[3] + 2 * cell_y)
+        if xmin >= xmax or ymin >= ymax:
+            raise ValueError("指定した範囲に、選んだ DEM がありません。")
+    return (
+        _snap(xmin, origin_x, cell_x, -1),
+        _snap(ymin, origin_y, cell_y, -1),
+        _snap(xmax, origin_x, cell_x, 1),
+        _snap(ymax, origin_y, cell_y, 1),
+    )
+
+
+def _check_size(output_bounds, cell_x, cell_y):
+    """Refuse a joined DEM too large to make (DEMs far apart)."""
+    width = round((output_bounds[2] - output_bounds[0]) / cell_x)
+    height = round((output_bounds[3] - output_bounds[1]) / cell_y)
+    if width * height > MAX_MOSAIC_PIXELS:
+        raise ValueError(
+            f"つなげた DEM が大きすぎます（{width:,} × {height:,} 画素、上限 {MAX_MOSAIC_PIXELS:,} 画素）。"
+            "離れた DEM を選んでいないか確認するか、対象範囲を指定してください。"
+        )
+    if width * height > WARN_MOSAIC_PIXELS:
+        log_info(f"Large joined DEM: {width} x {height} cells; this may take a while")
+
+
+def _nan_as_nodata(path, vrt_path):
+    """``path``, or a VRT of it declaring NaN as NoData when a float DEM declares none."""
+    dataset = gdal.Open(path)
+    band = dataset.GetRasterBand(1)
+    float_type = band.DataType in (gdal.GDT_Float32, gdal.GDT_Float64)
+    undeclared = float_type and band.GetNoDataValue() is None
+    band = None
+    if undeclared:
+        gdal.Translate(vrt_path, dataset, format="VRT", noData=float("nan"))
+    dataset = None
+    return vrt_path if undeclared else path
+
+
+def _warp_mosaic(paths, output_path, **options):
+    """``gdal.Warp`` the ``paths`` (the last wins); leave no partial file on failure."""
+    prefix = f"/vsimem/geol_mosaic_{uuid.uuid4().hex}"
+    vrts = [f"{prefix}_{number}.vrt" for number in range(len(paths))]
+    done = False
+    try:
+        sources = [_nan_as_nodata(path, vrt) for path, vrt in zip(paths, vrts)]
+        result = gdal.Warp(output_path, sources, **options)
+        done = result is not None
+        result = None  # close and flush
+    finally:
+        for vrt in vrts:
+            if gdal.VSIStatL(vrt) is not None:
+                gdal.Unlink(vrt)
+        if not done and os.path.exists(output_path):
+            os.remove(output_path)
+    if not done:
+        raise RuntimeError(f"DEM をつなげられませんでした: {output_path}")
 
 
 def mosaic_dems(main_path, extra_paths, output_path, bounds=None):
@@ -167,7 +260,8 @@ def mosaic_dems(main_path, extra_paths, output_path, bounds=None):
     Returns ``main_path`` itself when there is no other DEM, else ``output_path``.
 
     Raises:
-        ValueError: A DEM cannot be opened, or ``bounds`` touches none of the DEMs.
+        ValueError: A DEM cannot be opened or has no CRS, ``bounds`` touches none
+            of the DEMs, or the result would exceed ``MAX_MOSAIC_PIXELS``.
         RuntimeError: The joined DEM cannot be written.
     """
     others = []
@@ -177,45 +271,16 @@ def mosaic_dems(main_path, extra_paths, output_path, bounds=None):
     if not others:
         return main_path
 
-    dataset = gdal.Open(main_path)
-    if dataset is None:
-        raise ValueError(f"DEM を開けません: {main_path}")
-    try:
-        gt = dataset.GetGeoTransform()
-        rows = dataset.RasterYSize
-        wkt = dataset.GetProjection()
-    finally:
-        dataset = None
+    grids = [_read_grid(path) for path in [main_path, *others]]
+    gt, wkt = grids[0][0], grids[0][3]
     cell_x, cell_y = abs(gt[1]), abs(gt[5])
-    origin_x, origin_y = gt[0], gt[3] + gt[5] * rows  # lower-left corner
-
-    boxes = [_bounds_in(path, wkt) for path in [main_path, *others]]
-    xmin = min(box[0] for box in boxes)
-    ymin = min(box[1] for box in boxes)
-    xmax = max(box[2] for box in boxes)
-    ymax = max(box[3] for box in boxes)
-    if bounds is not None:
-        wanted = (
-            bounds[0] - 2 * cell_x,
-            bounds[1] - 2 * cell_y,
-            bounds[2] + 2 * cell_x,
-            bounds[3] + 2 * cell_y,
-        )
-        xmin, ymin = max(xmin, wanted[0]), max(ymin, wanted[1])
-        xmax, ymax = min(xmax, wanted[2]), min(ymax, wanted[3])
-        if xmin >= xmax or ymin >= ymax:
-            raise ValueError("指定した範囲に、選んだ DEM がありません。")
-    output_bounds = (
-        _snap(xmin, origin_x, cell_x, -1),
-        _snap(ymin, origin_y, cell_y, -1),
-        _snap(xmax, origin_x, cell_x, 1),
-        _snap(ymax, origin_y, cell_y, 1),
-    )
+    output_bounds = _mosaic_bounds(grids, bounds)
+    _check_size(output_bounds, cell_x, cell_y)
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-    log_info(f"Joining {len(others) + 1} DEMs into {output_path}")
-    result = gdal.Warp(
+    log_info(f"Joining {len(grids)} DEMs into {output_path}")
+    _warp_mosaic(
+        [*others, main_path],
         output_path,
-        [*others, main_path],  # the last source wins where they overlap
         format="GTiff",
         dstSRS=wkt,
         outputBounds=output_bounds,
@@ -227,9 +292,6 @@ def mosaic_dems(main_path, extra_paths, output_path, bounds=None):
         creationOptions=["COMPRESS=DEFLATE", "TILED=YES"],
         multithread=True,
     )
-    if result is None:
-        raise RuntimeError(f"DEM をつなげられませんでした: {output_path}")
-    result = None  # close and flush
     return output_path
 
 
