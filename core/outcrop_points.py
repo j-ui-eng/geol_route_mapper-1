@@ -4,10 +4,8 @@
 import zlib
 
 import numpy as np
-from qgis.PyQt.QtCore import QVariant
 from osgeo import gdal
 from qgis.core import (
-    QgsField,
     QgsRuleBasedRenderer,
     QgsCoordinateReferenceSystem,
     QgsFeature,
@@ -28,6 +26,7 @@ from .boundary_rows import (
     default_attitude_labels, normalise_rows, reference_rows, target_rows,
 )
 from .structure_modeler import _bilinear_sample
+from .utils import make_field
 
 
 def trial_outcrops(trial_data):
@@ -306,7 +305,7 @@ def style_input_layer(layer):
     (project variable ``grm_azimuth_correction``), to the symbol so it lies on the trial's own marks. Returns the layer.
     """
     if layer.fields().indexFromName("symbol_strike") < 0:
-        layer.addExpressionField(INPUT_STRIKE_EXPRESSION, QgsField("symbol_strike", QVariant.Double))
+        layer.addExpressionField(INPUT_STRIKE_EXPRESSION, make_field("symbol_strike", "double"))
     root = QgsRuleBasedRenderer.Rule(None)
     boundary = "\"kind\" IN ('boundary', '境界')"
     labels = sorted({str(v) for v in layer.uniqueValues(layer.fields().indexFromName("label")) if v})
