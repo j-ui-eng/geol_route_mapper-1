@@ -3,6 +3,7 @@
 
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -123,7 +124,9 @@ class TestChecks(unittest.TestCase):
         strat = sg.set_relation(sg.infer(TRIPLES), "A/B", "fault", 2)
         sg.save_to_project(project, strat)
         self.assertEqual(sg.load_from_project(project), strat)
-        path = os.path.join(tempfile.mkdtemp(), "p.qgz")
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        path = os.path.join(folder, "p.qgz")
         self.assertTrue(project.write(path))
         project.clear()
         self.assertEqual(sg.load_from_project(project), sg.empty())
@@ -172,6 +175,7 @@ class TestTrialFile(unittest.TestCase):
         strat = sg.set_relation(sg.infer(TRIPLES), "D/A", "fault", 5)
         data = {"mode": "boundary", "params": self.boundary_params(), "stratigraphy": strat}
         folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
         path = save_trial_json(data, trials_dir=folder, trial_index=1)
         with open(path, encoding="utf-8") as handle:
             self.assertEqual(json.load(handle)["schema_version"], 4)

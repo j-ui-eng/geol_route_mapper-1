@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Pale grey basemap for black-and-white printing: contours and roads."""
 
+import glob
 import os
 import shutil
 import sys
@@ -15,11 +16,13 @@ import numpy as np  # noqa: E402
 from osgeo import gdal, osr  # noqa: E402
 from qgis.core import (  # noqa: E402
     QgsApplication,
+    QgsCoordinateReferenceSystem,
     QgsFeature,
     QgsGeometry,
     QgsPointXY,
     QgsProject,
     QgsRasterLayer,
+    QgsRectangle,
     QgsRenderContext,
     QgsVectorLayer,
 )
@@ -197,6 +200,66 @@ class GeneratedBasemapTest(unittest.TestCase):
         project.layerTreeRoot().addGroup("地理院地図")  # added below
         bg.create_basemap_groups(bg.generate_contours(self.dem, interval=10.0))
         self.assertEqual([c.name() for c in project.layerTreeRoot().children()], ["Basemap", "地理院地図"])
+
+    def test_a_hidden_basemap_stays_hidden_when_it_is_made_again(self):
+        project = QgsProject.instance()
+        project.clear()
+        root = project.layerTreeRoot()
+        bg.create_basemap_groups(bg.generate_contours(self.dem, interval=10.0))
+        group = root.findGroup("Basemap")
+        group.setItemVisibilityChecked(False)
+        bg.create_basemap_groups(bg.generate_contours(self.dem, interval=10.0))
+        again = root.findGroup("Basemap")
+        self.assertFalse(again.itemVisibilityChecked())
+        bg.create_basemap_groups(bg.generate_contours(self.dem, interval=10.0))
+        root.findGroup("Basemap").setItemVisibilityChecked(True)
+        bg.create_basemap_groups(bg.generate_contours(self.dem, interval=10.0))
+        self.assertTrue(root.findGroup("Basemap").itemVisibilityChecked())
+
+    def test_a_hidden_layer_of_the_basemap_stays_hidden(self):
+        project = QgsProject.instance()
+        project.clear()
+        root = project.layerTreeRoot()
+        bg.create_basemap_groups(bg.generate_contours(self.dem, interval=10.0))
+        root.findGroup("Basemap").findLayers()[0].setItemVisibilityChecked(False)
+        bg.create_basemap_groups(bg.generate_contours(self.dem, interval=10.0))
+        node = root.findGroup("Basemap").findLayers()[0]
+        self.assertFalse(node.itemVisibilityChecked())
+
+    def test_a_first_basemap_is_shown(self):
+        project = QgsProject.instance()
+        project.clear()
+        bg.create_basemap_groups(bg.generate_contours(self.dem, interval=10.0))
+        self.assertTrue(project.layerTreeRoot().findGroup("Basemap").itemVisibilityChecked())
+
+    def test_a_contour_run_leaves_no_input_folder_behind(self):
+        pattern = os.path.join(tempfile.gettempdir(), "geol_contour_input_*")
+        before = set(glob.glob(pattern))
+        bg.generate_contours(self.dem, interval=10.0, output_path=os.path.join(self.tmp, "c.gpkg"))
+        self.assertEqual(set(glob.glob(pattern)) - before, set())
+
+    def test_scratch_folders_are_found_and_removed_after_saving(self):
+        folder = tempfile.mkdtemp(prefix="geol_contours_")
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        other = tempfile.mkdtemp(prefix="geol_keep_")
+        self.addCleanup(shutil.rmtree, other, ignore_errors=True)
+        for where in (folder, other):
+            open(os.path.join(where, "a.geojson"), "w", encoding="utf-8").write("{}")
+        layers = [QgsVectorLayer(os.path.join(where, "a.geojson"), "x", "ogr") for where in (folder, other)]
+        found = bg._scratch_folders([None, *layers])
+        self.assertEqual(found, {os.path.realpath(folder)})
+        layers = None
+        bg._remove_folders(found)
+        self.assertFalse(os.path.exists(folder))
+        self.assertTrue(os.path.exists(other))
+
+    def test_gsi_tiles_are_removed_after_the_roads_are_read(self):
+        pattern = os.path.join(tempfile.gettempdir(), "geol_gsi_*")
+        before = set(glob.glob(pattern))
+        extent = QgsRectangle(500000, 3900000, 500200, 3900200)
+        with self.assertRaises(ValueError):
+            roads.fetch_gsi_roads(extent, QgsCoordinateReferenceSystem("EPSG:32654"), download=lambda url, timeout: None)
+        self.assertEqual(set(glob.glob(pattern)) - before, set())
 
 
 class BasemapPanelTest(unittest.TestCase):

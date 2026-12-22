@@ -9,6 +9,7 @@ experimental; credit "国土地理院ベクトルタイル" when sharing maps).
 import json
 import math
 import os
+import shutil
 import sqlite3
 import tempfile
 import urllib.error
@@ -119,28 +120,32 @@ def fetch_gsi_roads(extent, crs, timeout=15, download=_download):
     layer.setCrs(crs)
     features = []
     folder = tempfile.mkdtemp(prefix="geol_gsi_")
-    for x, y in tiles:
-        data = download(TILE_URL.format(z=ZOOM, x=x, y=y), timeout)
-        if not data:
-            continue
-        path = os.path.join(folder, f"{x}_{y}.pbf")
-        with open(path, "wb") as handle:
-            handle.write(data)
-        dataset = gdal.OpenEx(path, open_options=[f"X={x}", f"Y={y}", f"Z={ZOOM}"])
-        road = None if dataset is None else dataset.GetLayerByName("road")
-        if road is None:
-            continue
-        for item in road:
-            geometry = QgsGeometry.fromWkt(item.GetGeometryRef().ExportToWkt())
-            geometry.transform(to_target)
-            geometry = geometry.intersection(clip)
-            if geometry.isEmpty():
+    try:
+        for x, y in tiles:
+            data = download(TILE_URL.format(z=ZOOM, x=x, y=y), timeout)
+            if not data:
                 continue
-            geometry.convertToMultiType()
-            feature = QgsFeature(layer.fields())
-            feature.setGeometry(geometry)
-            feature.setAttributes([item.items().get("ftCode")])
-            features.append(feature)
+            path = os.path.join(folder, f"{x}_{y}.pbf")
+            with open(path, "wb") as handle:
+                handle.write(data)
+            dataset = gdal.OpenEx(path, open_options=[f"X={x}", f"Y={y}", f"Z={ZOOM}"])
+            road = None if dataset is None else dataset.GetLayerByName("road")
+            if road is None:
+                continue
+            for item in road:
+                geometry = QgsGeometry.fromWkt(item.GetGeometryRef().ExportToWkt())
+                geometry.transform(to_target)
+                geometry = geometry.intersection(clip)
+                if geometry.isEmpty():
+                    continue
+                geometry.convertToMultiType()
+                feature = QgsFeature(layer.fields())
+                feature.setGeometry(geometry)
+                feature.setAttributes([item.items().get("ftCode")])
+                features.append(feature)
+    finally:  # the tiles are only read here; the road lines are in memory
+        dataset = road = item = None
+        shutil.rmtree(folder, ignore_errors=True)
     if not features:
         raise ValueError("範囲内の道路が見つかりません。")
     layer.dataProvider().addFeatures(features)

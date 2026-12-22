@@ -3,6 +3,7 @@
 
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -64,6 +65,7 @@ class FetchRoadsTest(unittest.TestCase):
         gdal.AllRegister()
 
         cls.tmp = tempfile.mkdtemp(prefix="geol_roads_test_")
+        cls.addClassCleanup(shutil.rmtree, cls.tmp, ignore_errors=True)
         cls.dem_path = os.path.join(cls.tmp, "dem.tif")
         ds = gdal.GetDriverByName("GTiff").Create(cls.dem_path, 100, 100, 1, gdal.GDT_Float32)
         ds.SetGeoTransform((500000.0, 10.0, 0.0, 3900000.0, 0.0, -10.0))

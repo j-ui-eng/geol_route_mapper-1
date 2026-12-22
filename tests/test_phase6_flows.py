@@ -2,6 +2,7 @@
 """NoData click warning, road skip, and export format choices."""
 
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -73,6 +74,7 @@ class RoadSkipTest(unittest.TestCase):
     def test_basemap_continues_without_roads_when_the_file_picker_is_cancelled(self):
         QgsProject.instance().layerTreeRoot().clear()
         folder = tempfile.mkdtemp(prefix="geol_base_")
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
         picker = MagicMock(return_value="")
         with patch.object(
             roads, "_query_overpass", side_effect=roads.OverpassError("down")
@@ -90,6 +92,7 @@ class RoadSkipTest(unittest.TestCase):
     def test_picked_road_file_is_used(self):
         # Not cancelled: the next step receives the path (here it is invalid, so no roads).
         folder = tempfile.mkdtemp(prefix="geol_base_")
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
         picker = MagicMock(return_value=os.path.join(folder, "missing.geojson"))
         with patch.object(
             roads, "_query_overpass", side_effect=roads.OverpassError("down")
@@ -126,6 +129,7 @@ class ExportChoiceTest(unittest.TestCase):
         self._layer("skip_me")
         for driver, ext in (("GeoJSON", ".geojson"), ("FlatGeobuf", ".fgb")):
             out = tempfile.mkdtemp(prefix="geol_exp_")
+            self.addCleanup(shutil.rmtree, out, ignore_errors=True)
             dock.ex_geojson_dir.setText(out)
             dock.ex_vector_format.setCurrentText(driver)
             self._tick(dock, {"keep_me"})
@@ -140,6 +144,7 @@ class ExportChoiceTest(unittest.TestCase):
         _, dock = self._dock()
         self._layer("a_layer")
         out = tempfile.mkdtemp(prefix="geol_exp_")
+        self.addCleanup(shutil.rmtree, out, ignore_errors=True)
         dock.ex_geojson_dir.setText(out)
         self._tick(dock, set())
         with patch_ui("notify_user") as notify:
@@ -149,7 +154,9 @@ class ExportChoiceTest(unittest.TestCase):
 
     def test_mbtiles_gets_the_chosen_path_and_zoom_range(self):
         _, dock = self._dock()
-        path = os.path.join(tempfile.mkdtemp(prefix="geol_mb_"), "out.mbtiles")
+        mb_dir = tempfile.mkdtemp(prefix="geol_mb_")
+        self.addCleanup(shutil.rmtree, mb_dir, ignore_errors=True)
+        path = os.path.join(mb_dir, "out.mbtiles")
         dock.ex_mbtiles_path.setText(path)
         dock.ex_z_min.setValue(13)
         dock.ex_z_max.setValue(16)
