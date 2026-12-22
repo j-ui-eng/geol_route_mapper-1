@@ -24,7 +24,7 @@ from qgis.core import (
     QgsVectorLayer,
 )
 
-from . import composition, layer_select, print_layout, stratigraphy, trial_groups
+from . import composition, layer_select, map_legend, print_layout, stratigraphy, trial_groups
 from .layer_select import visible_layers
 from .attitude_field import (
     DEFAULT_INTEGRATION,
@@ -352,6 +352,8 @@ OPERATIONS = {
             "extent": _EXTENT,
             "crs": _CRS,
             "overlap_ratio": _arg("float", print_layout.OVERLAP_RATIO, "隣のページと重ねる割合（地図枠の幅・高さに対する比）", allowed="0.0..0.25"),
+            "title": _arg("str | None", None, "図のタイトル。指定すると地図の右に欄を取る"),
+            "legend": _arg("bool | None", None, "地質凡例の欄。None は地層ポリゴンを描くときだけ"),
         },
         "returns": "rows、cols、pages、needs_confirmation、text、overlap_ratio",
         "errors": ["invalid_argument: overlap_ratio が 0.0..0.25 の外"],
@@ -370,6 +372,9 @@ OPERATIONS = {
             "declination_west_deg": _arg("float | None", None, "北マークの磁気偏角（西偏が正）。None は Tab 2 の現在値", unit="deg", allowed="-90..90"),
             "allow_large": _arg("bool", False, f"{print_layout.CONFIRM_ABOVE} 枚を超えても作る"),
             "open_designer": _arg("bool", False, "レイアウトデザイナを開く"),
+            "title": _arg("str | None", None, "図のタイトル。指定すると地図の右に欄を取る"),
+            "subtitle": _arg("str | None", None, "サブタイトル"),
+            "legend": _arg("bool | None", None, "地質凡例の欄（地層は新しい順）。None は地層ポリゴンを描くときだけ"),
             "layers": _arg("[layer | id | name | group name] | None", None, _LAYERS_HELP + " None は表示中のレイヤ、[] はエラー。指定すると地図アイテムに固定（前面から背面はレイヤツリーの順）"),
         },
         "errors": [f"too_many_pages: {print_layout.CONFIRM_ABOVE} 枚超。planned に見積もりを返し、何も作らない"],
@@ -1262,7 +1267,9 @@ class GeolRouteMapperAPI:
     # ------------------------------------------------------------------
     # Print layout
     # ------------------------------------------------------------------
-    def _print_plan(self, dock, paper, landscape, scale, dem, extent, crs, overlap_ratio=print_layout.OVERLAP_RATIO):
+    def _print_plan(
+        self, dock, paper, landscape, scale, dem, extent, crs, overlap_ratio=print_layout.OVERLAP_RATIO, panel=0.0
+    ):
         """``(plan dict, area, scale)``; the same arithmetic as the Tab 3 label."""
         if paper not in print_layout.PAPERS:
             raise ValueError(f"paper は {list(print_layout.PAPERS)} のどれかです。")
@@ -1283,7 +1290,7 @@ class GeolRouteMapperAPI:
             raise ValueError("印刷する範囲を決められません。dem か extent を渡してください。")
         (x0, y0, x1, y1), metre_crs = area
         rows, cols = print_layout.plan_pages(
-            x1 - x0, y1 - y0, scale, paper, bool(landscape), overlap_ratio=overlap_ratio
+            x1 - x0, y1 - y0, scale, paper, bool(landscape), overlap_ratio=overlap_ratio, panel=panel
         )
         plan = {
             "paper": paper,
@@ -1311,9 +1318,12 @@ class GeolRouteMapperAPI:
         extent=None,
         crs=None,
         overlap_ratio=print_layout.OVERLAP_RATIO,
+        title=None,
+        legend=None,
     ):
+        panel = map_legend.panel_width(QgsProject.instance(), None, title, legend)
         plan, _, _ = self._print_plan(
-            self._dock(), paper, landscape, scale, dem, extent, crs, overlap_ratio
+            self._dock(), paper, landscape, scale, dem, extent, crs, overlap_ratio, panel
         )
         return plan
 
@@ -1332,11 +1342,15 @@ class GeolRouteMapperAPI:
         overlap_ratio=print_layout.OVERLAP_RATIO,
         declination_west_deg=None,
         name=None,
+        title=None,
+        subtitle=None,
+        legend=None,
     ):
         picked = self._picked_layers(layers)
         dock = self._dock()
+        panel = map_legend.panel_width(QgsProject.instance(), picked, title, legend)
         plan, area, scale = self._print_plan(
-            dock, paper, landscape, scale, dem, extent, crs, overlap_ratio
+            dock, paper, landscape, scale, dem, extent, crs, overlap_ratio, panel
         )
         west = dock.st_declination.value() if declination_west_deg is None else float(declination_west_deg)
         if not -90.0 <= west <= 90.0:
@@ -1356,6 +1370,9 @@ class GeolRouteMapperAPI:
             layers=picked,
             overlap_ratio=plan["overlap_ratio"],
             declination_west_deg=west,
+            title=title,
+            subtitle=subtitle,
+            legend=legend,
         )
         if open_designer:
             dock.iface.openLayoutDesigner(layout)

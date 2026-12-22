@@ -15,10 +15,10 @@ import test_api_operations as ops  # noqa: E402  (starts QGIS)
 from test_api_operations import ApiTestCase, no_dialogs  # noqa: E402
 import fold_synth as fs  # noqa: E402
 
-from qgis.core import QgsRasterLayer, QgsVectorLayer  # noqa: E402
+from qgis.core import QgsLayoutItemLabel, QgsLayoutItemMap, QgsRasterLayer, QgsVectorLayer  # noqa: E402
 from qgis.PyQt.QtWidgets import QApplication  # noqa: E402
 
-from geol_route_mapper.core import composition, surface_cutting, trial_groups  # noqa: E402
+from geol_route_mapper.core import map_legend, composition, surface_cutting, trial_groups  # noqa: E402
 from geol_route_mapper.core.structure_modeler import extract_stratum_contours_and_boundary  # noqa: E402
 from geol_route_mapper.core.trials import load_trial_json, next_trial_index  # noqa: E402
 
@@ -121,6 +121,37 @@ class TestUnconformityResult(CompositionCase):
         self.assertEqual(record["dem"]["size_px"], [50, 50])
         self.assertEqual(sorted(c["target"] for c in record["cuts"]), ["P/Q", "Q/R", "Y1/Y2"])
         self.assertEqual(record["executed_by"], "api")
+
+    def test_unit_polygons_lie_under_the_lines_and_report_their_area(self):
+        names = self.names_in("Composite_01")
+        self.assertEqual(names[-1], "Geology_Polygons_Composite_01")
+        layer = self.layer_named("Geology_Polygons_Composite_01")
+        labels = [u["label"] for u in self.result["units"]]
+        self.assertEqual(labels, ["Y1", "Y2", "P", "Q", "R"][: len(labels)])
+        total = sum(f.geometry().area() for f in layer.getFeatures())
+        self.assertAlmostEqual(total, sum(u["area_m2"] for u in self.result["units"]), delta=total * 0.01)
+        wave = self.layer_named("Geologic_Boundary_U_Composite_01").renderer().symbol().symbolLayer(0)
+        self.assertEqual(wave.layerType(), "GeometryGenerator")
+
+    def test_the_print_layout_gets_a_legend_beside_a_narrower_map(self):
+        plain = self.assert_ok(self.api.plan_print_layout(scale=10000, dem="FoldDEM", legend=False))
+        made = self.assert_ok(self.api.create_print_layout(scale=10000, dem="FoldDEM", title="Test map"))
+        layout = self.project.layoutManager().layoutByName(made["layout_name"])
+        self.addCleanup(self.project.layoutManager().removeLayout, layout)
+        texts = [i.text() for i in layout.items() if isinstance(i, QgsLayoutItemLabel)]
+        for text in ("Test map", "Y1", "不整合", "地層（上が新しい）", "縮尺 1:10,000"):
+            self.assertIn(text, texts)
+        maps = [i for i in layout.items() if isinstance(i, QgsLayoutItemMap)]
+        self.assertEqual(maps[0].sizeWithUnits().width(), 210.0 - 36.0 - map_legend.PANEL_MM)
+        self.assertGreaterEqual(made["pages"], plain["pages"])
+
+    def test_polygons_can_be_left_out(self):
+        with no_dialogs():
+            result = self.assert_ok(self.api.run_stratigraphy_model(
+                dem="FoldDEM", smoothness="local", polygons=False, save_json=False
+            ))
+        self.addCleanup(trial_groups.remove_trial, self.project.layerTreeRoot().findGroup(result["group_name"]))
+        self.assertFalse([n for n in self.names_in(result["group_name"]) if n.startswith("Geology_Polygons")])
 
     def test_no_line_is_drawn_where_a_surface_is_cut(self):
         case = self.case

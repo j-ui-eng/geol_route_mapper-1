@@ -28,10 +28,10 @@ def page_size_mm(paper, landscape):
     return (height, width) if landscape else (width, height)
 
 
-def map_size_mm(paper, landscape, margin=MARGIN_MM):
-    """Size of the map frame on one page."""
+def map_size_mm(paper, landscape, margin=MARGIN_MM, panel=0.0):
+    """Size of the map frame on one page; ``panel`` mm are kept free at the right."""
     width, height = page_size_mm(paper, landscape)
-    return width - 2 * margin, height - 2 * margin
+    return width - 2 * margin - panel, height - 2 * margin
 
 
 def check_overlap_ratio(ratio):
@@ -45,14 +45,14 @@ def check_overlap_ratio(ratio):
     return value
 
 
-def tile_steps_m(scale, paper, landscape, margin=MARGIN_MM, overlap_ratio=OVERLAP_RATIO):
+def tile_steps_m(scale, paper, landscape, margin=MARGIN_MM, overlap_ratio=OVERLAP_RATIO, panel=0.0):
     """``(tile_w, tile_h, step_w, step_h)``: ground size of a page and the shift to the next.
 
     The shared strip is ``overlap_ratio`` of the page's own width and height, so every
     paper size and orientation overlaps by the same share.
     """
     ratio = check_overlap_ratio(overlap_ratio)
-    map_w, map_h = map_size_mm(paper, landscape, margin)
+    map_w, map_h = map_size_mm(paper, landscape, margin, panel)
     tile_w, tile_h = map_w / 1000.0 * scale, map_h / 1000.0 * scale
     return tile_w, tile_h, tile_w * (1.0 - ratio), tile_h * (1.0 - ratio)
 
@@ -64,7 +64,7 @@ def _count(total, tile, step):
 
 
 def plan_pages(
-    width_m, height_m, scale, paper="A4", landscape=False, margin=MARGIN_MM, overlap_ratio=OVERLAP_RATIO
+    width_m, height_m, scale, paper="A4", landscape=False, margin=MARGIN_MM, overlap_ratio=OVERLAP_RATIO, panel=0.0
 ):
     """How many pages cover a ground area of ``width_m`` x ``height_m``.
 
@@ -73,12 +73,12 @@ def plan_pages(
     """
     if width_m <= 0 or height_m <= 0:
         raise ValueError("対象範囲の大きさが 0 です。")
-    tile_w, tile_h, step_w, step_h = tile_steps_m(scale, paper, landscape, margin, overlap_ratio)
+    tile_w, tile_h, step_w, step_h = tile_steps_m(scale, paper, landscape, margin, overlap_ratio, panel)
     return _count(height_m, tile_h, step_h), _count(width_m, tile_w, step_w)
 
 
 def page_extents(
-    extent, scale, paper="A4", landscape=False, margin=MARGIN_MM, overlap_ratio=OVERLAP_RATIO
+    extent, scale, paper="A4", landscape=False, margin=MARGIN_MM, overlap_ratio=OVERLAP_RATIO, panel=0.0
 ):
     """Ground rectangle of every page, row by row from the top left.
 
@@ -92,8 +92,8 @@ def page_extents(
         list: ``[(row, col, (xmin, ymin, xmax, ymax)), ...]`` with 1-based row/col.
     """
     xmin, ymin, xmax, ymax = extent
-    rows, cols = plan_pages(xmax - xmin, ymax - ymin, scale, paper, landscape, margin, overlap_ratio)
-    tile_w, tile_h, step_w, step_h = tile_steps_m(scale, paper, landscape, margin, overlap_ratio)
+    rows, cols = plan_pages(xmax - xmin, ymax - ymin, scale, paper, landscape, margin, overlap_ratio, panel)
+    tile_w, tile_h, step_w, step_h = tile_steps_m(scale, paper, landscape, margin, overlap_ratio, panel)
     pages = []
     for row in range(rows):
         for col in range(cols):
@@ -197,6 +197,9 @@ def create_print_layout(
     layers=None,
     overlap_ratio=OVERLAP_RATIO,
     declination_west_deg=0.0,
+    title=None,
+    subtitle=None,
+    legend=None,
 ):
     """Build a layout with one page per tile and register it in the project.
 
@@ -215,6 +218,9 @@ def create_print_layout(
         overlap_ratio (float): Share of the page shared with its neighbour, 0 to 0.25.
         declination_west_deg (float): Magnetic declination (west positive) for the
             north mark of every page.
+        title, subtitle (str, optional): Title block in a panel right of the map.
+        legend (bool, optional): Geological legend in that panel; ``None`` adds it when unit
+            polygons are drawn. The panel narrows the map frame, never the scale.
 
     Returns:
         QgsPrintLayout: The registered layout.
@@ -222,11 +228,16 @@ def create_print_layout(
     from qgis.core import QgsLayoutItemMap, QgsLayoutItemPage, QgsLayoutSize, QgsPrintLayout, QgsRectangle
     from qgis.core import QgsUnitTypes
 
+    from . import map_legend
+
     if layers is not None and not layers:
         raise ValueError("印刷するレイヤが 1 つも指定されていません。")
     if not crs.isValid() or crs.isGeographic():
         raise ValueError("印刷レイアウトには、メートル単位の投影座標系が必要です。")
-    pages = page_extents(extent, scale, paper, landscape, overlap_ratio=overlap_ratio)
+    panel = map_legend.panel_width(project, layers, title, legend)
+    with_legend = map_legend.has_geology(project, layers) if legend is None else bool(legend)
+    entries = map_legend.legend_entries(project, layers) if with_legend else None
+    pages = page_extents(extent, scale, paper, landscape, overlap_ratio=overlap_ratio, panel=panel)
     page_w, page_h = page_size_mm(paper, landscape)
     fixed_layers = None if layers is None else layer_select.order_like_tree(project, layers)
     layout = QgsPrintLayout(project)
@@ -242,7 +253,7 @@ def create_print_layout(
     interval = graticule.choose_page_intervals(pages[0][2], crs)  # one step for every page
     for index, (row, col, rect) in enumerate(pages):
         map_item = QgsLayoutItemMap(layout)
-        _place(layout, map_item, index, MARGIN_MM, MARGIN_MM, *map_size_mm(paper, landscape))
+        _place(layout, map_item, index, MARGIN_MM, MARGIN_MM, *map_size_mm(paper, landscape, panel=panel))
         map_item.setCrs(crs)
         map_item.setExtent(QgsRectangle(*rect))
         map_item.setScale(float(scale))
@@ -252,7 +263,11 @@ def create_print_layout(
         _style_map_frame(map_item)
         graticule.add_graticule(map_item, *interval)
         label = page_label(index + 1, len(pages), row, col)
-        _add_page_furniture(layout, map_item, index, rect, crs, (page_w, page_h), scale, label, declination_west_deg)
+        _add_page_furniture(
+            layout, map_item, index, rect, crs, (page_w, page_h), scale, label, declination_west_deg, panel
+        )
+        if panel:
+            map_legend.add_panel(layout, index, (page_w, page_h), MARGIN_MM, title, subtitle, int(scale), entries)
         _add_neighbour_guides(layout, index, (page_w, page_h), neighbour_texts(row, col, rows, cols))
     project.layoutManager().addLayout(layout)
     return layout
@@ -285,7 +300,7 @@ def _style_map_frame(map_item):
     map_item.setFrameStrokeColor(QColor("#666666"))
 
 
-def _add_page_furniture(layout, map_item, index, rect, crs, page_size, scale, label_text, declination):
+def _add_page_furniture(layout, map_item, index, rect, crs, page_size, scale, label_text, declination, panel=0.0):
     """Page number, scale bar and north mark of one page."""
     from qgis.core import QgsLayoutItemLabel, QgsLayoutItemPicture, QgsLayoutItemScaleBar, QgsUnitTypes
     from qgis.PyQt.QtCore import Qt
@@ -294,7 +309,7 @@ def _add_page_furniture(layout, map_item, index, rect, crs, page_size, scale, la
     from .azimuth import grid_convergence
 
     page_w, page_h = page_size
-    map_w, map_h = page_w - 2 * MARGIN_MM, page_h - 2 * MARGIN_MM
+    map_w, map_h = page_w - 2 * MARGIN_MM - panel, page_h - 2 * MARGIN_MM
     label = QgsLayoutItemLabel(layout)
     label.setText(f"{label_text}    1:{scale:,}")
     label.setFont(QFont("Yu Gothic", 8))

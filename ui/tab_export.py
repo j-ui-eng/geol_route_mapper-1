@@ -26,7 +26,7 @@ from qgis.core import (
     QgsCoordinateReferenceSystem,
     QgsProject,
 )
-from ..core import layer_select, north_mark, print_layout, trial_groups
+from ..core import layer_select, map_legend, north_mark, print_layout, trial_groups
 from ..core.exporter import (
     export_layers_to_vector,
     export_to_mbtiles,
@@ -158,6 +158,8 @@ class ExportTabMixin:
         """Summary line, road credit note, vector note and the run button."""
         if not hasattr(self, "ex_run_btn"):
             return
+        if hasattr(self, "pr_count_label"):
+            self._refresh_page_label()
         layers = self._export_layers()
         vectors = sum(1 for l in layers if layer_select.kind_of(l) == "vector")
         other = len(layers) - vectors
@@ -373,8 +375,9 @@ class ExportTabMixin:
         if area is None or scale is None:
             return None
         (x0, y0, x1, y1), _ = area
+        panel = map_legend.panel_width(QgsProject.instance(), self._export_layers())
         return print_layout.plan_pages(
-            x1 - x0, y1 - y0, scale, self.pr_paper.currentText(), self.pr_orientation.currentData()
+            x1 - x0, y1 - y0, scale, self.pr_paper.currentText(), self.pr_orientation.currentData(), panel=panel
         )
 
     def _update_decl_label(self, *_):
@@ -383,6 +386,12 @@ class ExportTabMixin:
     def _update_print_count(self, *_):
         if not hasattr(self, "ex_run_btn"):
             return
+        plan = self._refresh_page_label()
+        self._update_decl_label()
+        self.ex_run_btn.setEnabled(self._current_format() != "print" or plan is not None)
+
+    def _refresh_page_label(self):
+        """Show the planned page count (ticked polygons narrow the map); returns the plan or None."""
         try:
             plan = self._print_plan()
         except Exception:  # no usable range yet (no DEM, odd CRS): only the label is affected
@@ -390,8 +399,7 @@ class ExportTabMixin:
         self.pr_count_label.setText(
             "予定: 範囲または縮尺を確認してください" if plan is None else print_layout.plan_text(*plan)
         )
-        self._update_decl_label()
-        self.ex_run_btn.setEnabled(self._current_format() != "print" or plan is not None)
+        return plan
 
     def _confirm_many_pages(self, plan):
         QApplication.restoreOverrideCursor()
