@@ -58,6 +58,18 @@ def _remove_band(holder):
             pass
 
 
+def _band_remover(holder):
+    """A ``destroyed`` slot that holds ``holder`` only, not the widget.
+
+    A plain closure: a lambda with a keyword-only default raised TypeError on the Linux CI.
+    """
+
+    def _cleanup(*_args):
+        _remove_band(holder)
+
+    return _cleanup
+
+
 class RangeSelector(QWidget):
     """``extent`` is ``(QgsRectangle, crs authid)``, or None for the whole DEM.
 
@@ -79,7 +91,7 @@ class RangeSelector(QWidget):
         self.extent = None
         self.polygon = None
         self._frame = {}  # canvas and band; also used when this widget is destroyed
-        self.destroyed.connect(lambda *_, h=self._frame: _remove_band(h))
+        self.destroyed.connect(_band_remover(self._frame))
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)

@@ -4,7 +4,7 @@
 import os
 import sys
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_coordinates_and_trials as coords  # noqa: E402  (starts QGIS)
@@ -273,6 +273,19 @@ class TestPolygonTool(unittest.TestCase):
         self.assertEqual(tool.points, [])
         self.assertEqual(cancelled, [True, True])
         self.assertEqual(got, [])
+
+
+class TestSelectorDestroyed(unittest.TestCase):
+    def test_destroying_the_widget_raises_nothing(self):
+        from qgis.PyQt import sip
+
+        from geol_route_mapper.ui.range_selector import RangeSelector
+
+        errors = []
+        widget = RangeSelector("range", MagicMock(), lambda: None)
+        with patch.object(sys, "excepthook", lambda kind, value, _: errors.append(f"{kind.__name__}: {value}")):
+            sip.delete(widget)
+        self.assertEqual(errors, [])
 
 
 if __name__ == "__main__":
