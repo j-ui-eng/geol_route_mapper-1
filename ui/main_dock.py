@@ -109,7 +109,14 @@ class GeolRouteMapperDockWidget(
         project.layersRemoved.connect(self._on_layer_tree_changed)
         project.cleared.connect(self._on_layer_tree_changed)
 
+    def hideEvent(self, event):
+        """Stop drawing a range when the panel is closed (not when QGIS is minimised)."""
+        if not event.spontaneous():
+            self._finish_rect_pick()
+        super().hideEvent(event)
+
     def _on_tab_changed(self, index):
+        self._finish_rect_pick()
         if index == 2:  # always show the project's current layers on the output tab
             self._refresh_export_list()
 

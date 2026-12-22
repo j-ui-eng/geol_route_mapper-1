@@ -60,11 +60,15 @@ class RectangleTool(QgsMapTool):
 class PolygonTool(QgsMapTool):
     """Click vertices, double-click to finish: emit ``selected(QgsGeometry)`` in canvas CRS.
 
-    At least three vertices enclosing an area are needed; fewer are ignored and drawing
-    goes on. Right click or Esc clears the drawing and emits ``cancelled()``.
+    Vertices closer than ``SNAP_PIXELS`` count as one. A shape that cannot be used emits
+    ``rejected(message)``: with fewer than three vertices drawing goes on, a crossing or
+    flat polygon is cleared. Right click or Esc clears the drawing and emits ``cancelled()``.
     """
 
+    SNAP_PIXELS = 3
+
     selected = pyqtSignal(object)
+    rejected = pyqtSignal(str)
     cancelled = pyqtSignal()
 
     def __init__(self, canvas):
@@ -89,11 +93,28 @@ class PolygonTool(QgsMapTool):
         for index, point in enumerate(points):
             self.band.addPoint(point, index == len(points) - 1)
 
+    def _vertices(self, tolerance):
+        """The clicked points without repeats (double-click, closing on the first point)."""
+        vertices = []
+        for point in self.points:
+            if not vertices or point.distance(vertices[-1]) > tolerance:
+                vertices.append(point)
+        if len(vertices) > 1 and vertices[-1].distance(vertices[0]) <= tolerance:
+            vertices.pop()
+        return vertices
+
     def _finish(self):
-        if len(self.points) < 3:
+        tolerance = self.SNAP_PIXELS * self.canvas().mapUnitsPerPixel()
+        vertices = self._vertices(tolerance)
+        if len(vertices) < 3:
+            self.rejected.emit("多角形には3点以上が必要です。続けてクリックしてください。")
             return
-        geometry = QgsGeometry.fromPolygonXY([self.points + [self.points[0]]])
-        if geometry.isEmpty() or geometry.area() <= 0:
+        geometry = QgsGeometry.fromPolygonXY([vertices + [vertices[0]]])
+        if geometry.area() <= tolerance * tolerance or not geometry.isGeosValid():
+            self.clear()
+            self.rejected.emit(
+                "辺が交差しているか、面積がほぼ無い多角形は使えません。描き直してください。"
+            )
             return
         self.selected.emit(geometry)
 

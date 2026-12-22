@@ -2,6 +2,7 @@
 """Choose a processing rectangle: drag on the map, draw a polygon, use the map view, or the whole DEM."""
 
 from qgis.core import (
+    Qgis,
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
     QgsDistanceArea,
@@ -14,12 +15,20 @@ from qgis.core import (
 from qgis.gui import QgsMapCanvas, QgsRubberBand
 from qgis.PyQt.QtCore import Qt, pyqtSignal
 from qgis.PyQt.QtGui import QColor
-from qgis.PyQt.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from qgis.PyQt.QtWidgets import (
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
-from ..core.utils import crs_text
+from ..core.utils import LOG_TAG, crs_text, notify_user
 from .map_tools import PolygonTool, RectangleTool
 
 WHOLE_DEM_TEXT = "DEM 全体（広い場合は範囲を絞ると高速です）"
+POLYGON_NOTE = "外接四角形で処理（多角形外も出力対象）"
 FRAME_COLOUR = QColor(120, 120, 120, 200)
 
 
@@ -58,6 +67,7 @@ class RangeSelector(QWidget):
 
     pickRequested = pyqtSignal(object)
     polygonPickRequested = pyqtSignal(object)
+    pickCancelRequested = pyqtSignal()
     changed = pyqtSignal()
 
     def __init__(self, title, iface, crs_provider, parent=None):
@@ -73,23 +83,38 @@ class RangeSelector(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        row = QHBoxLayout()
-        for text, slot in (
-            ("地図で指定", lambda: self.pickRequested.emit(self)),
-            ("今の表示範囲", self.use_canvas_extent),
-            ("全体", lambda: self.set_extent(None)),
-            ("多角形で指定", lambda: self.polygonPickRequested.emit(self)),
-        ):
-            button = QPushButton(text, self)
-            button.clicked.connect(slot)
-            row.addWidget(button)
-        layout.addLayout(row)
+        layout.addLayout(self._make_buttons())
         self.extra_row = QHBoxLayout()
         layout.addLayout(self.extra_row)
         self.label = QLabel(self)
         self.label.setWordWrap(True)
         layout.addWidget(self.label)
         self._show_state()
+
+    def _make_buttons(self):
+        """The four range buttons in two rows, so that they fit a narrow dock."""
+        grid = QGridLayout()
+        for index, (text, slot) in enumerate(
+            (
+                ("地図で指定", lambda: self.pickRequested.emit(self)),
+                ("今の表示範囲", self._pick_canvas_extent),
+                ("全体", self._pick_whole),
+                ("多角形で指定", lambda: self.polygonPickRequested.emit(self)),
+            )
+        ):
+            button = QPushButton(text, self)
+            button.clicked.connect(slot)
+            grid.addWidget(button, index // 2, index % 2)
+        button.setToolTip(f"クリックで頂点を打ち、ダブルクリックで確定します。{POLYGON_NOTE}。")
+        return grid
+
+    def _pick_canvas_extent(self):
+        self.pickCancelRequested.emit()
+        self.use_canvas_extent()
+
+    def _pick_whole(self):
+        self.pickCancelRequested.emit()
+        self.set_extent(None)
 
     def use_canvas_extent(self):
         canvas = self.iface.mapCanvas()
@@ -113,8 +138,9 @@ class RangeSelector(QWidget):
             self.label.setText(f"{self.base_title}: {done}")
             return
         east_west, north_south = extent_size_km(self.extent)
+        note = f"\n{POLYGON_NOTE}" if self.polygon is not None else ""
         self.label.setText(
-            f"{self.base_title}: {done}（約 {east_west:.1f} km × {north_south:.1f} km）"
+            f"{self.base_title}: {done}（約 {east_west:.1f} km × {north_south:.1f} km）{note}"
         )
 
     # -- the dotted frame on the map ---------------------------------------
@@ -198,6 +224,7 @@ class RectanglePickMixin:
         )
         selector.pickRequested.connect(self._start_rect_pick)
         selector.polygonPickRequested.connect(self._start_polygon_pick)
+        selector.pickCancelRequested.connect(self._finish_rect_pick)
         dem_combo.layerChanged.connect(
             lambda *_: selector.set_extent(selector.extent, selector.polygon)
         )
@@ -225,6 +252,7 @@ class RectanglePickMixin:
             return
         canvas = self.iface.mapCanvas()
         tool.clear()
+        canvas.scene().removeItem(tool.band)
         if canvas.mapTool() == tool:
             if self._rect_prev_tool is not None:
                 canvas.setMapTool(self._rect_prev_tool)
@@ -240,7 +268,20 @@ class RectanglePickMixin:
         self._rect_tool = PolygonTool(canvas)
         self._rect_tool.selected.connect(self._on_polygon_selected)
         self._rect_tool.cancelled.connect(self._finish_polygon_pick)
+        self._rect_tool.rejected.connect(self._warn_polygon)
+        self._rect_tool.deactivated.connect(
+            lambda tool=self._rect_tool: self._drop_replaced_tool(tool)
+        )
         canvas.setMapTool(self._rect_tool)
+
+    def _drop_replaced_tool(self, tool):
+        """Forget ``tool`` when another map tool (pan, zoom, ...) takes its place."""
+        if self._rect_tool is tool:
+            self._rect_tool = None
+            self.iface.mapCanvas().scene().removeItem(tool.band)
+
+    def _warn_polygon(self, message):
+        notify_user(self.iface, LOG_TAG, message, level=Qgis.Warning)
 
     def _on_polygon_selected(self, geometry):
         crs = self.iface.mapCanvas().mapSettings().destinationCrs()
