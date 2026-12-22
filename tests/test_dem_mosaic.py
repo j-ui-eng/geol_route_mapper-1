@@ -155,6 +155,18 @@ class TestMosaicInputs(unittest.TestCase):
         mosaic_dems(fine, [coarse], self._out())
         self.assertAlmostEqual(_bounds(self._out())[4], 5.0)
 
+    def test_rotated_dem_is_not_cut_off(self):
+        west = self._path("west", -44000, 28500, 10, 100, 900)
+        turned = self._fill(os.path.join(self.tmp, "turned.tif"), 500.0)
+        ds = gdal.Open(turned, gdal.GA_Update)
+        ds.SetGeoTransform((-43000, 8, 6, 28500, 6, -8))  # 10 m cells, rotated
+        ds = None
+        mosaic_dems(west, [turned], self._out())
+        _, ymin, xmax, ymax, _ = _bounds(self._out())
+        self.assertGreaterEqual(xmax, -43000 + 800 + 600)
+        self.assertGreaterEqual(ymax, 28500 + 600)
+        self.assertLessEqual(ymin, 28500 - 800)
+
     def test_dems_far_apart_are_refused_before_writing(self):
         west = self._path("west", -44000, 28500, 10, 100, 900)
         far = self._path("far", 56000, 128500, 10, 100, 900)

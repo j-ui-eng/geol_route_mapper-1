@@ -165,8 +165,9 @@ def _read_grid(path):
 def _bounds_in(grid, target_wkt):
     """``(xmin, ymin, xmax, ymax)`` of the ``_read_grid`` result in ``target_wkt``."""
     gt, cols, rows, wkt = grid
-    xs = (gt[0], gt[0] + gt[1] * cols)
-    ys = (gt[3], gt[3] + gt[5] * rows)
+    corners = [(col, row) for col in (0, cols) for row in (0, rows)]  # all four: may be rotated
+    xs = [gt[0] + gt[1] * col + gt[2] * row for col, row in corners]
+    ys = [gt[3] + gt[4] * col + gt[5] * row for col, row in corners]
     bounds = (min(xs), min(ys), max(xs), max(ys))
     source, target = _srs(wkt), _srs(target_wkt)
     if source.IsSame(target):
@@ -174,12 +175,18 @@ def _bounds_in(grid, target_wkt):
     return osr.CoordinateTransformation(source, target).TransformBounds(*bounds, 21)
 
 
+def _cell_size(geotransform):
+    """``(width, height)`` of one cell, also for a rotated grid."""
+    gt = geotransform
+    return math.hypot(gt[1], gt[4]), math.hypot(gt[2], gt[5])
+
+
 def _mosaic_bounds(grids, bounds):
     """Output bounds on the first grid's cells: all ``grids``, limited to ``bounds``."""
-    gt, _, rows, wkt = grids[0]
-    cell_x, cell_y = abs(gt[1]), abs(gt[5])
-    origin_x, origin_y = gt[0], gt[3] + gt[5] * rows  # lower-left corner
+    gt, wkt = grids[0][0], grids[0][3]
+    cell_x, cell_y = _cell_size(gt)
     boxes = [_bounds_in(grid, wkt) for grid in grids]
+    origin_x, origin_y = boxes[0][:2]  # lower-left corner of the main DEM
     xmin = min(box[0] for box in boxes)
     ymin = min(box[1] for box in boxes)
     xmax = max(box[2] for box in boxes)
@@ -273,7 +280,7 @@ def mosaic_dems(main_path, extra_paths, output_path, bounds=None):
 
     grids = [_read_grid(path) for path in [main_path, *others]]
     gt, wkt = grids[0][0], grids[0][3]
-    cell_x, cell_y = abs(gt[1]), abs(gt[5])
+    cell_x, cell_y = _cell_size(gt)
     output_bounds = _mosaic_bounds(grids, bounds)
     _check_size(output_bounds, cell_x, cell_y)
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
