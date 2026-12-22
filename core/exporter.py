@@ -4,13 +4,10 @@
 import os
 
 import processing
-from qgis.PyQt.QtCore import QVariant
 from qgis.core import (
-    Qgis,
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
     QgsFeature,
-    QgsField,
     QgsProject,
     QgsReferencedRectangle,
     QgsVectorFileWriter,
@@ -20,27 +17,9 @@ from qgis.core import (
 
 from . import layer_select
 from .roads import credit_of
-from .utils import log_error, log_info, resolve_algorithm_id
+from .utils import log_error, log_info, make_field, resolve_algorithm_id
 
-# QGIS 3.38+ expects QMetaType.Type for QgsField; older versions need QVariant.Type.
-_USE_QMETATYPE = Qgis.versionInt() >= 33800
-
-
-def _make_field(name, kind, length=0):
-    """Create a ``QgsField`` without the QVariant deprecation warning (QGIS 3.38+).
-
-    Args:
-        name (str): Field name.
-        kind (str): ``"string"`` or ``"double"``.
-        length (int): Field length (0 for default).
-    """
-    if _USE_QMETATYPE:
-        from qgis.PyQt.QtCore import QMetaType
-
-        type_id = {"string": QMetaType.Type.QString, "double": QMetaType.Type.Double}[kind]
-    else:
-        type_id = {"string": QVariant.String, "double": QVariant.Double}[kind]
-    return QgsField(name, type_id, len=length) if length else QgsField(name, type_id)
+_make_field = make_field  # the tests and the older name
 
 
 def _sanitize_filename(name):

@@ -10,12 +10,14 @@ import traceback
 import uuid
 import processing
 from osgeo import gdal
+from qgis.PyQt.QtCore import QVariant
 from qgis.core import (
     Qgis,
     QgsApplication,
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
     QgsDistanceArea,
+    QgsField,
     QgsMessageLog,
     QgsPointXY,
     QgsProject,
@@ -188,3 +190,24 @@ def ensure_projected_dem(dem_layer, output_dir=None, iface=None):
     if not out_layer.isValid():
         raise RuntimeError(f"Failed to load reprojected DEM from {result['OUTPUT']}")
     return out_layer
+
+
+# QGIS 3.38+ expects QMetaType.Type for QgsField; older versions need QVariant.Type.
+_USE_QMETATYPE = Qgis.versionInt() >= 33800
+
+
+def make_field(name, kind, length=0):
+    """Create a ``QgsField`` without the QVariant deprecation warning (QGIS 3.38+).
+
+    Args:
+        name (str): Field name.
+        kind (str): ``"string"`` or ``"double"``.
+        length (int): Field length (0 for default).
+    """
+    if _USE_QMETATYPE:
+        from qgis.PyQt.QtCore import QMetaType
+
+        type_id = {"string": QMetaType.Type.QString, "double": QMetaType.Type.Double}[kind]
+    else:
+        type_id = {"string": QVariant.String, "double": QVariant.Double}[kind]
+    return QgsField(name, type_id, len=length) if length else QgsField(name, type_id)

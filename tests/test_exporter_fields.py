@@ -19,7 +19,7 @@ if os.path.isdir(_PROCESSING_PATH) and _PROCESSING_PATH not in sys.path:
 from qgis.PyQt.QtCore import QVariant  # noqa: E402
 from qgis.core import QgsApplication, QgsVectorLayer  # noqa: E402
 
-from geol_route_mapper.core import exporter  # noqa: E402
+from geol_route_mapper.core import exporter, outcrop_points, utils  # noqa: E402
 
 
 class ExporterFieldTest(unittest.TestCase):
@@ -40,6 +40,26 @@ class ExporterFieldTest(unittest.TestCase):
         self.assertEqual(text.length(), 16)
         self.assertEqual(text.type(), QVariant.String)
         self.assertEqual(number.type(), QVariant.Double)
+
+    def test_make_field_uses_qmetatype_on_new_qgis(self):
+        from qgis.core import Qgis
+
+        field = utils.make_field("symbol_strike", "double")
+        self.assertEqual(field.type(), QVariant.Double)
+        self.assertEqual(utils._USE_QMETATYPE, Qgis.versionInt() >= 33800)
+        self.assertIs(exporter._make_field, utils.make_field)
+
+    def test_input_layer_style_emits_no_deprecation(self):
+        layer = QgsVectorLayer(
+            "Point?crs=EPSG:32654&field=strike:double&field=dip:double&field=kind:string&field=label:string",
+            "readings",
+            "memory",
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            outcrop_points.style_input_layer(layer)
+        self.assertGreaterEqual(layer.fields().indexFromName("symbol_strike"), 0)
+        self.assertEqual(layer.fields().field("symbol_strike").type(), QVariant.Double)
 
     def test_clone_with_style_attributes_emits_no_deprecation(self):
         layer = QgsVectorLayer("LineString?crs=EPSG:32654&field=id:integer", "l", "memory")
