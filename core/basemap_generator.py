@@ -4,7 +4,9 @@
 The style is pale grey, for a black-and-white print that is written on by hand.
 """
 
+import gc
 import os
+import shutil
 import tempfile
 import time
 from dataclasses import dataclass
@@ -195,9 +197,18 @@ def _run_contour(dem_path, interval, field_name, out_path, tolerance=0.0):
     stored statistics (``with_exact_range`` replaces them), so a stale ``.aux.xml``
     cannot drop contours.
     """
-    source = gdal.Open(with_exact_range(dem_path))
+    vrt = with_exact_range(dem_path)
+    try:
+        return _contour_from_vrt(vrt, interval, field_name, out_path, tolerance)
+    finally:  # the VRT is only an input of this run
+        shutil.rmtree(os.path.dirname(vrt), ignore_errors=True)
+
+
+def _contour_from_vrt(vrt_path, interval, field_name, out_path, tolerance):
+    """The contour run of ``_run_contour`` on the exact-range VRT ``vrt_path``."""
+    source = gdal.Open(vrt_path)
     if source is None:
-        raise RuntimeError(f"DEM を読めません: {dem_path}")
+        raise RuntimeError(f"DEM を読めません: {vrt_path}")
     band = source.GetRasterBand(1)
     srs = osr.SpatialReference()
     if source.GetProjection():
@@ -299,9 +310,14 @@ def create_basemap_groups(contour_layer, road_layer=None, project=None):
     """
     proj = project or QgsProject.instance()
     root = proj.layerTreeRoot()
+    group_shown, layer_shown = None, {}
     for name in (BASEMAP_GROUP_NAME,) + LEGACY_BASEMAP_GROUP_NAMES:
         existing = root.findGroup(name)
         if existing is not None:
+            if group_shown is None:  # the person's choice survives a new run
+                group_shown = existing.itemVisibilityChecked()
+            for node in existing.findLayers():
+                layer_shown.setdefault(node.name(), node.itemVisibilityChecked())
             proj.removeMapLayers([node.layerId() for node in existing.findLayers()])
             root.removeChildNode(existing)
 
@@ -311,7 +327,11 @@ def create_basemap_groups(contour_layer, road_layer=None, project=None):
     for layer in (road_layer, contour_layer):
         if layer is not None and layer.isValid():
             proj.addMapLayer(layer, False)
-            group.addLayer(layer)
+            node = group.addLayer(layer)
+            if layer.name() in layer_shown:
+                node.setItemVisibilityChecked(layer_shown[layer.name()])
+    if group_shown is not None:
+        group.setItemVisibilityChecked(group_shown)
     return group
 
 
@@ -355,6 +375,32 @@ class BasemapResult:
     timing: str = ""
 
 
+SCRATCH_PREFIXES = ("geol_contours_", "geol_roads_")
+
+
+def _scratch_folders(layers):
+    """Temporary folders of this plugin that hold the files of ``layers`` (before they are saved)."""
+    temp = os.path.normcase(os.path.realpath(tempfile.gettempdir()))
+    folders = set()
+    for layer in layers:
+        if layer is None:
+            continue
+        folder = os.path.dirname(os.path.realpath(layer.source().split("|")[0]))
+        if (
+            os.path.normcase(os.path.dirname(folder)) == temp
+            and os.path.basename(folder).startswith(SCRATCH_PREFIXES)
+        ):
+            folders.add(folder)
+    return folders
+
+
+def _remove_folders(folders):
+    """Remove ``folders`` once nothing reads them. One that is still locked stays: no error."""
+    gc.collect()
+    for folder in folders:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def generate_basemap(proj_dem, options, folder, iface=None, road_picker=None):
     """Make the basemap layers for a metre-based DEM and register the ``Basemap`` group.
 
@@ -383,12 +429,14 @@ def generate_basemap(proj_dem, options, folder, iface=None, road_picker=None):
             prefer_gsi=options.prefer_gsi,
         )
     clock.lap("道路")
+    scratch = _scratch_folders([contours, roads])
     saved = {
         layer.name(): layer for layer in persist_layers([contours, roads], folder, "basemap")
     }
     contours, roads = (
         None if layer is None else saved.get(layer.name()) for layer in (contours, roads)
     )
+    _remove_folders(scratch)
     create_basemap_groups(contours, road_layer=roads)
     clock.lap("保存と表示")
     log_info(f"Basemap timing: {clock.text()}")

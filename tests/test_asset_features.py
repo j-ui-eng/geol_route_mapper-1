@@ -3,6 +3,7 @@
 
 import math
 import os
+import shutil
 import tempfile
 import unittest
 from ui_patch import patch_ui  # noqa: E402
@@ -126,6 +127,7 @@ class TestImportAndDock(unittest.TestCase):
         if QgsApplication.processingRegistry().providerById("native") is None:
             QgsApplication.processingRegistry().addProvider(QgsNativeAlgorithms())
         cls.tmp = tempfile.mkdtemp(prefix="geol_asset_")
+        cls.addClassCleanup(shutil.rmtree, cls.tmp, ignore_errors=True)
         cls.dem_path = os.path.join(cls.tmp, "dem.tif")
         _create_v_valley_dem(cls.dem_path)
 

@@ -2,6 +2,7 @@
 """Tab 3: one layer list for every format, and drawing only the chosen layers."""
 
 import os
+import shutil
 import sqlite3
 import sys
 import unittest
@@ -270,6 +271,7 @@ class ExportTabTest(LayerFixture):
         from qgis.core import QgsVectorFileWriter
 
         folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
         gpkg = os.path.join(folder, "data.gpkg")
         QgsVectorFileWriter.writeAsVectorFormat(self.red, gpkg, "utf-8", self.red.crs(), "GPKG")
         saved = os.path.join(folder, "p.qgz")

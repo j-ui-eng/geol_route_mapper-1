@@ -3,6 +3,7 @@
 
 import math
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -91,6 +92,7 @@ class TestStructureModeler(unittest.TestCase):
             cls.qgs.initQgis()
         Processing.initialize()
         cls.tmp_dir = tempfile.mkdtemp(prefix="geol_test_")
+        cls.addClassCleanup(shutil.rmtree, cls.tmp_dir, ignore_errors=True)
         cls.dem_path = os.path.join(cls.tmp_dir, "v_valley_dem.tif")
         cls.cell_size = _create_v_valley_dem(cls.dem_path)
 
