@@ -300,6 +300,10 @@ class ExportTabMixin:
             self.pr_scale.addItem(f"1:{value:,}", value)
         self.pr_scale.setCurrentIndex(1)  # 1:5,000
         form.addRow("縮尺:", self.pr_scale)
+        self.pr_title = QLineEdit(page)
+        self.pr_title.setPlaceholderText("空欄なら「地質図」（地層がないときは欄なし）")
+        self.pr_title.setToolTip("地図の右の欄に書くタイトル。地層ポリゴンを含むときは凡例も同じ欄に出ます。")
+        form.addRow("タイトル:", self.pr_title)
         self.pr_count_label = QLabel(page)
         form.addRow(self.pr_count_label)
         self.pr_decl_label = QLabel(page)
@@ -314,6 +318,7 @@ class ExportTabMixin:
         for combo in (self.pr_paper, self.pr_orientation):
             combo.currentIndexChanged.connect(self._update_print_count)
         self.pr_scale.currentTextChanged.connect(self._update_print_count)
+        self.pr_title.textChanged.connect(self._update_print_count)
         self.ex_range.changed.connect(self._update_print_count)
         self.st_declination.valueChanged.connect(self._update_decl_label)
         self.dem_combo.layerChanged.connect(self._update_print_count)
@@ -375,10 +380,13 @@ class ExportTabMixin:
         if area is None or scale is None:
             return None
         (x0, y0, x1, y1), _ = area
-        panel = map_legend.panel_width(QgsProject.instance(), self._export_layers())
+        panel = map_legend.panel_width(QgsProject.instance(), self._export_layers(), self._print_title())
         return print_layout.plan_pages(
             x1 - x0, y1 - y0, scale, self.pr_paper.currentText(), self.pr_orientation.currentData(), panel=panel
         )
+
+    def _print_title(self):
+        return self.pr_title.text().strip() or None
 
     def _update_decl_label(self, *_):
         self.pr_decl_label.setText(f"磁北偏角: {north_mark.declination_phrase(self.st_declination.value())}（Tab 2 の設定）")
@@ -446,6 +454,7 @@ class ExportTabMixin:
                 scale,
                 layers=layers,
                 declination_west_deg=self.st_declination.value(),
+                title=self._print_title(),
             )
             self.iface.openLayoutDesigner(layout)
             notify_user(

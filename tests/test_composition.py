@@ -164,6 +164,20 @@ class TestUnconformityResult(CompositionCase):
         short, long = "Map", "デモ C　褶曲・不整合・断層"
         self.assertGreater(map_legend._text_height(long, 14, 46.0), map_legend._text_height(short, 14, 46.0))
 
+    def test_the_print_tab_puts_its_title_on_the_layout(self):
+        dock = self.dock
+        dock._refresh_export_list()
+        dock._tick_export_layers(lambda item: True)
+        dock.pr_scale.setCurrentText("1:10000")
+        dock.pr_title.setText("Panel title")
+        before = {layout.name() for layout in self.project.layoutManager().printLayouts()}
+        with no_dialogs():
+            dock._on_create_print_layout()
+        made = [l for l in self.project.layoutManager().printLayouts() if l.name() not in before]
+        self.assertEqual(len(made), 1)
+        self.addCleanup(self.project.layoutManager().removeLayout, made[0])
+        self.assertIn("Panel title", [i.text() for i in made[0].items() if isinstance(i, QgsLayoutItemLabel)])
+
     def test_polygons_can_be_left_out(self):
         with no_dialogs():
             result = self.assert_ok(self.api.run_stratigraphy_model(
