@@ -80,7 +80,9 @@ class GeolRouteMapperPlugin:
             self._restore_map_tips()
             if self.dock_widget is not None:
                 self.dock_widget._end_pick()
+                self.dock_widget._finish_rect_pick()
                 self.dock_widget._clear_markers()
+                self.dock_widget._remove_range_frames()
                 self.iface.removeDockWidget(self.dock_widget)
                 self.dock_widget.deleteLater()
                 self.dock_widget = None
