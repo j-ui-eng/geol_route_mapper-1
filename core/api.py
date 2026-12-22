@@ -266,7 +266,7 @@ OPERATIONS = {
             "declination_west_deg": _DECL,
             "save_json": _arg("bool", True, "composition_NN.json を保存する"),
         },
-        "returns": "group_name（Composite_NN）、composition_path、layers（作ったレイヤ名）、contacts（label, relation, blocks, eroded_share=切断された面積の割合, band_share=断層帯の割合, outside_hull_share=露頭の外側（外挿）の割合, valid_pixels）、warnings、executed_by='api'",
+        "returns": "group_name（Composite_NN）、composition_path（json_path も同じ値）、layers（作ったレイヤ名）、contacts（label, relation, blocks, eroded_share=切断された面積の割合, band_share=断層帯の割合, outside_hull_share=露頭の外側（外挿）の割合, valid_pixels）、warnings、executed_by='api'",
         "errors": ["invalid_stratigraphy: plan の errors をそのまま返す（errors 配列）。何も作らない"],
     },
     "reload_composition": {
@@ -315,6 +315,7 @@ OPERATIONS = {
                 "priority は整合・境界なしで 0、不整合・断層で 1〜99（大きいほど後から切る）。隣り合わない D/A も可。「境界なし」は未確認または接していない境界で、線を引かない",
             ),
         },
+        "returns": "get_stratigraphy と同じ。duplicate_priorities（[{priority, contacts}]）と、その内容の warnings",
         "errors": ["invalid_argument: 重複、未登録の層、関係・優先順位・色の不正"],
     },
     "delete_trial": {"summary": "試行のグループを地図から外す（JSON は残る）。", "args": {"trial_name": _arg("str", None, "Trial_NN_<model>")}},
@@ -870,6 +871,8 @@ class GeolRouteMapperAPI:
         declination_west_deg=None,
         save_json=True,
     ):
+        if (lat is None) != (lon is None):
+            raise ValueError("lat と lon は、両方渡すか、両方省いてください。")
         dock = self._dock()
         dem_layer = self._resolve_dem(dem)
         dock.st_radio_planar.setChecked(True)
@@ -881,9 +884,12 @@ class GeolRouteMapperAPI:
             x0, y0 = dock._latlon_to_xy(float(lat), float(lon), working_crs(dem_layer))
         given = (x0, y0, z0, strike_deg, dip_deg)
         if any(value is None for value in given):
+            missing = [name for name, value in zip(("x0", "y0", "z0", "strike_deg", "dip_deg"), given) if value is None]
+            if len(missing) < len(given):  # a partial set must not be replaced by the table in silence
+                raise ValueError(
+                    f"x0・y0・z0・strike_deg・dip_deg は、すべて渡すか、すべて省いてください（不足: {', '.join(missing)}）。"
+                )
             table = dock._planar_reference()
-            if table is None and any(value is not None for value in given):
-                raise ValueError("x0・y0・z0・strike_deg・dip_deg は、すべて渡すか、すべて省いてください。")
             if table is None:
                 raise ModelInputError(
                     "平面の基準にする露頭がありません。",
@@ -904,6 +910,7 @@ class GeolRouteMapperAPI:
             },
             "style": {"boundary_color": "#D32F2F", "contour_color": "#7B1FA2"},
         }
+        get_model("planar").validate(trial_data["params"])
         dock._add_latlon(trial_data)
         dock._add_azimuth_correction(trial_data)
         return {**self._run_trial(dock, dem_layer, trial_data, save_json), "params": trial_data["params"]}
@@ -1176,7 +1183,15 @@ class GeolRouteMapperAPI:
     def set_stratigraphy(self, units=None, contacts=None):
         dock = self._dock()
         dock.set_stratigraphy({"units": units or [], "contacts": contacts or []})
-        return dock.stratigraphy_report()
+        duplicates = stratigraphy.duplicate_priorities(dock.stratigraphy())
+        return {
+            **dock.stratigraphy_report(),
+            "duplicate_priorities": [{"priority": value, "contacts": labels} for value, labels in duplicates],
+            "warnings": [
+                f"切断順 {value} が重複しています（{'、'.join(labels)}）。このままでは一括作図できません。"
+                for value, labels in duplicates
+            ],
+        }
 
     def load_trial_json(self, json_path, dem=None):
         """Older name of ``reload_trial``."""

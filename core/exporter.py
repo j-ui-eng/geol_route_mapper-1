@@ -228,6 +228,20 @@ def export_layers_to_geojson(layers, output_dir, project=None, stratum_name=None
     )
 
 
+MBTILES_ZOOM_MAX = 22
+
+
+def check_zoom_range(min_zoom, max_zoom):
+    """``(min_zoom, max_zoom)`` as ints; ValueError unless ``0 <= min <= max <= 22``."""
+    z_min, z_max = int(min_zoom), int(max_zoom)
+    if not 0 <= z_min <= z_max <= MBTILES_ZOOM_MAX:
+        raise ValueError(
+            f"ズームは 0 以上 {MBTILES_ZOOM_MAX} 以下で、最小が最大以下になるように指定してください"
+            f"（最小 {z_min}、最大 {z_max}）。"
+        )
+    return z_min, z_max
+
+
 def export_to_mbtiles(
     output_mbtiles,
     extent,
@@ -261,6 +275,7 @@ def export_to_mbtiles(
     """
     if layers is not None and not layers:
         raise ValueError("MBTiles に描くレイヤが 1 つも指定されていません。")
+    min_zoom, max_zoom = check_zoom_range(min_zoom, max_zoom)
     os.makedirs(os.path.dirname(os.path.abspath(output_mbtiles)), exist_ok=True)
     alg_mbtiles = resolve_algorithm_id(
         ["native:tilesxyzmbtiles", "qgis:tilesxyzmbtiles"]

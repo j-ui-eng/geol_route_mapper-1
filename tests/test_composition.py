@@ -114,6 +114,7 @@ class TestUnconformityResult(CompositionCase):
         by_label = {c["label"]: c for c in result["contacts"]}
         self.assertGreater(by_label["P/Q"]["eroded_share"], 0.1)
         self.assertEqual(by_label["Y1/Y2"]["eroded_share"], 0.0)
+        self.assertEqual(result["json_path"], result["composition_path"])
         record = json.load(open(result["composition_path"], encoding="utf-8"))
         self.assertEqual((record["schema_version"], record["kind"], os.path.basename(result["composition_path"])), (1, "composition", "composition_01.json"))
         self.assertEqual(record["stratigraphy"]["contacts"][1]["label"], "U")
