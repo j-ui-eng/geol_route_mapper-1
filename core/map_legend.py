@@ -89,9 +89,10 @@ def add_panel(layout, index, page_size, margin, title, subtitle, scale, entries)
     width = PANEL_MM - GAP_MM
     left = page_size[0] - margin - width
     y = margin
-    y = _label(layout, index, left, y, width, 9.0, title or DEFAULT_TITLE, 14, bold=True)
+    heading = title or DEFAULT_TITLE
+    y = _label(layout, index, left, y, width, _text_height(heading, 14, width), heading, 14, bold=True)
     if subtitle:
-        y = _label(layout, index, left, y, width, 6.0, subtitle, 9)
+        y = _label(layout, index, left, y, width, _text_height(subtitle, 9, width), subtitle, 9)
     y = _label(layout, index, left, y, width, 6.0, f"縮尺 1:{scale:,}", 9) + 3.0
     if entries is None:
         return
@@ -117,6 +118,14 @@ def add_panel(layout, index, page_size, margin, title, subtitle, scale, entries)
         _line(layout, index, [(left + 1.0, middle), (left + 9.0, middle)], "#000000", 0.5)
         _line(layout, index, [(left + 5.0, middle), (left + 5.0, middle + 2.5)], "#000000", 0.5)
         _label(layout, index, left + BOX_W + 3.0, y, width - BOX_W - 3.0, BOX_H, "走向・傾斜", 9)
+
+
+def _text_height(text, size, width):
+    """Height in mm of a label that may wrap: full-width characters take the point size, others about 0.6 of it."""
+    em = size * 0.3528
+    length = sum(em if ord(c) > 0x2E7F else em * 0.6 for c in text)
+    lines = max(math.ceil(length / (width - 4.0)), 1)
+    return lines * em * 1.5 + 2.0
 
 
 def _wave_points(left, middle, width, height):

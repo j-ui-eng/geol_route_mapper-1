@@ -160,6 +160,10 @@ class TestUnconformityResult(CompositionCase):
         self.addCleanup(self.project.layoutManager().removeLayout, layout)
         self.assertIn("Sheet 1", [i.text() for i in layout.items() if isinstance(i, QgsLayoutItemLabel)])
 
+    def test_a_long_title_gets_room_to_wrap(self):
+        short, long = "Map", "デモ C　褶曲・不整合・断層"
+        self.assertGreater(map_legend._text_height(long, 14, 46.0), map_legend._text_height(short, 14, 46.0))
+
     def test_polygons_can_be_left_out(self):
         with no_dialogs():
             result = self.assert_ok(self.api.run_stratigraphy_model(
