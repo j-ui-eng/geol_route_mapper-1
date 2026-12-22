@@ -7,11 +7,12 @@ import unittest
 
 import numpy as np
 from osgeo import osr
+from qgis.core import QgsExpressionContext, QgsFeature, QgsSymbolLayer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_asset_features  # noqa: E402,F401  (starts QGIS, sets sys.path)
 
-from geol_route_mapper.core import geol_polygons, stratigraphy, surface_cutting  # noqa: E402
+from geol_route_mapper.core import geol_polygons, outcrop_points, stratigraphy, surface_cutting  # noqa: E402
 
 N = 80
 X, Y = np.meshgrid(np.arange(N) * 10.0 + 5.0, 800.0 - (np.arange(N) * 10.0 + 5.0))
@@ -186,6 +187,28 @@ class TestUnitPolygons(unittest.TestCase):
     def test_no_unit_at_all_makes_no_layer(self):
         grid = np.full((5, 5), -1, dtype=np.int16)
         self.assertIsNone(geol_polygons.create_unit_layer(grid, [], GT, _wkt(), "EPSG:6676", "x"))
+
+
+class TestAttitudeMarks(unittest.TestCase):
+    def _tick(self, dip):
+        layer = outcrop_points.create_attitude_layer([], "EPSG:6676", "m")
+        feature = QgsFeature(layer.fields())
+        feature["strike"], feature["dip"] = 30.0, dip
+        symbol = outcrop_points._attitude_symbol("#000000", 0.5, "strike")
+        tick = symbol.symbolLayer(2)
+        context = QgsExpressionContext()
+        context.setFeature(feature)
+        context.setFields(layer.fields())
+        properties = tick.dataDefinedProperties()
+        return [
+            properties.property(key).valueAsString(context)[0]
+            for key in (QgsSymbolLayer.PropertySize, QgsSymbolLayer.PropertyAngle, QgsSymbolLayer.PropertyOffset)
+        ]
+
+    def test_level_upright_and_inclined_beds_have_different_ticks(self):
+        self.assertEqual(self._tick(20.0), ["2.5", "120", "0,-1.25"])
+        self.assertEqual(self._tick(0.0), ["7", "90", "0,0"])
+        self.assertEqual(self._tick(90.0), ["5", "120", "0,0"])
 
 
 if __name__ == "__main__":

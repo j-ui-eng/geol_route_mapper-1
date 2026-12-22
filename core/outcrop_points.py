@@ -126,8 +126,19 @@ TRIAL_STRIKE_EXPRESSION = INPUT_STRIKE_EXPRESSION
 TRIAL_MARK_PREFIXES = ("Attitudes_Trial_", "Outcrops_Trial_")
 
 
+# Beds this close to level or upright get their own mark (the usual map symbols).
+HORIZONTAL_MAX_DIP, VERTICAL_MIN_DIP = 0.5, 89.5
+_DIP = "attribute(@feature, 'dip')"  # NULL on a layer without a dip field: the ordinary mark
+_LEVEL = f"coalesce({_DIP} <= {HORIZONTAL_MAX_DIP}, false)"
+_UPRIGHT = f"coalesce({_DIP} >= {VERTICAL_MIN_DIP}, false)"
+
+
 def _attitude_symbol(colour="#000000", width=0.5, strike_field="symbol_strike", strike_expression=None):
-    """Dot with a strike bar and a dip tick, turned by ``strike_expression`` (default: the field)."""
+    """Dot with a strike bar and a dip tick, turned by ``strike_expression`` (default: the field).
+
+    Horizontal beds are drawn as an upright cross (no direction), vertical beds with the tick
+    on both sides of the bar.
+    """
     turn_by = strike_expression or f'coalesce("{strike_field}", 0)'
 
     symbol = QgsMarkerSymbol.createSimple(
@@ -139,14 +150,20 @@ def _attitude_symbol(colour="#000000", width=0.5, strike_field="symbol_strike", 
              "size": str(size), "offset": offset}
         )
         # An unknown attitude draws no bar (size 0).
+        length = f"CASE WHEN {_LEVEL} THEN 7.0 WHEN {_UPRIGHT} THEN 5.0 ELSE {size} END" if turn else str(size)
         tick.setDataDefinedProperty(
             QgsSymbolLayer.PropertySize,
-            QgsProperty.fromExpression(f'if("{strike_field}" IS NULL, 0, {size})'),
+            QgsProperty.fromExpression(f'if("{strike_field}" IS NULL, 0, {length})'),
         )
         tick.setDataDefinedProperty(
             QgsSymbolLayer.PropertyAngle,
-            QgsProperty.fromExpression(f'{turn_by} + {turn}'),
+            QgsProperty.fromExpression(f'if({_LEVEL}, 0, {turn_by}) + {turn}'),
         )
+        if turn:
+            tick.setDataDefinedProperty(
+                QgsSymbolLayer.PropertyOffset,
+                QgsProperty.fromExpression(f"if({_LEVEL} OR {_UPRIGHT}, '0,0', '{offset}')"),
+            )
         symbol.appendSymbolLayer(tick)
     return symbol
 
