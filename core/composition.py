@@ -487,7 +487,7 @@ def run_composition(
             path = save_composition_json(record, trials_dir, index)
         except (OSError, TypeError, ValueError) as exc:  # the group is drawn; say the record is missing instead of failing
             record["warnings"].append(f"composition_{index:02d}.json を保存できませんでした: {exc}")
-    return {**outcome["summary"], "group_name": group_name, "composition_path": path, "warnings": record["warnings"]}
+    return {**outcome["summary"], "group_name": group_name, "composition_path": path, "json_path": path, "warnings": record["warnings"]}
 
 
 def sweep_work_dirs(max_age_s=STALE_SECONDS, temp_root=None):

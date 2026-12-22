@@ -13,7 +13,10 @@ class PlanarModel(StructureModel):
     def validate(self, params):
         if params.get("line_xy"):
             raise ValueError("走向線モードは削除されました。基準露頭の平面を使ってください。")
-        strike_dip_to_normal(params["strike_deg"], params["dip_deg"])  # raises on bad angles
+        strike, dip = float(params["strike_deg"]), float(params["dip_deg"])
+        if not (0.0 <= strike <= 360.0 and 0.0 <= dip < 90.0):  # also rejects NaN
+            raise ValueError(f"走向は 0〜360°、傾斜は 0 以上 90 未満で指定してください（走向 {strike:g}、傾斜 {dip:g}）。")
+        strike_dip_to_normal(strike, dip)
 
     def build(self, dem_path, output_path, params, report=None):
         return create_planar_stratum_raster(

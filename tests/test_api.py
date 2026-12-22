@@ -118,6 +118,63 @@ class TestGeolRouteMapperAPI(unittest.TestCase):
         trials_after = self.api.list_trials()
         self.assertNotIn(group_name, trials_after["trials"])
 
+    PLANAR = {"x0": 100.0, "y0": 100.0, "z0": 150.0, "strike_deg": 0.0, "dip_deg": 30.0}
+
+    def _add_dem(self):
+        dem_path = os.path.join(self.tmp.name, "dem.tif")
+        _write_dem(dem_path)
+        self.project.addMapLayer(QgsRasterLayer(dem_path, "TestDEM"))
+
+    def assert_rejected(self, result):
+        self.assertFalse(result["ok"], result)
+        self.assertEqual(result["error_code"], "invalid_argument", result)
+
+    def test_mbtiles_rejects_bad_zoom_and_writes_nothing(self):
+        self._add_dem()
+        path = os.path.join(self.tmp.name, "tiles", "a.mbtiles")
+        for zooms in ((16, 12), (-1, 12), (12, 23)):
+            with self.subTest(zooms=zooms):
+                self.assert_rejected(
+                    self.api.export_mbtiles(path, dem="TestDEM", min_zoom=zooms[0], max_zoom=zooms[1])
+                )
+                self.assertFalse(os.path.exists(os.path.dirname(path)))
+
+    def test_planar_model_rejects_a_partial_reference(self):
+        self._add_dem()
+        self.plugin.dock_widget._fill_table([[50.0, 50.0, 120.0, 90.0, 10.0]], QgsRasterLayer(
+            os.path.join(self.tmp.name, "dem.tif"), "crs").crs())
+        for name in self.PLANAR:
+            with self.subTest(missing=name):
+                given = {k: v for k, v in self.PLANAR.items() if k != name}
+                result = self.api.run_planar_model(dem="TestDEM", save_json=False, **given)
+                self.assert_rejected(result)
+                self.assertIn(name, result["message"])
+        self.assert_rejected(self.api.run_planar_model(dem="TestDEM", lat=36.0, save_json=False, **self.PLANAR))
+        self.assertEqual(self.api.list_trials()["trials"], [])
+
+    def test_planar_model_rejects_angles_out_of_range(self):
+        self._add_dem()
+        for name, value in (("strike_deg", 999.0), ("strike_deg", -1.0), ("dip_deg", -5.0), ("dip_deg", 90.0),
+                            ("strike_deg", float("nan"))):
+            with self.subTest(name=name, value=value):
+                self.assert_rejected(
+                    self.api.run_planar_model(dem="TestDEM", save_json=False, **{**self.PLANAR, name: value})
+                )
+        self.assertEqual(self.api.list_trials()["trials"], [])
+
+    def test_set_stratigraphy_warns_about_a_shared_cut_order(self):
+        units = [{"label": label, "order": i} for i, label in enumerate("ABC")]
+        contacts = [
+            {"label": "A/B", "relation": "unconformable", "priority": 1, "units": ["A", "B"]},
+            {"label": "F1", "relation": "fault", "priority": 1, "units": []},
+        ]
+        result = self.api.set_stratigraphy(units=units, contacts=contacts)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["duplicate_priorities"], [{"priority": 1, "contacts": ["A/B", "F1"]}])
+        self.assertIn("A/B", result["warnings"][0])
+        contacts[1]["priority"] = 2
+        self.assertEqual(self.api.set_stratigraphy(units=units, contacts=contacts)["warnings"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
