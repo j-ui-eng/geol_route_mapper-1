@@ -9,6 +9,7 @@ import os
 import shutil
 import tempfile
 import time
+import uuid
 from dataclasses import dataclass
 
 from osgeo import gdal, ogr, osr
@@ -28,7 +29,7 @@ from qgis.core import (
 )
 from qgis.PyQt.QtGui import QColor
 
-from .dem import check_dem, fill_nodata, with_exact_range
+from .dem import check_dem, fill_nodata, mosaic_dems, with_exact_range
 from .persistence import outputs_dir, persist_layers
 from .roads import fetch_osm_roads, set_credit
 from .structure_modeler import clip_dem_to_extent
@@ -483,15 +484,55 @@ class BasemapRun:
     dem: object
     filled_dem: object = None  # the ``_filled`` layer when the fill changed the DEM
     proj_dem: object = None
+    mosaic_dem: object = None  # the joined DEM when other DEMs were joined to it
+
+
+def _extent_bounds(extent, crs):
+    """``(xmin, ymin, xmax, ymax)`` of ``extent`` ``(QgsRectangle, authid)`` in ``crs``."""
+    rect, authid = extent
+    rect = QgsCoordinateTransform(
+        QgsCoordinateReferenceSystem(authid), crs, QgsProject.instance()
+    ).transformBoundingBox(rect)
+    return (rect.xMinimum(), rect.yMinimum(), rect.xMaximum(), rect.yMaximum())
+
+
+def join_dems(proj_dem, extra_dems, folder, extent=None):
+    """``proj_dem`` joined with the ``extra_dems`` layers, as a new layer (None: nothing to join).
+
+    Only the part inside ``extent`` (plus two cells) is joined when it is given.
+    """
+    extras = [
+        layer.source()
+        for layer in extra_dems or []
+        if layer is not None and layer.isValid() and layer.source() != proj_dem.source()
+    ]
+    if not extras:
+        return None
+    bounds = None if extent is None else _extent_bounds(extent, proj_dem.crs())
+    output = os.path.join(folder, f"DEM_mosaic_{uuid.uuid4().hex[:6]}.tif")
+    if mosaic_dems(proj_dem.source(), extras, output, bounds=bounds) != output:
+        return None
+    layer = QgsRasterLayer(output, "DEM_mosaic")
+    if not layer.isValid():
+        raise RuntimeError(f"つなげた DEM を読み込めません: {output}")
+    return layer
 
 
 def build_basemap(
-    dem, options, fill_distance=None, extent=None, road_picker=None, iface=None, folder=None
+    dem,
+    options,
+    fill_distance=None,
+    extent=None,
+    road_picker=None,
+    iface=None,
+    folder=None,
+    extra_dems=None,
 ):
     """The whole basemap run, shared by the panel and the Python API.
 
     Order: check the DEM, fill NoData (if ``fill_distance``), project to metres,
-    cut to ``extent`` ``(QgsRectangle, authid)``, then ``generate_basemap``.
+    join the ``extra_dems`` layers to it (if any), cut to ``extent``
+    ``(QgsRectangle, authid)``, then ``generate_basemap``.
     Never opens a dialog; ``road_picker`` is the only way a file is asked for.
 
     Raises:
@@ -506,8 +547,13 @@ def build_basemap(
         if used is not dem:
             filled = dem = used
     proj_dem = ensure_projected_dem(dem, iface=iface)
+    mosaic = join_dems(proj_dem, extra_dems, folder, extent)
+    if mosaic is not None:
+        proj_dem = mosaic
     if extent is not None:
         proj_dem = clip_layer(proj_dem, extent)
     result = generate_basemap(proj_dem, options, folder, iface, road_picker)
     remember_basemap_extent(proj_dem)
-    return BasemapRun(result=result, dem=source, filled_dem=filled, proj_dem=proj_dem)
+    return BasemapRun(
+        result=result, dem=source, filled_dem=filled, proj_dem=proj_dem, mosaic_dem=mosaic
+    )

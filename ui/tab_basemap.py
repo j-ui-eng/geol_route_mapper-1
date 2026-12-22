@@ -23,6 +23,8 @@ from qgis.core import (
     QgsProject,
     QgsRectangle,
 )
+from qgis.gui import QgsCheckableComboBox
+from qgis.PyQt import sip
 from ..core.basemap_generator import (
     LABEL_MAIN,
     LABEL_INDEX,
@@ -60,6 +62,19 @@ class BasemapTabMixin:
         src_form = QFormLayout(src_box)
         self.bm_range = self._make_range("対象範囲", self.bm_dem_combo, src_box)
         src_form.addRow(self.bm_range)
+
+        self.bm_extra_dems = QgsCheckableComboBox(src_box)
+        self.bm_extra_dems.setDefaultText("なし（選んだ DEM だけ）")
+        self.bm_extra_dems.setToolTip(
+            "選んだ DEM につなげる DEM です（複数可）。1枚につなげてからベースマップを作ります。\n"
+            "座標系と解像度は選んだ DEM にそろえ、重なる所は選んだ DEM を使います。"
+        )
+        _shrinkable(self.bm_extra_dems)
+        src_form.addRow("つなげる DEM:", self.bm_extra_dems)
+        self._refresh_extra_dems()
+        QgsProject.instance().layersAdded.connect(self._refresh_extra_dems)
+        QgsProject.instance().layersRemoved.connect(self._refresh_extra_dems)
+        self.bm_dem_combo.layerChanged.connect(self._refresh_extra_dems)
 
         self.bm_fill_nodata = QCheckBox("DEM の空白（NoData）を補間して埋める", src_box)
         self.bm_fill_nodata.setToolTip(
@@ -129,6 +144,30 @@ class BasemapTabMixin:
         vbox.addStretch(1)
 
         return tab
+
+    def _refresh_extra_dems(self, *_):
+        """Offer every DEM but the chosen one; keep what was checked."""
+        combo = getattr(self, "bm_extra_dems", None)
+        if combo is None or sip.isdeleted(combo):
+            return
+        checked = set(combo.checkedItemsData())
+        main = self.bm_dem_combo.currentLayer()
+        combo.blockSignals(True)
+        combo.clear()
+        for layer in QgsProject.instance().mapLayers().values():
+            if self._is_dem(layer) and (main is None or layer.id() != main.id()):
+                combo.addItemWithCheckState(
+                    layer.name(),
+                    Qt.Checked if layer.id() in checked else Qt.Unchecked,
+                    layer.id(),
+                )
+        combo.blockSignals(False)
+
+    def _extra_dems(self):
+        """The checked DEM layers to join (layers removed since are skipped)."""
+        project = QgsProject.instance()
+        layers = (project.mapLayer(i) for i in self.bm_extra_dems.checkedItemsData())
+        return [layer for layer in layers if layer is not None]
 
     def _use_basemap_extent(self, selector):
         stored, found = QgsProject.instance().readEntry(
@@ -209,8 +248,11 @@ class BasemapTabMixin:
                 road_picker=self._pick_local_road_file,
                 iface=self.iface,
                 folder=outputs_dir(default_trials_dir()),
+                extra_dems=self._extra_dems(),
             )
             result = run.result
+            if run.mosaic_dem is not None:
+                add_below(QgsProject.instance(), run.mosaic_dem, run.dem, visible=False)
             if run.filled_dem is not None:
                 add_below(QgsProject.instance(), run.filled_dem, run.dem, visible=False)
                 self.bm_dem_combo.setLayer(run.filled_dem)
