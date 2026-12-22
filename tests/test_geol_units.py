@@ -163,6 +163,13 @@ class TestUnitPolygons(unittest.TestCase):
         self.assertEqual(len(self._polygons(grid)), 2)
         self.assertEqual([order for order, _ in self._polygons(grid, 500.0)], [0])
 
+    def test_a_small_hole_without_data_is_not_filled(self):
+        grid = np.zeros((20, 20), dtype=np.int16)
+        grid[5, 5] = -1
+        found = self._polygons(grid, 500.0)
+        self.assertEqual([order for order, _ in found], [0])
+        self.assertAlmostEqual(found[0][1].area(), 399 * 100.0)
+
     def test_layer_attributes_and_style(self):
         grid = np.zeros((20, 20), dtype=np.int16)
         grid[:, 10:] = 1
