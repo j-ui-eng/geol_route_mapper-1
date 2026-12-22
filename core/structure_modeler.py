@@ -10,6 +10,7 @@ Strike and Dip Convention (Right-Hand Rule, RHR):
 
 import math
 import os
+import shutil
 import tempfile
 
 import numpy as np
@@ -281,11 +282,18 @@ def extract_stratum_contours_and_boundary(
 
     compute_delta_z_raster(dem_path, stratum_path, delta_z_path)
 
+    exact_inputs = []  # temporary VRTs, only inputs of the two runs below
+
+    def exact(path):
+        vrt = with_exact_range(path)
+        exact_inputs.append(os.path.dirname(vrt))
+        return vrt
+
     try:
         sc_res = processing.run(
             "gdal:contour",
             {
-                "INPUT": with_exact_range(stratum_path),
+                "INPUT": exact(stratum_path),
                 "BAND": 1,
                 "INTERVAL": float(contour_interval),
                 "FIELD_NAME": "STRAT_ELEV",
@@ -303,7 +311,7 @@ def extract_stratum_contours_and_boundary(
         bd_res = processing.run(
             "gdal:contour",
             {
-                "INPUT": with_exact_range(delta_z_path),
+                "INPUT": exact(delta_z_path),
                 "BAND": 1,
                 "INTERVAL": 1000000.0,
                 "FIELD_NAME": "DELTA_Z",
@@ -319,6 +327,9 @@ def extract_stratum_contours_and_boundary(
     except Exception as exc:
         log_error("Failed to extract stratum contours or boundary", exc)
         raise
+    finally:
+        for folder in exact_inputs:
+            shutil.rmtree(folder, ignore_errors=True)
 
     contours_out = sc_res["OUTPUT"]
     if extent is not None:
