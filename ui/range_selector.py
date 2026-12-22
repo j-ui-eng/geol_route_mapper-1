@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
-"""Choose a processing rectangle: drag on the map, use the map view, or the whole DEM."""
+"""Choose a processing rectangle: drag on the map, draw a polygon, use the map view, or the whole DEM."""
 
 from qgis.core import (
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
     QgsDistanceArea,
+    QgsGeometry,
     QgsPointXY,
     QgsProject,
     QgsRectangle,
@@ -16,7 +17,7 @@ from qgis.PyQt.QtGui import QColor
 from qgis.PyQt.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from ..core.utils import crs_text
-from .map_tools import RectangleTool
+from .map_tools import PolygonTool, RectangleTool
 
 WHOLE_DEM_TEXT = "DEM 全体（広い場合は範囲を絞ると高速です）"
 FRAME_COLOUR = QColor(120, 120, 120, 200)
@@ -49,9 +50,14 @@ def _remove_band(holder):
 
 
 class RangeSelector(QWidget):
-    """``extent`` is ``(QgsRectangle, crs authid)``, or None for the whole DEM."""
+    """``extent`` is ``(QgsRectangle, crs authid)``, or None for the whole DEM.
+
+    When the range was drawn as a polygon, ``extent`` is its bounding box and
+    ``polygon`` keeps ``(wkt, crs authid)``; otherwise ``polygon`` is None.
+    """
 
     pickRequested = pyqtSignal(object)
+    polygonPickRequested = pyqtSignal(object)
     changed = pyqtSignal()
 
     def __init__(self, title, iface, crs_provider, parent=None):
@@ -61,6 +67,7 @@ class RangeSelector(QWidget):
         self.iface = iface
         self.crs_provider = crs_provider
         self.extent = None
+        self.polygon = None
         self._frame = {}  # canvas and band; also used when this widget is destroyed
         self.destroyed.connect(lambda *_, h=self._frame: _remove_band(h))
 
@@ -71,6 +78,7 @@ class RangeSelector(QWidget):
             ("地図で指定", lambda: self.pickRequested.emit(self)),
             ("今の表示範囲", self.use_canvas_extent),
             ("全体", lambda: self.set_extent(None)),
+            ("多角形で指定", lambda: self.polygonPickRequested.emit(self)),
         ):
             button = QPushButton(text, self)
             button.clicked.connect(slot)
@@ -100,12 +108,13 @@ class RangeSelector(QWidget):
         if self.extent is None:
             self.label.setText(f"{self.base_title}: {WHOLE_DEM_TEXT}")
             return
+        done = "指定済み・多角形" if self.polygon is not None else "指定済み"
         if not QgsCoordinateReferenceSystem(self.extent[1]).isValid():
-            self.label.setText(f"{self.base_title}: 指定済み")
+            self.label.setText(f"{self.base_title}: {done}")
             return
         east_west, north_south = extent_size_km(self.extent)
         self.label.setText(
-            f"{self.base_title}: 指定済み（約 {east_west:.1f} km × {north_south:.1f} km）"
+            f"{self.base_title}: {done}（約 {east_west:.1f} km × {north_south:.1f} km）"
         )
 
     # -- the dotted frame on the map ---------------------------------------
@@ -125,14 +134,21 @@ class RangeSelector(QWidget):
         source = QgsCoordinateReferenceSystem(authid)
         if not source.isValid():
             return
-        rect = QgsCoordinateTransform(
+        transform = QgsCoordinateTransform(
             source, canvas.mapSettings().destinationCrs(), QgsProject.instance()
-        ).transformBoundingBox(rect)
+        )
         band = QgsRubberBand(canvas, QgsWkbTypes.PolygonGeometry)
         band.setColor(FRAME_COLOUR)
         band.setFillColor(QColor(0, 0, 0, 0))
         band.setWidth(1)
         band.setLineStyle(Qt.DotLine)
+        self._frame.update(canvas=canvas, band=band)
+        polygon = self._polygon_geometry()
+        if polygon is not None:
+            polygon.transform(transform)
+            band.setToGeometry(polygon, None)
+            return
+        rect = transform.transformBoundingBox(rect)
         for x, y in (
             (rect.xMinimum(), rect.yMinimum()),
             (rect.xMaximum(), rect.yMinimum()),
@@ -140,20 +156,37 @@ class RangeSelector(QWidget):
             (rect.xMinimum(), rect.yMaximum()),
         ):
             band.addPoint(QgsPointXY(x, y))
-        self._frame.update(canvas=canvas, band=band)
 
-    def set_extent(self, extent):
+    def _polygon_geometry(self):
+        """The drawn polygon in the extent's CRS, or None."""
+        if self.polygon is None:
+            return None
+        wkt, authid = self.polygon
+        geometry = QgsGeometry.fromWkt(wkt)
+        if geometry.isEmpty() or authid != self.extent[1]:
+            return None
+        return geometry
+
+    def set_extent(self, extent, polygon=None):
+        """Set the range; ``polygon`` is ``(wkt, authid)`` when it was drawn as a polygon."""
         self.extent = extent
+        self.polygon = polygon if extent is not None else None
         self._show_state()
         self._show_frame()
         self.changed.emit()
+
+    def set_polygon(self, geometry, authid):
+        """Use a drawn polygon: the range becomes its bounding box, the polygon is kept."""
+        bbox = QgsRectangle(geometry.boundingBox())
+        self.set_extent((bbox, authid), (geometry.asWkt(), authid))
 
 
 class RectanglePickMixin:
     """Methods of the dock that make range selectors and take the rectangle dragged on the map.
 
     The dock keeps ``_rect_tool``, ``_rect_prev_tool`` and ``_rect_target`` (the selector
-    that receives the rectangle); only one drag is active at a time.
+    that receives the rectangle); only one drag is active at a time. Polygon drawing
+    shares these attributes, so starting either tool ends the other.
     """
 
     def _make_range(self, title, dem_combo, parent):
@@ -164,7 +197,10 @@ class RectanglePickMixin:
             parent,
         )
         selector.pickRequested.connect(self._start_rect_pick)
-        dem_combo.layerChanged.connect(lambda *_: selector.set_extent(selector.extent))
+        selector.polygonPickRequested.connect(self._start_polygon_pick)
+        dem_combo.layerChanged.connect(
+            lambda *_: selector.set_extent(selector.extent, selector.polygon)
+        )
         return selector
 
     def _start_rect_pick(self, selector=None):
@@ -194,3 +230,22 @@ class RectanglePickMixin:
                 canvas.setMapTool(self._rect_prev_tool)
             else:
                 canvas.unsetMapTool(tool)
+
+    def _start_polygon_pick(self, selector=None):
+        self._end_pick()
+        self._finish_rect_pick()
+        self._rect_target = selector
+        canvas = self.iface.mapCanvas()
+        self._rect_prev_tool = canvas.mapTool()
+        self._rect_tool = PolygonTool(canvas)
+        self._rect_tool.selected.connect(self._on_polygon_selected)
+        self._rect_tool.cancelled.connect(self._finish_polygon_pick)
+        canvas.setMapTool(self._rect_tool)
+
+    def _on_polygon_selected(self, geometry):
+        crs = self.iface.mapCanvas().mapSettings().destinationCrs()
+        self._rect_target.set_polygon(QgsGeometry(geometry), crs_text(crs))
+        self._finish_polygon_pick()
+
+    def _finish_polygon_pick(self):
+        self._finish_rect_pick()

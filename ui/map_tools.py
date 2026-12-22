@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Map tools: drag a rectangle, and click to place outcrops."""
+"""Map tools: drag a rectangle, draw a polygon, and click to place outcrops."""
 
 from qgis.core import QgsGeometry, QgsRectangle, QgsWkbTypes
 from qgis.gui import QgsMapTool, QgsMapToolEmitPoint, QgsRubberBand
@@ -50,6 +50,79 @@ class RectangleTool(QgsMapTool):
 
     def clear(self):
         self._start = None
+        self.band.reset(QgsWkbTypes.PolygonGeometry)
+
+    def deactivate(self):
+        self.clear()
+        super().deactivate()
+
+
+class PolygonTool(QgsMapTool):
+    """Click vertices, double-click to finish: emit ``selected(QgsGeometry)`` in canvas CRS.
+
+    At least three vertices enclosing an area are needed; fewer are ignored and drawing
+    goes on. Right click or Esc clears the drawing and emits ``cancelled()``.
+    """
+
+    selected = pyqtSignal(object)
+    cancelled = pyqtSignal()
+
+    def __init__(self, canvas):
+        super().__init__(canvas)
+        self.points = []
+        self.band = QgsRubberBand(canvas, QgsWkbTypes.PolygonGeometry)
+        self.band.setColor(QColor(216, 27, 96, 200))
+        self.band.setFillColor(QColor(216, 27, 96, 30))
+        self.band.setWidth(2)
+        self.setCursor(Qt.CrossCursor)
+
+    def _add_point(self, event):
+        point = self.toMapCoordinates(event.pos())
+        if not self.points or point != self.points[-1]:
+            self.points.append(point)
+
+    def _preview(self, cursor=None):
+        points = list(self.points)
+        if cursor is not None and (not points or cursor != points[-1]):
+            points.append(cursor)
+        self.band.reset(QgsWkbTypes.PolygonGeometry)
+        for index, point in enumerate(points):
+            self.band.addPoint(point, index == len(points) - 1)
+
+    def _finish(self):
+        if len(self.points) < 3:
+            return
+        geometry = QgsGeometry.fromPolygonXY([self.points + [self.points[0]]])
+        if geometry.isEmpty() or geometry.area() <= 0:
+            return
+        self.selected.emit(geometry)
+
+    def canvasPressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._add_point(event)
+            self._preview()
+
+    def canvasMoveEvent(self, event):
+        if self.points:
+            self._preview(self.toMapCoordinates(event.pos()))
+
+    def canvasDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._add_point(event)
+            self._finish()
+
+    def canvasReleaseEvent(self, event):
+        if event.button() == Qt.RightButton:
+            self.clear()
+            self.cancelled.emit()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape:
+            self.clear()
+            self.cancelled.emit()
+
+    def clear(self):
+        self.points = []
         self.band.reset(QgsWkbTypes.PolygonGeometry)
 
     def deactivate(self):
