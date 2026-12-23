@@ -77,6 +77,8 @@ def all_group_names(root):
 
 def _rank(node):
     """Where a top-level node belongs in the order (see the module docstring)."""
+    if isinstance(node, QgsLayerTreeLayer) and _is_managed(node.layer()):
+        return -1  # the panel's own layers stay on top: nothing is inserted above them
     if isinstance(node, QgsLayerTreeGroup):
         if is_trial(node) or is_composite(node) or node.name().startswith(LEGACY_MODEL_PREFIX):
             return RANK_TRIAL
@@ -85,6 +87,12 @@ def _rank(node):
         if node.name() == BASEMAP_NAME:
             return RANK_BASEMAP
     return RANK_OTHER
+
+
+def _is_managed(layer):
+    from .map_layers import is_managed  # that module imports this one indirectly
+
+    return is_managed(layer)
 
 
 def insertion_index(root, rank):

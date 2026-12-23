@@ -26,6 +26,7 @@ from qgis.core import (
     QgsCoordinateReferenceSystem,
     QgsProject,
 )
+from ..core import map_layers
 from ..core import layer_select, map_legend, north_mark, print_layout, trial_groups
 from ..core.exporter import (
     export_layers_to_vector,
@@ -63,7 +64,7 @@ class ExportTabMixin:
         root = QgsProject.instance().layerTreeRoot()
         for node in root.findLayers():
             layer = node.layer()
-            if layer is None or layer_select.kind_of(layer) == "other":
+            if layer is None or layer_select.kind_of(layer) == "other" or map_layers.is_guide(layer):
                 continue
             top = node.parent()
             while top is not None and top.parent() is not None and top.parent() is not root:

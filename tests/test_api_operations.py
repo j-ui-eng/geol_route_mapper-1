@@ -152,7 +152,8 @@ class BasemapApiTest(ApiTestCase):
                     index_interval=50, contour_interval=10, aux_interval=2, label_mode="main",
                 )
             )
-        self.assertEqual(self.project.layerTreeRoot().children()[0].name(), "Basemap")
+        names = [n.name() for n in self.project.layerTreeRoot().children()]
+        self.assertEqual(names[:2], ["Target range", "Basemap"])  # only the range guide is above
         self.assertEqual(
             sorted(l["name"] for l in result["layers"]), ["Contours_10m", "Contours_2m", "Contours_50m"]
         )
