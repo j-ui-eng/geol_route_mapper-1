@@ -15,14 +15,10 @@ from qgis.PyQt.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath
 from qgis.PyQt.QtWidgets import QToolTip
 
 from ..core.outcrop_points import (
-    COLOUR_BOUNDARY, DIP_NUMBER_MM, DIP_NUMBER_PT, HALO_MM, HORIZONTAL_MAX_DIP, VERTICAL_MIN_DIP,
+    BAR_MM, BAR_WIDTH_MM, COLOUR_BOUNDARY, DOT_MM, TICK_MM, UNIT, DIP_NUMBER_MM, DIP_NUMBER_PT, HALO_MM, HORIZONTAL_MAX_DIP, VERTICAL_MIN_DIP,
     label_colour, mark_colours, symbol_mode,
 )
 
-# Same millimetres as the Attitudes_ symbol (core/outcrop_points.py), so the two lie on top of each other.
-BAR_MM = 7.0  # strike bar, centred on the point
-TICK_MM = 2.5  # dip tick, from the point towards the dip direction
-DOT_MM = 2.2
 LINE_MM = {"boundary": 0.8, "attitude": 0.5}
 HOVER_PX = 10.0
 
@@ -74,7 +70,7 @@ class OutcropMarks(QgsMapCanvasItem):
             azimuth = math.radians(mark["strike"] + self._canvas.rotation())
             along = QPointF(math.sin(azimuth), -math.cos(azimuth))
             across = QPointF(-along.y(), along.x())  # to the right of the strike: the dip side
-            width = LINE_MM.get(mark["kind"], 0.5)
+            width = LINE_MM.get(mark["kind"], 0.5) if symbol_mode() == UNIT else BAR_WIDTH_MM
             # white first, a little wider and longer, so the mark reads on any ground
             for colour, extra in ((QColor("#FFFFFF"), HALO_MM), (line, 0.0)):
                 painter.setPen(QPen(colour, (width + 2 * extra) * mm, Qt.SolidLine, Qt.FlatCap))

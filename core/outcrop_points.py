@@ -129,6 +129,8 @@ _MODE_KEY = ("GeolRouteMapper", "symbol_colour_mode")
 # Custom property of a styled layer: which styling function redraws it.
 STYLE_PROPERTY = "grm/marks"
 INK, HALO = "#000000", "#FFFFFF"
+# Size of a mark in millimetres; the printed legend draws the same symbol.
+BAR_MM, TICK_MM, DOT_MM, BAR_WIDTH_MM = 7.0, 2.5, 2.2, 0.5
 HALO_MM = 0.3  # white margin on each side of a bar or tick
 DIP_NUMBER_MM = 4.3  # from the point to the middle of the dip number, past the tick
 DIP_NUMBER_PT = 8.0
@@ -229,6 +231,8 @@ def _mark_symbol(colour, width, mode, strike_field="symbol_strike", strike_expre
     Layers from the bottom: tick halo, bar halo, bar, tick, dot.
     """
     line, dot = mark_colours(colour, mode)
+    if mode != UNIT:  # one weight as printed, so that every mark matches the legend
+        width = BAR_WIDTH_MM
     symbol = _attitude_symbol(line, width, strike_field, strike_expression)
     halos = _attitude_symbol(HALO, width + 2 * HALO_MM, strike_field, strike_expression)
     for index in (1, 2):  # bar first, so that the tick halo ends up underneath it
@@ -237,7 +241,7 @@ def _mark_symbol(colour, width, mode, strike_field="symbol_strike", strike_expre
     top.setColor(QColor(dot))
     top.setStrokeColor(QColor(HALO))
     top.setStrokeWidth(0.3)
-    top.setSize(2.2)
+    top.setSize(DOT_MM)
     symbol.appendSymbolLayer(top)
     # QgsSymbol.color() is the first unlocked layer's: keep it the dot, the colour that tells the unit
     for index in range(symbol.symbolLayerCount() - 1):

@@ -22,7 +22,9 @@ from qgis.PyQt.QtGui import QColor, QFont, QFontDatabase, QFontMetricsF, QPolygo
 
 from .geol_polygons import LAYER_PREFIX
 from .layer_select import visible_layers
-from .outcrop_points import HORIZONTAL_MAX_DIP, VERTICAL_MIN_DIP
+from .outcrop_points import (
+    BAR_MM, BAR_WIDTH_MM, DIP_NUMBER_MM, DIP_NUMBER_PT, DOT_MM, HORIZONTAL_MAX_DIP, TICK_MM, VERTICAL_MIN_DIP,
+)
 
 PANEL_MM = 68.0  # taken from the map frame's width, including the gap for latitude labels
 GAP_MM = 12.0
@@ -234,16 +236,17 @@ def _symbol(layout, index, key, left, top):
         half = SYMBOL_W / 2 / along[0]
         _line(layout, index, [at(-half), at(half)], INK, LINE_WIDTHS[key])
         return
+    half = BAR_MM / 2
     if key == "horizontal":
-        _line(layout, index, [(cx - 3.2, cy), (cx + 3.2, cy)], INK, 0.3)
-        _line(layout, index, [(cx, cy - 3.2), (cx, cy + 3.2)], INK, 0.3)
+        _line(layout, index, [(cx - half, cy), (cx + half, cy)], INK, BAR_WIDTH_MM)
+        _line(layout, index, [(cx, cy - half), (cx, cy + half)], INK, BAR_WIDTH_MM)
     else:
-        _line(layout, index, [at(-4.0), at(4.0)], INK, 0.4)
-        _line(layout, index, [at(0, -2.0 if key == "vertical" else 0.0), at(0, 2.0)], INK, 0.4)
-    _dot(layout, index, cx, cy)
+        _line(layout, index, [at(-half), at(half)], INK, BAR_WIDTH_MM)
+        _line(layout, index, [at(0, -TICK_MM if key == "vertical" else 0.0), at(0, TICK_MM)], INK, BAR_WIDTH_MM)
+    _dot(layout, index, cx, cy, DOT_MM)  # the marks of the map, at their size
     if key == "dipping":
-        x, y = at(0, 2.0)
-        _label(layout, index, x + 0.3, y - 1.6, 5.0, 3.4, "35", 6, italic=True)
+        x, y = at(0, DIP_NUMBER_MM)
+        _label(layout, index, x - 2.5, y - 2.0, 5.0, 4.0, "35", DIP_NUMBER_PT, align=Qt.AlignHCenter)
 
 
 def _position(layout, index, x, y):
