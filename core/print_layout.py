@@ -8,7 +8,7 @@ so the scale of every map item is exact.
 
 import math
 
-from .basemap_generator import fine_contour_overrides
+from .basemap_generator import print_contour_layers
 from .fonts import print_font
 from . import graticule, layer_select, north_mark
 
@@ -205,11 +205,10 @@ def _new_layout(project, name, page_size, page_count):
     return layout
 
 
-def _add_map(layout, index, frame_mm, view, layers, styles):
+def _add_map(layout, index, frame_mm, view, layers):
     """The framed map of page ``index``; ``view`` is ``(crs, rect, scale)``.
 
     ``layers`` fixes what the map draws; None follows the visible layers.
-    ``styles`` are layer styles this map uses instead of the screen ones.
     """
     from qgis.core import QgsLayoutItemMap, QgsRectangle
 
@@ -222,9 +221,6 @@ def _add_map(layout, index, frame_mm, view, layers, styles):
     if layers is not None:
         map_item.setLayers(layers)
         map_item.setKeepLayerSet(True)
-    if styles:
-        map_item.setKeepLayerStyles(True)
-        map_item.setLayerStyleOverrides(styles)
     _style_map_frame(map_item)
     return map_item
 
@@ -266,7 +262,8 @@ def create_print_layout(
         legend (bool, optional): Geological legend in that panel; ``None`` adds it when unit
             polygons are drawn. The panel narrows the map frame, never the scale.
         fine_contours (bool): Draw the auxiliary (1 m) contours of a basemap, which
-            are switched off on screen. The map canvas is not changed.
+            are hidden on screen. The map canvas is not changed; with such a layer in the
+            project, ``layers=None`` fixes the visible layers into the layout.
 
     Returns:
         QgsPrintLayout: The registered layout.
@@ -277,6 +274,7 @@ def create_print_layout(
         raise ValueError("印刷するレイヤが 1 つも指定されていません。")
     if not crs.isValid() or crs.isGeographic():
         raise ValueError("印刷レイアウトには、メートル単位の投影座標系が必要です。")
+    layers = print_contour_layers(project, layers, bool(fine_contours))
     panel = map_legend.panel_width(project, layers, title or subtitle, legend)
     with_legend = map_legend.has_geology(project, layers) if legend is None else bool(legend)
     entries = map_legend.legend_entries(project, layers) if with_legend else None
@@ -286,13 +284,11 @@ def create_print_layout(
     layout = _new_layout(
         project, name or layout_name(paper, landscape, scale), (page_w, page_h), len(pages)
     )
-    drawn = project.mapLayers().values() if fixed_layers is None else fixed_layers
-    styles = fine_contour_overrides(drawn, bool(fine_contours))
     rows, cols = max(p[0] for p in pages), max(p[1] for p in pages)
     interval = graticule.choose_page_intervals(pages[0][2], crs)  # one step for every page
     for index, (row, col, rect) in enumerate(pages):
         frame = map_size_mm(paper, landscape, panel=panel)
-        map_item = _add_map(layout, index, frame, (crs, rect, scale), fixed_layers, styles)
+        map_item = _add_map(layout, index, frame, (crs, rect, scale), fixed_layers)
         graticule.add_graticule(map_item, *interval)
         label = page_label(index + 1, len(pages), row, col)
         _add_page_furniture(
