@@ -8,13 +8,14 @@
 |---|---|---|---|
 | 1 | `check_dem(dem)` | layer name or id | CRS, size, NoData |
 | 2 | `set_dem(dem)` | | `get_state()` shows the DEM |
-| 3 | `generate_basemap(dem, ...)` | `contour_interval`, `index_interval`, `fetch_roads`, `road_source` | a `Basemap` group appears |
+| 3 | `generate_basemap(dem, ...)` | `contour_interval`, `index_interval`, `aux_interval`, `extra_dems`, `fetch_roads`, `road_source` | a `Basemap` group with one layer per contour class (`Contours_50m`, `_10m`, `_1m`; the finest is hidden) |
+| 4a | `add_outcrop(x, y, ...)`, `update_outcrop(row, ...)`, `delete_outcrop(row)`, `list_outcrops()` | `crs`, `z` (from the DEM when omitted), `strike_deg`, `dip_deg`, `kind`, `label` | the `Outcrops` layer follows at once |
 | 4 | `import_outcrops(path=..., crs=..., dem=...)` | or `layer=`; `strike_field`, `dip_field`, `kind_field`, `label_field` | `imported`, `skipped` |
 | 5 | `set_stratigraphy(units, contacts)` | units are numbered from the youngest (`order` 0) | `get_stratigraphy()` |
 | 6a | `run_planar_model(dem, ...)` | one outcrop: `x0, y0, z0, strike_deg, dip_deg` | `misfit_m` |
 | 6b | `run_boundary_model(dem, target_boundary=...)` | `smoothness`, `integration` (`line` or `poisson`) | `misfit_m`, `side_check`, `warnings` |
 | 6c | `plan_stratigraphy_model(dem)` then `run_stratigraphy_model(dem)` | every contact at once | `runnable`, `errors` |
-| 7 | `plan_print_layout(...)` then `create_print_layout(...)` | `paper`, `landscape`, `scale`, `layers` | page count |
+| 7 | `plan_print_layout(...)` then `create_print_layout(...)` | `paper`, `landscape`, `scale`, `layers`, `fine_contours` (default on: the hidden fine layer is printed) | page count |
 | 8 | `export_vector(output_dir, layers)`, `export_mbtiles(output_path, ...)` | | files exist |
 
 ## Outcrop Table
@@ -27,6 +28,8 @@ print(result["ok"], result.get("imported"), result.get("skipped"))
 ```
 
 ## Traps
+
+- **Rows**: `row` is the table row number from `list_outcrops()`, starting at 1. Deleting a row renumbers the ones below, so list again before the next edit.
 
 - **Declination**: west positive. Pass 0 (or leave the panel at 0) when the clinometer is already corrected. Grid convergence is corrected automatically.
 - **Print extent**: without `extent` the whole DEM is used. A large sheet count needs `allow_large=True`; ask the user first.

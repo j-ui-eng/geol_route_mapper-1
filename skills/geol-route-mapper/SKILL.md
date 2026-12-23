@@ -1,6 +1,6 @@
 ---
 name: geol-route-mapper
-description: Drives the GeolRouteMapper QGIS plugin from an AI agent through QGIS_code. Use when asked to build a survey basemap, import strike and dip outcrops, model a geological boundary, or make a print layout with GeolRouteMapper in the user's running QGIS. Not for generic QGIS work or for editing the plugin code.
+description: Drives the GeolRouteMapper QGIS plugin from an AI agent through QGIS_code. Use when asked to build a survey basemap, import or edit strike and dip outcrops, model a geological boundary, or make a print layout with GeolRouteMapper in the user's running QGIS. Not for generic QGIS work or for editing the plugin code.
 ---
 
 # GeolRouteMapper

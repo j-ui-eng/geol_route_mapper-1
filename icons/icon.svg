@@ -1,12 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
   <title>GeolRouteMapper</title>
-  <rect x="2" y="2" width="60" height="60" rx="13" fill="#eaf4e3"/>
-  <!-- two beds under a curved boundary -->
-  <path d="M2 40C14 29 26 46 40 41S56 30 62 32V49A13 13 0 0 1 49 62H15A13 13 0 0 1 2 49Z" fill="#b7db9e"/>
-  <path d="M2 52C14 42 27 57 41 53S56 43 62 45V49A13 13 0 0 1 49 62H15A13 13 0 0 1 2 49Z" fill="#68a842"/>
-  <path d="M2 40C14 29 26 46 40 41S56 30 62 32" fill="none" stroke="#3f7d20" stroke-width="3.5"/>
-  <!-- strike and dip mark -->
-  <path d="M13 29L45 11M29 20L37 34" fill="none" stroke="#ffffff" stroke-width="11" stroke-linecap="round"/>
-  <path d="M13 29L45 11M29 20L37 34" fill="none" stroke="#1d3a12" stroke-width="6" stroke-linecap="round"/>
-  <rect x="2" y="2" width="60" height="60" rx="13" fill="none" stroke="#3f7d20" stroke-width="3"/>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#cfe8bd"/>
+  <path d="M2 40C18 22 40 54 62 30V48A14 14 0 0 1 48 62H16A14 14 0 0 1 2 48Z" fill="#3f7d2c"/>
+  <path d="M16 45L48 23M32 34L40 46" fill="none" stroke="#ffffff" stroke-width="11" stroke-linecap="round"/>
+  <path d="M16 45L48 23M32 34L40 46" fill="none" stroke="#1d3a12" stroke-width="5" stroke-linecap="round"/>
 </svg>
