@@ -145,18 +145,17 @@ def wrap(text, size, width, bold=False):
         return metrics.horizontalAdvance(part.rstrip()) * mm <= width
 
     lines, line = [], ""
-    for token in re.findall(r"（[^（）]*）|[!-~]+ *|.", text):
-        if fits(line + token) or (not line and fits(token)) or (line and token[0] in _NO_LINE_START):
+    tokens = re.findall(r"（[^（）]*）|[!-~]+ *|.", text)
+    for token in [part for t in tokens for part in ([t] if fits(t) else t)]:  # too long: by character
+        if fits(line + token):
             line += token
             continue
-        if line:
+        carried = ""  # punctuation may not open a line: take the character before it down too
+        while len(line) > 1 and (carried + token)[0] in _NO_LINE_START:
+            line, carried = line[:-1], line[-1] + carried
+        if line.strip():
             lines.append(line.rstrip())
-        line = ""
-        for char in token:  # a bracket or a word longer than the line
-            if line and not fits(line + char):
-                lines.append(line.rstrip())
-                line = ""
-            line += char
+        line = carried + token
     return lines + [line.rstrip()] if line else lines
 
 

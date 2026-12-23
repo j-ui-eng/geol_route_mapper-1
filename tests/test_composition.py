@@ -181,6 +181,8 @@ class TestUnconformityResult(CompositionCase):
         for width in range(30, 70):
             lines = map_legend.wrap("デモ　褶曲・不整合・断層", 15, float(width))
             self.assertFalse([line for line in lines if line.startswith("・")], (width, lines))
+            metrics, mm = map_legend._metrics(15)
+            self.assertFalse([line for line in lines if metrics.horizontalAdvance(line) * mm > width], (width, lines))
 
     def test_only_the_bedding_symbols_on_the_map_are_listed(self):
         layer = QgsVectorLayer("Point?field=dip:double", "Attitudes_Test", "memory")
