@@ -77,7 +77,18 @@ This runs the unit tests, deploys the plugin to `%APPDATA%\QGIS\QGIS3\profiles\<
 2. Select `dist/geol_route_mapper.zip`.
 3. Enable **GeolRouteMapper** and open it from the Plugins menu or toolbar.
 
+## Use with an AI agent (optional)
+
+The plugin works on its own. An AI agent such as Claude Code can also operate it in your open QGIS through [QGIS_code](https://github.com/petrologyF/qgis_code), a plugin that runs PyQGIS sent from a terminal. Three steps:
+
+1. **Plugins**: install QGIS_code ([Releases](https://github.com/petrologyF/qgis_code/releases)) and GeolRouteMapper, then turn on **Plugins → QGIS_code → Allow external control**.
+2. **Client**: `pipx install git+https://github.com/petrologyF/qgis_code`, then check with `qgis-remote --list`.
+3. **Skill**: copy `skills/geol-route-mapper/` from this repository into your agent's skills folder (for Claude Code, `~/.claude/skills/geol-route-mapper/`).
+
+Then ask in plain words, for example "make a survey basemap from this DEM with GeolRouteMapper". While external control is on, any program running as your user can run Python in QGIS; turn it off when unused.
+
 ## Testing
+
 
 ```powershell
 & "C:\Program Files\QGIS 3.44.15\bin\python-qgis-ltr.bat" -m unittest discover -s tests -v

@@ -258,7 +258,18 @@ flowchart TD
 2. `dist/geol_route_mapper.zip` を選択してインストールします。
 3. **GeolRouteMapper** を有効化し、プラグインメニューまたはツールバーアイコンからパネルを開きます。
 
+## AI エージェントから使う（任意）
+
+プラグインは単体で使えます。[QGIS_code](https://github.com/petrologyF/qgis_code)（ターミナルから送った PyQGIS を QGIS で実行するプラグイン）を使うと、Claude Code などの AI エージェントが、開いている QGIS 上で操作できます。手順は3つです。
+
+1. **プラグイン**: QGIS_code（[Releases](https://github.com/petrologyF/qgis_code/releases)）と GeolRouteMapper を入れ、**プラグイン → QGIS_code → Allow external control** を ON にします。
+2. **クライアント**: `pipx install git+https://github.com/petrologyF/qgis_code` を実行し、`qgis-remote --list` で接続を確認します。
+3. **スキル**: このリポジトリの `skills/geol-route-mapper/` を、エージェントのスキルフォルダへ置きます（Claude Code は `~/.claude/skills/geol-route-mapper/`）。
+
+あとは「この DEM から GeolRouteMapper で調査用ベースマップを作って」のように頼みます。外部操作が ON の間は、同じユーザーで動くどのプログラムも QGIS で Python を実行できます。使わないときは OFF にしてください。
+
 ## 単体テスト
+
 
 ```powershell
 & "C:\Program Files\QGIS 3.44.15\bin\python-qgis-ltr.bat" -m unittest discover -s tests -v
