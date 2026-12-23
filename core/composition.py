@@ -406,7 +406,7 @@ def _contact_layers(label, contact, result, work_dir, group_name, interval, dem_
         boundary.setName(f"Geologic_Boundary_{stem}")
         boundary.setMapTipTemplate(f"<b>地質境界</b>　{title}<br>長さ [% round($length) %] m")
         if geologic:  # over unit fills the contacts follow the geological map convention
-            style_geologic_contact(boundary, contact["relation"])
+            style_geologic_contact(boundary)
         contours.setName(f"Stratum_Contours_{stem}")
         contours.setMapTipTemplate(f'地層等高線　{label}　標高 <b>[% "STRAT_ELEV" %]</b> m')
         found += [boundary, contours]

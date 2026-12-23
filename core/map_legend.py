@@ -2,10 +2,12 @@
 """Title block and geological legend in a panel to the right of each printed map.
 
 The panel follows the convention for geological maps: the legend is outside the map frame,
-units run from youngest (top) to oldest, and line symbols follow as their own group.
+units run from youngest (top) to oldest, and the symbols drawn on the map follow as their own
+group, each named in Japanese with the English wording under it.
 """
 
 import math
+import re
 
 from qgis.core import (
     QgsFillSymbol,
@@ -16,16 +18,33 @@ from qgis.core import (
     QgsProject,
 )
 from qgis.PyQt.QtCore import QPointF, Qt
-from qgis.PyQt.QtGui import QColor, QFont, QPolygonF
+from qgis.PyQt.QtGui import QColor, QFont, QFontDatabase, QFontMetricsF, QPolygonF
 
 from .geol_polygons import LAYER_PREFIX
 from .layer_select import visible_layers
+from .outcrop_points import HORIZONTAL_MAX_DIP, VERTICAL_MIN_DIP
 
-PANEL_MM = 58.0  # taken from the map frame's width, including the gap for latitude labels
+PANEL_MM = 68.0  # taken from the map frame's width, including the gap for latitude labels
 GAP_MM = 12.0
 DEFAULT_TITLE = "地質図"
 BOX_W, BOX_H, ROW_MM = 10.0, 6.0, 8.0
-FONT = "Yu Gothic"
+SYMBOL_W, SYMBOL_H = 10.0, 6.4
+TEXT_JA, TEXT_EN = 8.0, 6.5  # point sizes of the two lines of a symbol's name
+ENTRY_GAP = 2.4
+INK = "#000000"
+# A Mincho face as on printed geological maps; the generic serif face where none is installed.
+FONT_FAMILIES = ("Yu Mincho", "MS PMincho", "Noto Serif CJK JP", "IPAexMincho", "Hiragino Mincho ProN")
+
+# key: (name, English name), in the order of the legend
+SYMBOLS = {
+    "contact": ("地層・岩体の境界（存在確実，位置正確）",
+                "Boundary of geologic unit (identity and existence certain, location accurate)"),
+    "fault": ("断層（存在確実，位置正確）", "Fault (identity and existence certain, location accurate)"),
+    "dipping": ("層理面の走向及び傾斜", "Strike and dip of bedding plane"),
+    "horizontal": ("水平な層理面", "Horizontal bedding plane"),
+    "vertical": ("直立した層理面の走向", "Strike of vertical bedding plane"),
+}
+LINE_WIDTHS = {"contact": 0.3, "fault": 1.2}
 
 
 def _drawn(project, layers):
@@ -48,13 +67,13 @@ def panel_width(project=None, layers=None, title=None, legend=None):
 
 
 def legend_entries(project=None, layers=None):
-    """``{"units": [(label, colour)], "lines": [kind], "attitude": bool}`` of the drawn layers.
+    """``{"units": [(label, colour)], "symbols": [key]}`` of the drawn layers.
 
-    ``kind`` is ``contact``, ``unconformity`` or ``fault``. Units keep the order of the
-    polygon layer's categories (youngest first).
+    ``key`` is a key of ``SYMBOLS``; only what the layers actually hold is listed. Units keep
+    the order of the polygon layer's categories (youngest first).
     """
     project = project or QgsProject.instance()
-    units, lines, attitude = {}, set(), False
+    units, symbols = {}, set()
     for layer in _drawn(project, layers):
         name = layer.name()
         if name.startswith(LAYER_PREFIX):
@@ -62,92 +81,170 @@ def legend_entries(project=None, layers=None):
             for category in getattr(layer.renderer(), "categories", list)():
                 units.setdefault(str(category.value()), category.symbol().color().name())
         elif name.startswith("Fault_"):
-            lines.add("fault")
+            symbols.add("fault")
         elif name.startswith("Geologic_Boundary"):
-            lines.add("unconformity" if _is_wave(layer) else "contact")
+            symbols.add("contact")
         elif name.startswith(("Attitudes_", "Outcrops_")):
-            attitude = True
-    order = ("contact", "unconformity", "fault")
-    return {"units": list(units.items()), "lines": [k for k in order if k in lines], "attitude": attitude}
+            symbols |= _attitude_kinds(layer)
+    return {"units": list(units.items()), "symbols": [k for k in SYMBOLS if k in symbols]}
 
 
-def _is_wave(layer):
-    renderer = layer.renderer()
-    symbol = renderer.symbol() if hasattr(renderer, "symbol") else None
-    return bool(symbol) and symbol.symbolLayer(0).layerType() == "GeometryGenerator"
+def _attitude_kinds(layer):
+    """Which bedding symbols a layer of readings draws; a reading without a dip draws none."""
+    index = layer.fields().indexFromName("dip")
+    if index < 0:
+        return set()
+    kinds = set()
+    for feature in layer.getFeatures():
+        try:
+            dip = float(feature[index])
+        except (TypeError, ValueError):
+            continue
+        if dip <= HORIZONTAL_MAX_DIP:
+            kinds.add("horizontal")
+        elif dip >= VERTICAL_MIN_DIP:
+            kinds.add("vertical")
+        else:
+            kinds.add("dipping")
+    return kinds
 
 
-LINE_STYLES = {  # kind: (label, colour, width mm, wave height mm)
-    "contact": ("地層境界（整合）", "#111111", 0.3, 0.0),
-    "unconformity": ("不整合", "#111111", 0.45, 0.55),
-    "fault": ("断層", "#2A0A3D", 1.2, 0.0),
-}
+def serif_family():
+    """The first installed family of ``FONT_FAMILIES``, else the generic serif face."""
+    installed = set(QFontDatabase().families())
+    return next((family for family in FONT_FAMILIES if family in installed), "serif")
+
+
+def _font(size, bold=False, italic=False):
+    font = QFont(serif_family())
+    font.setStyleHint(QFont.Serif)
+    font.setPointSizeF(size)
+    font.setBold(bold)
+    font.setItalic(italic)
+    return font
+
+
+def _metrics(size, bold=False):
+    """Font metrics on a 100 px font and the factor that turns them into mm at ``size`` points."""
+    font = _font(size, bold)
+    font.setPixelSize(100)
+    return QFontMetricsF(font), size * 0.3528 / 100.0
+
+
+_NO_LINE_START = "）)，、。,.:;"
+
+
+def wrap(text, size, width, bold=False):
+    """``text`` broken into lines no wider than ``width`` mm.
+
+    Latin words stay whole; Japanese breaks between characters, preferably before a bracket.
+    """
+    metrics, mm = _metrics(size, bold)
+
+    def fits(part):
+        return metrics.horizontalAdvance(part.rstrip()) * mm <= width
+
+    lines, line = [], ""
+    for token in re.findall(r"（[^（）]*）|[!-~]+ *|.", text):
+        if fits(line + token) or (not line and fits(token)) or (line and token[0] in _NO_LINE_START):
+            line += token
+            continue
+        if line:
+            lines.append(line.rstrip())
+        line = ""
+        for char in token:  # a bracket or a word longer than the line
+            if line and not fits(line + char):
+                lines.append(line.rstrip())
+                line = ""
+            line += char
+    return lines + [line.rstrip()] if line else lines
+
+
+def text_block(text, size, width, bold=False):
+    """``(text with line breaks, height in mm)`` of a label ``width`` mm wide."""
+    lines = wrap(text, size, width - 2.0, bold)
+    metrics, mm = _metrics(size, bold)
+    return "\n".join(lines), len(lines) * metrics.lineSpacing() * mm + 1.0
+
+
+def _symbol_block(key, width):
+    ja, en = SYMBOLS[key]
+    ja, ja_h = text_block(ja, TEXT_JA, width)
+    en, en_h = text_block(en, TEXT_EN, width)
+    return ja, ja_h, en, en_h, max(ja_h + en_h, SYMBOL_H)
 
 
 def add_panel(layout, index, page_size, margin, title, subtitle, scale, entries):
     """The title block and legend of page ``index``, at the right edge of the page."""
     width = PANEL_MM - GAP_MM
     left = page_size[0] - margin - width
-    y = margin
-    heading = title or DEFAULT_TITLE
-    y = _label(layout, index, left, y, width, _text_height(heading, 14, width), heading, 14, bold=True)
+    bottom = page_size[1] - margin
+    y = _text(layout, index, left, margin, width, title or DEFAULT_TITLE, 15, bold=True)
     if subtitle:
-        y = _label(layout, index, left, y, width, _text_height(subtitle, 9, width), subtitle, 9)
-    y = _label(layout, index, left, y, width, 6.0, f"縮尺 1:{scale:,}", 9) + 3.0
+        y = _text(layout, index, left, y, width, subtitle, 8.5)
+    y = _text(layout, index, left, y, width, f"縮尺 1:{scale:,}", 9) + 1.5
     if entries is None:
         return
-    bottom = page_size[1] - margin
+    _line(layout, index, [(left, y), (left + width, y)], INK, 0.3)
+    y += 2.5
+
+    text_left = left + SYMBOL_W + 3.0
+    text_w = width - SYMBOL_W - 3.0
+    blocks = [(key, _symbol_block(key, text_w)) for key in entries["symbols"]]
+    # the symbols below the units keep their room however long the column is
+    reserved = sum(block[-1] + ENTRY_GAP for _, block in blocks) + (9.0 if blocks else 0.0)
     if entries["units"]:
-        y = _label(layout, index, left, y, width, 6.0, "地層（上が新しい）", 9, bold=True) + 1.0
+        y = _text(layout, index, left, y, width, "地層（上が新しい）", 9, bold=True) + 1.0
         name_w = width - BOX_W - 3.0
-        # the line symbols below the units keep their room however long the column is
-        limit = bottom - 2.0 - ROW_MM * (len(entries["lines"]) + bool(entries["attitude"]))
+        limit = bottom - reserved
         for number, (label, colour) in enumerate(entries["units"]):
-            height = max(BOX_H, _text_height(label, 9, name_w))
+            name, height = text_block(label, 9, name_w)
+            height = max(BOX_H, height)
             last = number == len(entries["units"]) - 1
             if y + height + (0.0 if last else ROW_MM) > limit:  # say so instead of dropping silently
                 left_out = len(entries["units"]) - number
-                y = _label(layout, index, left, y, width, BOX_H, f"ほか {left_out} 層は欄に入りません", 8) + 2.0
+                y = _text(layout, index, left, y, width, f"ほか {left_out} 層は欄に入りません", 8) + 1.0
                 break
             _unit_box(layout, index, left, y, label, colour)
-            _label(layout, index, left + BOX_W + 3.0, y, name_w, height, label, 9)
+            _label(layout, index, left + BOX_W + 3.0, y, name_w, height, name, 9)
             y += height + (ROW_MM - BOX_H)
-    y += 2.0
-    for kind in entries["lines"]:
-        if y + BOX_H > bottom:
+    if not blocks:
+        return
+    y = _text(layout, index, left, y + 2.0, width, "凡例　Symbols", 9, bold=True) + 1.5
+    for number, (key, (ja, ja_h, en, en_h, height)) in enumerate(blocks):
+        if y + height > bottom:
+            if y + 4.0 <= bottom:
+                _text(layout, index, left, y, width, f"ほか {len(blocks) - number} 件の記号は欄に入りません", 7)
             return
-        text, colour, line_width, wave = LINE_STYLES[kind]
-        _line(layout, index, _wave_points(left, y + BOX_H / 2, BOX_W, wave), colour, line_width)
-        _label(layout, index, left + BOX_W + 3.0, y, width - BOX_W - 3.0, BOX_H, text, 9)
-        y += ROW_MM
-    if entries["attitude"] and y + BOX_H <= bottom:
-        middle = y + 2.0
-        _line(layout, index, [(left + 1.0, middle), (left + 9.0, middle)], "#000000", 0.5)
-        _line(layout, index, [(left + 5.0, middle), (left + 5.0, middle + 2.5)], "#000000", 0.5)
-        _label(layout, index, left + BOX_W + 3.0, y, width - BOX_W - 3.0, BOX_H, "走向・傾斜", 9)
+        _symbol(layout, index, key, left, y)
+        _label(layout, index, text_left, y, text_w, ja_h, ja, TEXT_JA)
+        _label(layout, index, text_left, y + ja_h, text_w, en_h, en, TEXT_EN)
+        y += height + ENTRY_GAP
 
 
-def _text_width(text, size):
-    """Width in mm on one line: full-width characters take the point size, others about 0.6 of it."""
-    em = size * 0.3528
-    return sum(em if ord(c) > 0x2E7F else em * 0.6 for c in text)
+def _symbol(layout, index, key, left, top):
+    """The graphic of ``key`` in a box ``SYMBOL_W`` by ``SYMBOL_H`` mm, lines rising at 30 degrees."""
+    cx, cy = left + SYMBOL_W / 2, top + SYMBOL_H / 2
+    along = (math.cos(math.radians(30)), -math.sin(math.radians(30)))
+    down = (-along[1], along[0])  # across the strike, to the lower right
 
+    def at(a, d=0.0):
+        return (cx + along[0] * a + down[0] * d, cy + along[1] * a + down[1] * d)
 
-def _text_height(text, size, width):
-    """Height in mm of a label that may wrap."""
-    em = size * 0.3528
-    lines = max(math.ceil(_text_width(text, size) / (width - 4.0)), 1)
-    return lines * em * 1.5 + 2.0
-
-
-def _wave_points(left, middle, width, height):
-    if not height:
-        return [(left, middle), (left + width, middle)]
-    steps = 40
-    return [
-        (left + width * i / steps, middle + height * math.sin(2 * math.pi * (width * i / steps) / 3.0))
-        for i in range(steps + 1)
-    ]
+    if key in LINE_WIDTHS:
+        half = SYMBOL_W / 2 / along[0]
+        _line(layout, index, [at(-half), at(half)], INK, LINE_WIDTHS[key])
+        return
+    if key == "horizontal":
+        _line(layout, index, [(cx - 3.2, cy), (cx + 3.2, cy)], INK, 0.3)
+        _line(layout, index, [(cx, cy - 3.2), (cx, cy + 3.2)], INK, 0.3)
+    else:
+        _line(layout, index, [at(-4.0), at(4.0)], INK, 0.4)
+        _line(layout, index, [at(0, -2.0 if key == "vertical" else 0.0), at(0, 2.0)], INK, 0.4)
+    _dot(layout, index, cx, cy)
+    if key == "dipping":
+        x, y = at(0, 2.0)
+        _label(layout, index, x + 0.3, y - 1.6, 5.0, 3.4, "35", 6, italic=True)
 
 
 def _position(layout, index, x, y):
@@ -167,18 +264,29 @@ def _place(layout, item, index, x, y, w, h):
     layout.addLayoutItem(item)
 
 
-def _label(layout, index, x, y, w, h, text, size, bold=False, align=Qt.AlignLeft):
+def _label(layout, index, x, y, w, h, text, size, bold=False, italic=False, align=Qt.AlignLeft):
     """A label; returns the y below it."""
     item = QgsLayoutItemLabel(layout)
     item.setText(text)
-    font = QFont(FONT, size)
-    font.setBold(bold)
-    item.setFont(font)
-    item.setFontColor(QColor("#111111"))
+    item.setFont(_font(size, bold, italic))
+    item.setFontColor(QColor(INK))
     item.setHAlign(align)
     item.setVAlign(Qt.AlignVCenter)
     _place(layout, item, index, x, y, w, h)
     return y + h
+
+
+def _text(layout, index, x, y, w, text, size, bold=False):
+    """A label as tall as its wrapped text needs; returns the y below it."""
+    text, height = text_block(text, size, w, bold)
+    return _label(layout, index, x, y, w, height, text, size, bold)
+
+
+def _dot(layout, index, x, y, size=1.0):
+    dot = QgsLayoutItemShape(layout)
+    dot.setShapeType(QgsLayoutItemShape.Ellipse)
+    dot.setSymbol(QgsFillSymbol.createSimple({"color": INK, "outline_style": "no"}))
+    _place(layout, dot, index, x - size / 2, y - size / 2, size, size)
 
 
 def _unit_box(layout, index, x, y, label, colour):
@@ -186,7 +294,8 @@ def _unit_box(layout, index, x, y, label, colour):
     box.setShapeType(QgsLayoutItemShape.Rectangle)
     box.setSymbol(QgsFillSymbol.createSimple({"color": colour, "outline_color": "#111111", "outline_width": "0.2"}))
     _place(layout, box, index, x, y, BOX_W, BOX_H)
-    if _text_width(label, 8) <= BOX_W - 1.0:  # a long name is only written beside the box
+    metrics, mm = _metrics(8)
+    if metrics.horizontalAdvance(label) * mm <= BOX_W - 1.0:  # a long name is only written beside the box
         _label(layout, index, x, y, BOX_W, BOX_H, label, 8, align=Qt.AlignHCenter)
 
 
