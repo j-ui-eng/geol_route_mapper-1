@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """The outcrops a trial was built from, with their misfit to the modeled surface."""
 
+import re
 import zlib
 
 import numpy as np
@@ -109,7 +110,10 @@ UNIT_PALETTE = ("#0072B2", "#009E73", "#CC79A7", "#56B4E9", "#7B3294", "#8C564B"
 
 
 def label_colour(label, kind=None):
-    """Colour of a reading: black for a boundary, else the unit's own colour (A blue, B green, ...)."""
+    """Colour of a reading: black for a boundary, else the unit's own colour.
+
+    A is blue, B green, ...; a trailing number steps on from there (A1 blue, A2 green, ...).
+    """
     label = str(label or "").strip()
     if kind in ("boundary", "境界") or "/" in label:
         return COLOUR_BOUNDARY
@@ -117,6 +121,9 @@ def label_colour(label, kind=None):
         return COLOUR_UNIT
     first = label[0].upper()
     index = ord(first) - ord("A") if "A" <= first <= "Z" else zlib.crc32(label.encode("utf-8"))
+    number = re.search(r"\d+$", label)
+    if number and "A" <= first <= "Z":
+        index += int(number.group()) - 1
     return UNIT_PALETTE[index % len(UNIT_PALETTE)]
 
 
