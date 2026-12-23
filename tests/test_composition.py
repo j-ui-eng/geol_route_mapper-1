@@ -176,7 +176,9 @@ class TestUnconformityResult(CompositionCase):
                 self.assertTrue(all(metrics.horizontalAdvance(line) * mm <= 40.0 for line in lines), lines)
                 self.assertEqual("".join(lines).replace(" ", ""), text.replace(" ", ""))
         self.assertIn("certain,", " ".join(map_legend.wrap(map_legend.SYMBOLS["contact"][1], 6.5, 40.0)).split())
-        ja = map_legend.wrap(map_legend.SYMBOLS["contact"][0], map_legend.TEXT_JA, 40.0)
+        contact = map_legend.SYMBOLS["contact"][0]
+        metrics, mm = map_legend._metrics(map_legend.TEXT_JA)  # fonts differ: just too narrow for one line
+        ja = map_legend.wrap(contact, map_legend.TEXT_JA, metrics.horizontalAdvance(contact) * mm - 1.0)
         self.assertEqual(ja[-1], "（存在確実，位置正確）")
         for width in range(30, 70):
             lines = map_legend.wrap("デモ　褶曲・不整合・断層", 15, float(width))
