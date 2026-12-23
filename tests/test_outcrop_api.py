@@ -64,6 +64,9 @@ class OutcropApiTest(ops.ApiTestCase):
             memory.setDataSource(path, memory.name(), "ogr")
             self.assert_ok(self.api.add_outcrop(120, 130, label="A/B"))
             self.assertEqual(self._layer_rows(), [(1, "A", 20), (2, "A/B", 0)])
+            layer = map_layers.managed_layer(map_layers.ENTERED_PROPERTY)
+            field = layer.fields().indexFromName("symbol_strike")
+            self.assertAlmostEqual(next(f[field] for f in layer.getFeatures() if f["label"] == "A"), 30.0, delta=0.1)
             QgsProject.instance().clear()
 
 if __name__ == "__main__":

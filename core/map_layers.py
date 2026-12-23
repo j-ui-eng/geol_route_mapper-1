@@ -5,7 +5,6 @@ nothing is drawn on the canvas outside the layer tree.
 """
 
 import json
-import re
 
 from qgis.core import (
     QgsCoordinateReferenceSystem,
@@ -65,18 +64,20 @@ def _refill(project, prop, name, uri, crs, rows):
         layer.setCustomProperty(prop, True)
         project.addMapLayer(layer, False)
         project.layerTreeRoot().insertLayer(0, layer)
+    elif layer.providerType() != "memory":
+        # made permanent: the file has other columns (fid, the strike as stored values),
+        # so go back to a mirror of the panel and style it again
+        layer.setDataSource(uri, layer.name(), "memory")
+        layer.removeCustomProperty(_STYLE_KEY)
     if crs is not None and crs.isValid():
         layer.setCrs(crs)
     provider = layer.dataProvider()
     provider.truncate()
-    names = re.findall(r"field=(\w+):", uri)
     features = []
     for geometry, attributes in rows:
         feature = QgsFeature(layer.fields())
         feature.setGeometry(geometry)
-        # by name: a layer made permanent has gained a leading "fid" column
-        for name, value in zip(names, attributes):
-            feature.setAttribute(name, value)
+        feature.setAttributes(attributes)
         features.append(feature)
     provider.addFeatures(features)
     layer.updateExtents()
@@ -129,7 +130,7 @@ def sync_range(key, title, polygon, authid, project=None):
     crs = QgsCoordinateReferenceSystem(authid) if authid else None
     if layer is not None:
         crs = crs or layer.crs()
-        rows = [(QgsGeometry(f.geometry()), f.attributes()) for f in layer.getFeatures() if f["key"] != key]
+        rows = [(QgsGeometry(f.geometry()), [f["key"], f["title"]]) for f in layer.getFeatures() if f["key"] != key]
         if polygon is not None and layer.crs() != crs:
             rows = [(g, a) for g, a in rows if g.transform(_between(layer.crs(), crs, project)) == 0]
     if polygon is not None:
