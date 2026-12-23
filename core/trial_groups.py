@@ -12,7 +12,7 @@ them any more and nothing is removed automatically.
 import re
 import unicodedata
 
-from qgis.core import QgsLayerTreeGroup, QgsProject
+from qgis.core import QgsLayerTreeGroup, QgsLayerTreeLayer, QgsProject
 
 LEGACY_MODEL_PREFIX = "Model_"
 SUMMARY_KEY = "geolroutemapper/summary"
@@ -113,8 +113,23 @@ def add_import_group(root, name):
 
 
 def add_basemap_group(root):
-    """The ``Basemap`` group: below trials and imports, above the person's own layers."""
-    return root.insertGroup(insertion_index(root, RANK_BASEMAP), BASEMAP_NAME)
+    """The ``Basemap`` group: below trials and imports, above the person's own layers.
+
+    Field readings drawn with strike and dip marks stay above it: the marks hide
+    next to nothing, and contours drawn over them make them hard to read.
+    """
+    children = root.children()
+    index = insertion_index(root, RANK_BASEMAP)
+    while index < len(children) and _shows_marks(children[index]):
+        index += 1
+    return root.insertGroup(index, BASEMAP_NAME)
+
+
+def _shows_marks(node):
+    from .outcrop_points import STYLE_PROPERTY  # that module imports this one
+
+    layer = node.layer() if isinstance(node, QgsLayerTreeLayer) else None
+    return bool(layer and layer.customProperty(STYLE_PROPERTY))
 
 
 def collapse_other_trials(root, keep):
