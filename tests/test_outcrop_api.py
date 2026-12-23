@@ -1,0 +1,50 @@
+"""Outcrops added, edited and removed through the API keep the table and layer in step."""
+import unittest
+
+import test_api_operations as ops
+
+from qgis.core import QgsProject
+
+from geol_route_mapper.core import map_layers
+
+
+class OutcropApiTest(ops.ApiTestCase):
+    def _layer_rows(self):
+        layer = map_layers.managed_layer(map_layers.ENTERED_PROPERTY)
+        if layer is None:
+            return []
+        return sorted((f["row"], f["label"], f["dip"] if f["dip"] else 0) for f in layer.getFeatures())
+
+    def test_add_update_delete(self):
+        first = self.assert_ok(self.api.add_outcrop(50, 60, strike_deg=30, dip_deg=20, label="A"))
+        self.assert_ok(self.api.add_outcrop(120, 130, label="A/B"))
+        self.assertEqual(first["outcrop"]["kind"], "attitude")
+        self.assertIsNotNone(first["outcrop"]["z"])
+        self.assertEqual(self._layer_rows(), [(1, "A", 20), (2, "A/B", 0)])
+
+        changed = self.assert_ok(self.api.update_outcrop(first["row"], dip_deg=45))
+        self.assertEqual((changed["outcrop"]["strike_deg"], changed["outcrop"]["dip_deg"]), (30.0, 45.0))
+        moved = self.assert_ok(self.api.update_outcrop(1, x=80, y=90))
+        self.assertAlmostEqual(moved["outcrop"]["x"], 80, places=1)
+        self.assertEqual(self._layer_rows()[0], (1, "A", 45))
+        off = self.assert_ok(self.api.update_outcrop(1, enabled=False))
+        self.assertFalse(off["outcrop"]["enabled"])
+        self.assertEqual(len(self._layer_rows()), 1)
+
+        self.assertEqual(self.assert_ok(self.api.delete_outcrop(1))["remaining"], 1)
+        self.assertEqual(self._layer_rows(), [(1, "A/B", 0)])
+        self.assertEqual(self.api.get_state()["boundary_choice"]["targets"], ["A/B"])
+        self.assert_ok(self.api.delete_outcrop(1))
+        self.assertEqual(self.assert_ok(self.api.list_outcrops())["outcrops"], [])
+        self.assertEqual(self.api.get_state()["boundary_choice"]["targets"], [])
+
+    def test_bad_input_changes_nothing(self):
+        self.assert_failed(self.api.add_outcrop(50, 60, strike_deg=30, label="A"), "invalid_argument")
+        self.assert_failed(self.api.add_outcrop(9999, 9999, label="A/B"), "invalid_argument")
+        self.assert_failed(self.api.add_outcrop(50, 60, label="A"), "invalid_argument")  # no attitude
+        self.assert_failed(self.api.delete_outcrop(99), "invalid_argument")
+        self.assertEqual(self.assert_ok(self.api.list_outcrops())["outcrops"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()
