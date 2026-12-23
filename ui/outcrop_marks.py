@@ -79,7 +79,7 @@ class OutcropMarks(QgsMapCanvasItem):
                 reach = along * ((BAR_MM / 2 + extra) * mm)
                 painter.drawLine(centre - reach, centre + reach)
                 painter.drawLine(centre, centre + across * ((TICK_MM + extra) * mm))
-            if HORIZONTAL_MAX_DIP < mark["dip"] < VERTICAL_MIN_DIP:
+            if mark.get("dip") is not None and HORIZONTAL_MAX_DIP < mark["dip"] < VERTICAL_MIN_DIP:
                 self._paint_dip(painter, centre + across * (DIP_NUMBER_MM * mm), mark["dip"], line)
         painter.setPen(QPen(QColor("#FFFFFF"), 0.3 * mm))
         painter.setBrush(dot)

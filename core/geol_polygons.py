@@ -23,6 +23,8 @@ from qgis.core import (
 )
 from qgis.PyQt.QtGui import QColor
 
+from .fonts import map_font
+from .stratigraphy import unit_colour
 from .surface_cutting import NO_UNIT
 from .utils import make_field
 
@@ -30,16 +32,18 @@ LAYER_PREFIX = "Geology_Polygons"
 MIN_AREA_M2 = 100.0  # smaller islands are merged into their largest neighbour
 LABEL_MIN_AREA_M2 = 2000.0  # smaller polygons carry no unit symbol
 FILL_OPACITY = 0.65  # contours of the base map stay readable under the fill
-# Calm tints, youngest first: younger units are lighter, older ones darker.
-UNIT_TINTS = ("#FBF3B9", "#F3D998", "#CFE0A8", "#A9D3BC", "#A8C3E0", "#C3AFD6", "#DBA6A0", "#B59C7C")
+FILL_WHITE = 0.6  # share of white in the fill of a unit with no colour of its own
+
+
+def _pale(colour):
+    base = QColor(colour)
+    mixed = (round(v + (255 - v) * FILL_WHITE) for v in (base.red(), base.green(), base.blue()))
+    return "#{:02X}{:02X}{:02X}".format(*mixed)
 
 
 def unit_colours(legend):
-    """``{unit label: "#RRGGBB"}``: the unit's own colour, else a tint by its place in the column."""
-    return {
-        entry["label"]: entry.get("colour") or UNIT_TINTS[index % len(UNIT_TINTS)]
-        for index, entry in enumerate(legend)
-    }
+    """``{unit label: "#RRGGBB"}``: the unit's own colour, else a pale shade of its mark colour."""
+    return {entry["label"]: entry.get("colour") or _pale(unit_colour(entry)) for entry in legend}
 
 
 def _memory_raster(grid, geotransform, projection):
@@ -133,6 +137,7 @@ def _unit_labeling():
     over = getattr(getattr(Qgis, "LabelPlacement", None), "OverPoint", None)
     settings.placement = over if over is not None else QgsPalLayerSettings.OverPoint
     text = QgsTextFormat()
+    text.setFont(map_font())
     text.setSize(10)
     text.setColor(QColor("#111111"))
     buffer = QgsTextBufferSettings()

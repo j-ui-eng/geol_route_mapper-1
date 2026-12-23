@@ -62,6 +62,20 @@ LABEL_MODES = (LABEL_INDEX, LABEL_MAIN, LABEL_NONE)
 ROAD_ERROR_MODES = ("skip", "error")
 
 
+def _set_spins(*wanted):
+    """Put ``(spin box, value, name)`` into the panel; None keeps what is there.
+
+    The range of each box is the rule for the API too. Every value is checked
+    before the first box changes, so a refused call leaves the panel as it was.
+    """
+    given = [(spin, float(value), name) for spin, value, name in wanted if value is not None]
+    for spin, value, name in given:
+        if not spin.minimum() <= value <= spin.maximum():
+            raise ValueError(f"{name} は {spin.minimum():g} から {spin.maximum():g} の範囲です（指定: {value:g}）。")
+    for spin, value, _ in given:
+        spin.setValue(value)
+
+
 class ApiError(Exception):
     """A failure with a code and the next action; the decorator turns it into a dict."""
 
@@ -363,6 +377,7 @@ OPERATIONS = {
             "crs": _CRS,
             "overlap_ratio": _arg("float", print_layout.OVERLAP_RATIO, "隣のページと重ねる割合（地図枠の幅・高さに対する比）", allowed="0.0..0.25"),
             "title": _arg("str | None", None, "図のタイトル。指定すると地図の右に欄を取る"),
+            "subtitle": _arg("str | None", None, "サブタイトル。指定すると地図の右に欄を取る"),
             "legend": _arg("bool | None", None, "地質凡例の欄。None は地層ポリゴンを描くときだけ"),
             "layers": _arg("list | None", None, "create_print_layout に渡すのと同じレイヤ。None は地図に表示中のレイヤ"),
         },
@@ -386,6 +401,7 @@ OPERATIONS = {
             "title": _arg("str | None", None, "図のタイトル。指定すると地図の右に欄を取る"),
             "subtitle": _arg("str | None", None, "サブタイトル"),
             "legend": _arg("bool | None", None, "地質凡例の欄（地層は新しい順）。None は地層ポリゴンを描くときだけ"),
+            "fine_contours": _arg("bool", True, "ベースマップの補助（1 m）等高線を印刷に含める。画面の表示は変えない"),
             "layers": _arg("[layer | id | name | group name] | None", None, _LAYERS_HELP + " None は表示中のレイヤ、[] はエラー。指定すると地図アイテムに固定（前面から背面はレイヤツリーの順）"),
         },
         "errors": [f"too_many_pages: {print_layout.CONFIRM_ABOVE} 枚超。planned に見積もりを返し、何も作らない"],
@@ -629,14 +645,13 @@ class GeolRouteMapperAPI:
         layer = self._resolve_dem(dem)
 
         # The panel keeps the same values, so a later click on the button repeats this run.
-        if index_interval is not None:
-            dock.bm_index_interval.setValue(float(index_interval))
-        if contour_interval is not None:
-            dock.bm_contour_interval.setValue(float(contour_interval))
+        _set_spins(
+            (dock.bm_index_interval, index_interval, "index_interval"),
+            (dock.bm_contour_interval, contour_interval, "contour_interval"),
+            (dock.bm_aux_interval, aux_interval or None, "aux_interval"),  # 0 switches the lines off
+        )
         if aux_interval is not None:
             dock.bm_aux_enabled.setChecked(bool(aux_interval))
-            if aux_interval:
-                dock.bm_aux_interval.setValue(float(aux_interval))
         if label_mode is not None:
             dock.bm_label_mode.setCurrentIndex(dock.bm_label_mode.findData(label_mode))
         if fetch_roads is not None:
@@ -893,10 +908,10 @@ class GeolRouteMapperAPI:
         dock = self._dock()
         dem_layer = self._resolve_dem(dem)
         dock.st_radio_planar.setChecked(True)
-        if contour_interval is not None:
-            dock.st_contour_interval.setValue(float(contour_interval))
-        if declination_west_deg is not None:
-            dock.st_declination.setValue(float(declination_west_deg))
+        _set_spins(
+            (dock.st_contour_interval, contour_interval, "contour_interval"),
+            (dock.st_declination, declination_west_deg, "declination_west_deg"),
+        )
         if lat is not None and lon is not None:
             x0, y0 = dock._latlon_to_xy(float(lat), float(lon), working_crs(dem_layer))
         given = (x0, y0, z0, strike_deg, dip_deg)
@@ -981,10 +996,10 @@ class GeolRouteMapperAPI:
         dock = self._dock()
         dem_layer = self._resolve_dem(dem)
         dock.st_radio_curved.setChecked(True)
-        if contour_interval is not None:
-            dock.st_contour_interval.setValue(float(contour_interval))
-        if declination_west_deg is not None:
-            dock.st_declination.setValue(float(declination_west_deg))
+        _set_spins(
+            (dock.st_contour_interval, contour_interval, "contour_interval"),
+            (dock.st_declination, declination_west_deg, "declination_west_deg"),
+        )
         params = self._boundary_params(
             dock, outcrops, target_boundary, attitude_labels, smoothness, suppress_outliers, boundary_weight,
             integration,
@@ -1024,10 +1039,10 @@ class GeolRouteMapperAPI:
         dock = self._dock()
         dem_layer = self._resolve_dem(dem)
         dock.st_radio_curved.setChecked(True)
-        if contour_interval is not None:
-            dock.st_contour_interval.setValue(float(contour_interval))
-        if declination_west_deg is not None:
-            dock.st_declination.setValue(float(declination_west_deg))
+        _set_spins(
+            (dock.st_contour_interval, contour_interval, "contour_interval"),
+            (dock.st_declination, declination_west_deg, "declination_west_deg"),
+        )
         if control_points is None and outcrop_attitudes is None:
             points, attitudes = dock._read_curved_rows(require_attitudes=True)
         else:
@@ -1341,9 +1356,10 @@ class GeolRouteMapperAPI:
         title=None,
         legend=None,
         layers=None,
+        subtitle=None,
     ):
         picked = None if layers is None else self._picked_layers(layers)
-        panel = map_legend.panel_width(QgsProject.instance(), picked, title, legend)
+        panel = map_legend.panel_width(QgsProject.instance(), picked, title or subtitle, legend)
         plan, _, _ = self._print_plan(
             self._dock(), paper, landscape, scale, dem, extent, crs, overlap_ratio, panel
         )
@@ -1367,6 +1383,7 @@ class GeolRouteMapperAPI:
         title=None,
         subtitle=None,
         legend=None,
+        fine_contours=True,
     ):
         picked = self._picked_layers(layers)
         dock = self._dock()
@@ -1395,6 +1412,7 @@ class GeolRouteMapperAPI:
             title=title,
             subtitle=subtitle,
             legend=legend,
+            fine_contours=bool(fine_contours),
         )
         if open_designer:
             dock.iface.openLayoutDesigner(layout)

@@ -19,6 +19,7 @@ from qgis.core import (
     QgsCoordinateTransform,
     QgsRasterLayer,
     QgsLineSymbol,
+    QgsMapLayerStyle,
     QgsPalLayerSettings,
     QgsProject,
     QgsRuleBasedLabeling,
@@ -29,6 +30,7 @@ from qgis.core import (
 )
 from qgis.PyQt.QtGui import QColor
 
+from .fonts import map_font
 from .dem import check_dem, fill_nodata, mosaic_dems, with_exact_range
 from .persistence import outputs_dir, persist_layers
 from .roads import fetch_osm_roads, set_credit
@@ -49,7 +51,8 @@ LEGACY_BASEMAP_GROUP_NAMES = (
 # Pale grey styles for black-and-white printing and hand notes.
 INDEX_COLOUR, INDEX_WIDTH = "#666666", 0.30
 MAIN_COLOUR, MAIN_WIDTH = "#999999", 0.18
-AUX_COLOUR, AUX_WIDTH = "#C8C8C8", 0.08
+AUX_COLOUR, AUX_WIDTH = "#ADADAD", 0.08  # dark enough to survive a black-and-white print
+AUX_LABEL = "Auxiliary contour"
 LABEL_COLOUR = "#555555"
 
 
@@ -95,6 +98,7 @@ def apply_contour_labels(
     buffer.setColor(QColor("#FFFFFF"))
 
     text_format = QgsTextFormat()
+    text_format.setFont(map_font())
     text_format.setSize(8.0)
     text_format.setColor(QColor(LABEL_COLOUR))
     text_format.setBuffer(buffer)
@@ -168,13 +172,15 @@ def style_contour_layer(
         else:
             rule.setFilterExpression(expression)
         root_rule.appendChild(rule)
+        return rule
 
     add(INDEX_COLOUR, INDEX_WIDTH, f"Index contour ({index_interval:g} m)",
         index_expression(field_name, index_interval))
     if aux_interval:
         add(MAIN_COLOUR, MAIN_WIDTH, f"Main contour ({main_interval:g} m)",
             index_expression(field_name, main_interval))
-        add(AUX_COLOUR, AUX_WIDTH, f"Auxiliary contour ({aux_interval:g} m)", otherwise=True)
+        # off on screen, where they would crowd the map; print layouts switch them on
+        add(AUX_COLOUR, AUX_WIDTH, f"{AUX_LABEL} ({aux_interval:g} m)", otherwise=True).setActive(False)
     else:
         add(MAIN_COLOUR, MAIN_WIDTH, f"Main contour ({main_interval:g} m)", otherwise=True)
 
@@ -187,6 +193,34 @@ def style_contour_layer(
         main_interval=main_interval,
     )
     contour_layer.triggerRepaint()
+
+
+def _aux_rules(layer):
+    """The auxiliary contour rules of ``layer`` (empty for every other layer)."""
+    renderer = layer.renderer() if isinstance(layer, QgsVectorLayer) else None
+    if not isinstance(renderer, QgsRuleBasedRenderer):
+        return []
+    return [rule for rule in renderer.rootRule().children() if rule.label().startswith(AUX_LABEL)]
+
+
+def fine_contour_overrides(layers, include):
+    """``{layer id: style XML}`` that makes a layout map draw (or leave out) the auxiliary lines.
+
+    Every layer with auxiliary lines is listed, so that a saved layout keeps the
+    choice when the screen changes later. The layers themselves, and so the map
+    canvas, are not touched.
+    """
+    overrides = {}
+    for layer in layers:
+        if not _aux_rules(layer):
+            continue
+        copy = layer.clone()
+        for rule in _aux_rules(copy):
+            rule.setActive(include)
+        style = QgsMapLayerStyle()
+        style.readFromLayer(copy)
+        overrides[layer.id()] = style.xmlData()
+    return overrides
 
 
 def _run_contour(dem_path, interval, field_name, out_path, tolerance=0.0):
@@ -312,6 +346,7 @@ def create_basemap_groups(contour_layer, road_layer=None, project=None):
     proj = project or QgsProject.instance()
     root = proj.layerTreeRoot()
     group_shown, layer_shown = None, {}
+    aux_shown = False
     for name in (BASEMAP_GROUP_NAME,) + LEGACY_BASEMAP_GROUP_NAMES:
         existing = root.findGroup(name)
         if existing is not None:
@@ -319,9 +354,13 @@ def create_basemap_groups(contour_layer, road_layer=None, project=None):
                 group_shown = existing.itemVisibilityChecked()
             for node in existing.findLayers():
                 layer_shown.setdefault(node.name(), node.itemVisibilityChecked())
+                aux_shown = aux_shown or any(rule.active() for rule in _aux_rules(node.layer()))
             proj.removeMapLayers([node.layerId() for node in existing.findLayers()])
             root.removeChildNode(existing)
 
+    if aux_shown:  # switched on in the layer panel: keep them on
+        for rule in _aux_rules(contour_layer):
+            rule.setActive(True)
     group = trial_groups.add_basemap_group(root)
     if road_layer is not None:
         set_credit(road_layer)

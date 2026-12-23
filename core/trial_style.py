@@ -15,6 +15,8 @@ from qgis.core import (
 from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtGui import QColor
 
+from .fonts import map_font
+
 CONTOUR_COLOUR = "#7B1FA2"
 BOUNDARY_COLOUR = "#D32F2F"
 INDEX_EVERY = 5  # every fifth stratum contour is thicker and labelled
@@ -37,6 +39,7 @@ def _contour_labeling(major):
     settings.isExpression = True
     settings.placement = getattr(getattr(Qgis, "LabelPlacement", None), "Line", None) or QgsPalLayerSettings.Line
     text = QgsTextFormat()
+    text.setFont(map_font())
     text.setSize(7)
     text.setColor(QColor(CONTOUR_COLOUR))
     buffer = QgsTextBufferSettings()

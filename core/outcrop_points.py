@@ -28,6 +28,7 @@ from qgis.core import (
     QgsVectorLayerSimpleLabeling,
 )
 
+from .fonts import map_font
 from .boundary_rows import (
     DIP, KIND, LABEL, STRIKE, TABLE_ROW, X, Y, Z,
     default_attitude_labels, normalise_rows, reference_rows, target_rows,
@@ -152,18 +153,23 @@ def set_project_symbol_mode(mode):
     QgsProject.instance().writeEntry(*_MODE_KEY, check_symbol_mode(mode))
 
 
-def legible(colour):
+def legible(colour, limit=140):
     """``colour``, darkened if it is too pale to read as a thin line on paper."""
     result = QColor(colour)
-    while 0.299 * result.red() + 0.587 * result.green() + 0.114 * result.blue() > 140:
+    while 0.299 * result.red() + 0.587 * result.green() + 0.114 * result.blue() > limit:
         result = result.darker(115)
     return result.name().upper()
+
+
+UNIT_MARK_LUMA = 90  # unit marks sit on a fill of their own hue
 
 
 def mark_colours(colour, mode):
     """``(bar and tick, centre dot)`` colours of a mark whose own colour is ``colour``."""
     if mode == UNIT:
-        return legible(colour), legible(colour)
+        # a flagged reading keeps its orange; the others darken against their unit's fill
+        shade = legible(colour, 140 if colour == COLOUR_FLAGGED else UNIT_MARK_LUMA)
+        return shade, shade
     if mode == BLACK:
         return INK, INK
     return INK, colour
@@ -261,6 +267,7 @@ _DIP_TEXT = f'CASE WHEN {_INCLINED} THEN to_string(round("dip")) END'
 def _dip_settings(strike, colour_expression=None):
     """Label settings writing the dip in degrees past the tip of the dip tick."""
     text = QgsTextFormat()
+    text.setFont(map_font())
     text.setSize(DIP_NUMBER_PT)
     text.setColor(QColor(INK))
     halo = QgsTextBufferSettings()

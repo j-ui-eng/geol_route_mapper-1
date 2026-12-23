@@ -189,7 +189,7 @@ class TestUnitPolygons(unittest.TestCase):
         ]
         layer = geol_polygons.create_unit_layer(grid, legend, GT, _wkt(), "EPSG:6676", "Geology_Polygons_t")
         rows = {f["unit_label"]: (f["unit_order"], f["colour"], f["area_m2"]) for f in layer.getFeatures()}
-        self.assertEqual(rows["A"], (0, geol_polygons.UNIT_TINTS[0], 20000.0))
+        self.assertEqual(rows["A"], (0, geol_polygons.unit_colours([{"label": "A"}])["A"], 20000.0))
         self.assertEqual(rows["B"], (1, "#123456", 20000.0))
         self.assertEqual([c.value() for c in layer.renderer().categories()], ["A", "B"])
         self.assertTrue(layer.labelsEnabled())
@@ -262,7 +262,7 @@ class TestSymbolColourModes(unittest.TestCase):
         layer = outcrop_points.style_input_layer(self._layer(self.ROWS), mode="unit", colours={"A": "#FBF3B9"})
         unit = self._colours(layer, "Attitude A")[2:]
         self.assertEqual(len(set(unit)), 1)
-        self.assertEqual(unit[0], outcrop_points.legible("#FBF3B9"))
+        self.assertEqual(unit[0], outcrop_points.legible("#FBF3B9", outcrop_points.UNIT_MARK_LUMA))
         self.assertLess(QColor(unit[0]).lightness(), QColor("#FBF3B9").lightness())
         outcrop_points.style_input_layer(layer, mode="black")
         self.assertEqual(self._colours(layer, "Attitude A")[2:], ["#000000"] * 3)

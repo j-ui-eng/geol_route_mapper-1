@@ -45,6 +45,8 @@ def _contour_layer(values):
 
 def _kind(layer, value):
     """``(colour, width mm)`` of the symbol the renderer gives to ``ELEV = value``."""
+    for rule in bg._aux_rules(layer):  # off on screen; switch on to read its style
+        rule.setActive(True)
     renderer = layer.renderer()
     renderer.startRender(QgsRenderContext(), layer.fields())
     try:
@@ -60,13 +62,14 @@ class ContourClassTest(unittest.TestCase):
         values = [50.0, 100.0, 10.0, 60.0, 1.0, 51.0, 9.0]
         layer = _contour_layer(values)
         bg.style_contour_layer(layer, 50.0, main_interval=10.0, aux_interval=1.0)
+        self.assertEqual([rule.active() for rule in bg._aux_rules(layer)], [False])
         self.assertEqual(_kind(layer, 100.0), ("#666666", 0.30))
         self.assertEqual(_kind(layer, 50.0), ("#666666", 0.30))
         self.assertEqual(_kind(layer, 10.0), ("#999999", 0.18))
         self.assertEqual(_kind(layer, 60.0), ("#999999", 0.18))
-        self.assertEqual(_kind(layer, 1.0), ("#c8c8c8", 0.08))
-        self.assertEqual(_kind(layer, 51.0), ("#c8c8c8", 0.08))
-        self.assertEqual(_kind(layer, 9.0), ("#c8c8c8", 0.08))
+        self.assertEqual(_kind(layer, 1.0), ("#adadad", 0.08))
+        self.assertEqual(_kind(layer, 51.0), ("#adadad", 0.08))
+        self.assertEqual(_kind(layer, 9.0), ("#adadad", 0.08))
         self.assertEqual(len(layer.renderer().rootRule().children()), 3)
 
     def test_without_aux_there_are_two_classes(self):
@@ -89,7 +92,7 @@ class ContourClassTest(unittest.TestCase):
         bg.style_contour_layer(layer, 5.0, main_interval=2.5, aux_interval=1.25)
         self.assertEqual(_kind(layer, 5.0)[0], "#666666")
         self.assertEqual(_kind(layer, 2.5)[0], "#999999")
-        self.assertEqual(_kind(layer, 1.25)[0], "#c8c8c8")
+        self.assertEqual(_kind(layer, 1.25)[0], "#adadad")
         self.assertEqual(_kind(layer, 7.5)[0], "#999999")
 
     def test_label_modes_follow_the_classes(self):

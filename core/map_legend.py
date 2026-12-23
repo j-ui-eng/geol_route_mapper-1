@@ -18,8 +18,9 @@ from qgis.core import (
     QgsProject,
 )
 from qgis.PyQt.QtCore import QPointF, Qt
-from qgis.PyQt.QtGui import QColor, QFont, QFontDatabase, QFontMetricsF, QPolygonF
+from qgis.PyQt.QtGui import QColor, QFont, QFontMetricsF, QPolygonF
 
+from .fonts import map_font, print_font
 from .geol_polygons import LAYER_PREFIX
 from .layer_select import visible_layers
 from .outcrop_points import (
@@ -37,8 +38,6 @@ TEXT_GAP_MM = 3.0  # between a unit box or a symbol and its name
 HEADING_MM = 9.0  # room kept for the "Symbols" heading
 TITLE_PT, SUBTITLE_PT, BODY_PT, NOTE_PT = 15, 8.5, 9, 7
 INK = "#000000"
-# A Mincho face as on printed geological maps; the generic serif face where none is installed.
-FONT_FAMILIES = ("Yu Mincho", "MS PMincho", "Noto Serif CJK JP", "IPAexMincho", "Hiragino Mincho ProN")
 
 # key: (name, English name), in the order of the legend
 SYMBOLS = {
@@ -114,24 +113,9 @@ def _attitude_kinds(layer):
     return kinds
 
 
-def serif_family():
-    """The first installed family of ``FONT_FAMILIES``, else the generic serif face."""
-    installed = set(QFontDatabase().families())
-    return next((family for family in FONT_FAMILIES if family in installed), "serif")
-
-
-def _font(size, bold=False, italic=False):
-    font = QFont(serif_family())
-    font.setStyleHint(QFont.Serif)
-    font.setPointSizeF(size)
-    font.setBold(bold)
-    font.setItalic(italic)
-    return font
-
-
 def _metrics(size, bold=False):
     """Font metrics on a 100 px font and the factor that turns them into mm at ``size`` points."""
-    font = _font(size, bold)
+    font = print_font(size, bold)
     font.setPixelSize(100)
     return QFontMetricsF(font), size * 0.3528 / 100.0
 
@@ -264,7 +248,7 @@ def _symbol(layout, index, key, left, top):
     _dot(layout, index, cx, cy, DOT_MM)  # the marks of the map, at their size
     if key == "dipping":
         x, y = at(0, DIP_NUMBER_MM)
-        _label(layout, index, x - 2.5, y - 2.0, 5.0, 4.0, "35", DIP_NUMBER_PT, align=Qt.AlignHCenter)
+        _label(layout, index, x - 2.5, y - 2.0, 5.0, 4.0, "35", DIP_NUMBER_PT, align=Qt.AlignHCenter, font=map_font())
 
 
 def _position(layout, index, x, y):
@@ -284,11 +268,14 @@ def _place(layout, item, index, x, y, w, h):
     layout.addLayoutItem(item)
 
 
-def _label(layout, index, x, y, w, h, text, size, bold=False, italic=False, align=Qt.AlignLeft):
+def _label(layout, index, x, y, w, h, text, size, bold=False, italic=False, align=Qt.AlignLeft, font=None):
     """A label; returns the y below it."""
     item = QgsLayoutItemLabel(layout)
     item.setText(text)
-    item.setFont(_font(size, bold, italic))
+    if font is None:
+        font = print_font(size, bold, italic)
+    font.setPointSizeF(size)
+    item.setFont(font)
     item.setFontColor(QColor(INK))
     item.setHAlign(align)
     item.setVAlign(Qt.AlignVCenter)

@@ -8,6 +8,8 @@ so the scale of every map item is exact.
 
 import math
 
+from .basemap_generator import fine_contour_overrides
+from .fonts import print_font
 from . import graticule, layer_select, north_mark
 
 # Paper in mm, portrait (width, height). B4 is JIS B4.
@@ -203,10 +205,11 @@ def _new_layout(project, name, page_size, page_count):
     return layout
 
 
-def _add_map(layout, index, frame_mm, view, layers):
+def _add_map(layout, index, frame_mm, view, layers, styles):
     """The framed map of page ``index``; ``view`` is ``(crs, rect, scale)``.
 
     ``layers`` fixes what the map draws; None follows the visible layers.
+    ``styles`` are layer styles this map uses instead of the screen ones.
     """
     from qgis.core import QgsLayoutItemMap, QgsRectangle
 
@@ -219,6 +222,9 @@ def _add_map(layout, index, frame_mm, view, layers):
     if layers is not None:
         map_item.setLayers(layers)
         map_item.setKeepLayerSet(True)
+    if styles:
+        map_item.setKeepLayerStyles(True)
+        map_item.setLayerStyleOverrides(styles)
     _style_map_frame(map_item)
     return map_item
 
@@ -237,6 +243,7 @@ def create_print_layout(
     title=None,
     subtitle=None,
     legend=None,
+    fine_contours=True,
 ):
     """Build a layout with one page per tile and register it in the project.
 
@@ -258,6 +265,8 @@ def create_print_layout(
         title, subtitle (str, optional): Title block in a panel right of the map.
         legend (bool, optional): Geological legend in that panel; ``None`` adds it when unit
             polygons are drawn. The panel narrows the map frame, never the scale.
+        fine_contours (bool): Draw the auxiliary (1 m) contours of a basemap, which
+            are switched off on screen. The map canvas is not changed.
 
     Returns:
         QgsPrintLayout: The registered layout.
@@ -277,11 +286,13 @@ def create_print_layout(
     layout = _new_layout(
         project, name or layout_name(paper, landscape, scale), (page_w, page_h), len(pages)
     )
+    drawn = project.mapLayers().values() if fixed_layers is None else fixed_layers
+    styles = fine_contour_overrides(drawn, bool(fine_contours))
     rows, cols = max(p[0] for p in pages), max(p[1] for p in pages)
     interval = graticule.choose_page_intervals(pages[0][2], crs)  # one step for every page
     for index, (row, col, rect) in enumerate(pages):
         frame = map_size_mm(paper, landscape, panel=panel)
-        map_item = _add_map(layout, index, frame, (crs, rect, scale), fixed_layers)
+        map_item = _add_map(layout, index, frame, (crs, rect, scale), fixed_layers, styles)
         graticule.add_graticule(map_item, *interval)
         label = page_label(index + 1, len(pages), row, col)
         _add_page_furniture(
@@ -325,7 +336,7 @@ def _add_page_furniture(layout, map_item, index, rect, crs, page_size, scale, la
     """Page number, scale bar and north mark of one page."""
     from qgis.core import QgsLayoutItemLabel, QgsLayoutItemPicture, QgsLayoutItemScaleBar, QgsUnitTypes
     from qgis.PyQt.QtCore import Qt
-    from qgis.PyQt.QtGui import QColor, QFont
+    from qgis.PyQt.QtGui import QColor
 
     from .azimuth import grid_convergence
 
@@ -333,7 +344,7 @@ def _add_page_furniture(layout, map_item, index, rect, crs, page_size, scale, la
     map_w, map_h = page_w - 2 * MARGIN_MM - panel, page_h - 2 * MARGIN_MM
     label = QgsLayoutItemLabel(layout)
     label.setText(f"{label_text}    1:{scale:,}")
-    label.setFont(QFont("Yu Gothic", 8))
+    label.setFont(print_font(8))
     label.setFontColor(QColor("#444444"))
     label.setHAlign(Qt.AlignRight)
     label.setVAlign(Qt.AlignVCenter)
@@ -364,7 +375,7 @@ def _add_neighbour_guides(layout, index, page_size, texts):
     """``↑ 1`` ... in the outer strip of each side, beyond the longitude/latitude labels."""
     from qgis.core import QgsLayoutItemLabel
     from qgis.PyQt.QtCore import Qt
-    from qgis.PyQt.QtGui import QColor, QFont
+    from qgis.PyQt.QtGui import QColor
 
     page_w, page_h = page_size
     band, h = GUIDE_BAND_MM, 6.0
@@ -377,7 +388,7 @@ def _add_neighbour_guides(layout, index, page_size, texts):
     for side, text in texts.items():
         label = QgsLayoutItemLabel(layout)
         label.setText(text)
-        label.setFont(QFont("Yu Gothic", 9))
+        label.setFont(print_font(9))
         label.setFontColor(QColor("black"))
         label.setHAlign(Qt.AlignHCenter)
         label.setVAlign(Qt.AlignVCenter)
