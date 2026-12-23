@@ -36,7 +36,9 @@ print(api.describe()["ok"], sorted(api.describe()["operations"]))
 ## Rules
 - Every call starts with a fresh namespace: get `api` again each time.
 - A result is a dict. On failure read `error_code`, `message` and `next_action`; do not retry blindly.
-- One heavy operation per call. The default limit is 120 s; pass `--timeout` to the client for a longer wait, and tell the user that the window may stop responding while a model runs.
+- One heavy operation per call, and tell the user that the window may stop responding while a model runs. Two time limits apply:
+  - QGIS stops a script after its execution timeout (default 120 s). The user changes it in **Plugins > QGIS_code > Execution timeout...** (the setting `qgis_code/exec_timeout`; 0 disables).
+  - `qgis-remote --timeout S` only sets how long the client waits for the reply (default 130 s). It does not extend the QGIS limit. After exit code 3, check the state before sending anything again.
 - Model operations write trial files beside the project (in `<project>_geol/`). Save the project copy somewhere disposable first.
 - Never save over the user's project, delete layers or delete trials without asking.
 - `generate_basemap` with `fetch_roads=True` sends the map area to a road service. Say so before running it.
