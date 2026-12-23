@@ -374,7 +374,7 @@ OPERATIONS = {
         "errors": ["invalid_argument: mode が候補にない"],
     },
     "set_stratigraphy": {
-        "summary": "層序を置き換えて保存する。表にある区分で足りないものは、自動で補う。今の作図は選んだ 1 境界ごとで、不整合・断層による切断の合成はまだしない（値は保持だけ）。",
+        "summary": "層序を置き換えて保存する。表にある区分で足りないものは、自動で補う。関係と切断順は run_stratigraphy_model が使う（境界ごとの作図は切断しない）。",
         "args": {
             "units": _arg("list[dict]", None, "[{label: 'A', order: 0, colour: '#RRGGBB' | None}]。order は上が 0（新しい）。label に「/」は使えない"),
             "contacts": _arg(

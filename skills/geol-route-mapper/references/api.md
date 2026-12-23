@@ -9,14 +9,26 @@
 | 1 | `check_dem(dem)` | layer name or id | CRS, size, NoData |
 | 2 | `set_dem(dem)` | | `get_state()` shows the DEM |
 | 3 | `generate_basemap(dem, ...)` | `contour_interval`, `index_interval`, `aux_interval`, `extra_dems`, `fetch_roads`, `road_source` | a `Basemap` group with one layer per contour class (`Contours_50m`, `_10m`, `_1m`; the finest is hidden) |
-| 4a | `add_outcrop(x, y, ...)`, `update_outcrop(row, ...)`, `delete_outcrop(row)`, `list_outcrops()` | `crs`, `z` (from the DEM when omitted), `strike_deg`, `dip_deg`, `kind`, `label` | the `Outcrops` layer follows at once |
+| 4 | `add_outcrop(x, y, ...)`, `update_outcrop(row, ...)`, `delete_outcrop(row)`, `list_outcrops()` | `crs`, `z` (from the DEM when omitted), `strike_deg`, `dip_deg`, `kind`, `label` | the `Outcrops` layer follows at once |
 | 4 | `import_outcrops(path=..., crs=..., dem=...)` | or `layer=`; `strike_field`, `dip_field`, `kind_field`, `label_field` | `imported`, `skipped` |
 | 5 | `set_stratigraphy(units, contacts)` | units are numbered from the youngest (`order` 0) | `get_stratigraphy()` |
 | 6a | `run_planar_model(dem, ...)` | one outcrop: `x0, y0, z0, strike_deg, dip_deg` | `misfit_m` |
 | 6b | `run_boundary_model(dem, target_boundary=...)` | `smoothness`, `integration` (`line` or `poisson`) | `misfit_m`, `side_check`, `warnings` |
-| 6c | `plan_stratigraphy_model(dem)` then `run_stratigraphy_model(dem)` | every contact at once | `runnable`, `errors` |
-| 7 | `plan_print_layout(...)` then `create_print_layout(...)` | `paper`, `landscape`, `scale`, `layers`, `fine_contours` (default on: the hidden fine layer is printed) | page count |
+| 6c | `plan_stratigraphy_model(dem)` then `run_stratigraphy_model(dem)` | every contact at once; `polygons` (default on) adds `Geology_Polygons_*` | `runnable`, `errors` |
+| 7 | `plan_print_layout(...)` then `create_print_layout(...)` | `paper`, `landscape`, `scale`, `layers`, `title`, `subtitle`, `legend`, `fine_contours` (default on: the hidden fine layer is printed) | page count |
 | 8 | `export_vector(output_dir, layers)`, `export_mbtiles(output_path, ...)` | | files exist |
+
+## Other Operations
+
+| Purpose | Operations |
+|---|---|
+| Panel and state | `get_state`, `show_dock`, `hide_dock`, `set_tab` |
+| DEM gaps | `fill_nodata` |
+| Other inputs | `import_geotrail`, `run_curved_model` (older model), `load_trial_json` |
+| Trials and saved results | `list_trials`, `select_trial`, `delete_trial`, `reload_trial`, `reload_composition` |
+| Symbol colours | `set_symbol_style(mode)`: `black_dot` (default), `unit`, `black` |
+
+Symbol colours and `fine_contours` have no control in the panel; they are API only.
 
 ## Outcrop Table
 
