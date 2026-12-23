@@ -413,14 +413,14 @@ def _contact_layers(label, contact, result, work_dir, group_name, interval, dem_
     return [layer for layer in found if layer.isValid() and layer.featureCount()]
 
 
-def _attitude_layer(rows, corrected, crs, name):
+def _attitude_layer(rows, corrected, crs, name, colours=None):
     grid = {r[TABLE_ROW]: r for r in corrected}
     marks = [
         {"no": r[TABLE_ROW], "x": r[X], "y": r[Y], "z": r[Z], "strike": r[STRIKE], "dip": r[DIP],
          "unit": r[LABEL], "kind": r[KIND], "grid_strike": grid[r[TABLE_ROW]][STRIKE]}
         for r in rows if has_attitude(r) and r[KIND] in (KIND_ATTITUDE, KIND_BOUNDARY)
     ]
-    return create_attitude_layer(marks, crs, name) if marks else None
+    return create_attitude_layer(marks, crs, name, colours=colours) if marks else None
 
 
 def _ordered_layers(per_contact, strat):
@@ -557,7 +557,9 @@ def _draw(dem_layer, strat, rows, corrected, crs, options, composed, raster, gro
                 composed["unit_grid"], composed["unit_legend"], gt, proj, crs,
                 f"{geol_polygons.LAYER_PREFIX}_{group_name}",
             )
-        marks = _attitude_layer(rows, corrected, crs, f"Attitudes_{group_name}")
+        marks = _attitude_layer(
+            rows, corrected, crs, f"Attitudes_{group_name}", stratigraphy.unit_colour_map(strat)
+        )
         # persist_layers copies everything into a GeoPackage in ``folder``: the saved layers never read work_dir
         fill_list = [fills] if fills else []  # last: the fills lie under every line and symbol
         saved = persist_layers(([marks] if marks else []) + layers + fill_list, folder, group_name)

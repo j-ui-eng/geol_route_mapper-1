@@ -33,6 +33,7 @@ from .outcrop_table import COL_DIP, COL_ENABLED, COL_KIND, COL_LABEL, COL_STRIKE
 from ..core.azimuth import azimuth_correction
 from ..core.outcrop_points import publish_azimuth_correction, refresh_input_symbols
 from ..core.boundary_rows import KIND_ATTITUDE, KIND_TEXT, infer_kind
+from ..core.stratigraphy import unit_colour_map
 from .outcrop_marks import MarkHover, OutcropMarks
 
 MIN_ROWS = 3
@@ -474,7 +475,9 @@ class FieldInputMixin:
         transform = QgsCoordinateTransform(
             self._model_crs(), canvas.mapSettings().destinationCrs(), QgsProject.instance()
         )
+        colours = unit_colour_map(self.stratigraphy())
         for mark in marks:
+            mark["colour"] = colours.get(mark["label"])
             mark["point"] = transform.transform(QgsPointXY(mark["x"], mark["y"]))
         self._mark_item.set_marks(marks)
 

@@ -7,7 +7,17 @@ import unittest
 
 import numpy as np
 from osgeo import osr
-from qgis.core import QgsExpressionContext, QgsFeature, QgsSymbolLayer
+from qgis.core import (
+    QgsExpression,
+    QgsExpressionContext,
+    QgsFeature,
+    QgsGeometry,
+    QgsPointXY,
+    QgsProject,
+    QgsSymbolLayer,
+    QgsVectorLayer,
+)
+from qgis.PyQt.QtGui import QColor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_asset_features  # noqa: E402,F401  (starts QGIS, sets sys.path)
@@ -209,6 +219,74 @@ class TestAttitudeMarks(unittest.TestCase):
         self.assertEqual(self._tick(20.0), ["2.5", "120", "0,-1.25"])
         self.assertEqual(self._tick(0.0), ["7", "90", "0,0"])
         self.assertEqual(self._tick(90.0), ["5", "120", "0,0"])
+
+
+class TestSymbolColourModes(unittest.TestCase):
+    """Bar and tick, centre dot, halo and dip number of each colour mode."""
+
+    def tearDown(self):
+        QgsProject.instance().clear()
+
+    def _layer(self, rows):
+        layer = QgsVectorLayer(
+            "Point?crs=EPSG:6676&field=strike:double&field=dip:double&field=kind:string&field=label:string",
+            "readings", "memory",
+        )
+        features = []
+        for number, row in enumerate(rows):
+            feature = QgsFeature(layer.fields())
+            feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(number, 0)))
+            feature.setAttributes(row)
+            features.append(feature)
+        layer.dataProvider().addFeatures(features)
+        QgsProject.instance().addMapLayer(layer)
+        return layer
+
+    def _colours(self, layer, label):
+        """``[halo, halo, bar, tick, dot]`` colours of the rule of ``label``."""
+        rule = next(r for r in layer.renderer().rootRule().children() if r.label() == label)
+        symbol = rule.symbol()
+        return [symbol.symbolLayer(i).color().name().upper() for i in range(symbol.symbolLayerCount())]
+
+    ROWS = [[30.0, 25.0, "attitude", "A"], [30.0, None, "boundary", "A/B"]]
+
+    def test_black_dot_tells_the_unit_by_the_dot_only(self):
+        layer = outcrop_points.style_input_layer(self._layer(self.ROWS), colours={"A": "#E6C229"})
+        self.assertEqual(self._colours(layer, "Attitude A")[2:], ["#000000", "#000000", "#E6C229"])
+        self.assertEqual(self._colours(layer, "Boundary outcrop")[4], "#111111")
+        symbol = layer.renderer().rootRule().children()[1].symbol()
+        for index in (0, 1):
+            self.assertEqual(symbol.symbolLayer(index).strokeColor().name().upper(), "#FFFFFF")
+
+    def test_unit_mode_darkens_a_pale_colour_and_black_mode_is_black(self):
+        layer = outcrop_points.style_input_layer(self._layer(self.ROWS), mode="unit", colours={"A": "#FBF3B9"})
+        unit = self._colours(layer, "Attitude A")[2:]
+        self.assertEqual(len(set(unit)), 1)
+        self.assertEqual(unit[0], outcrop_points.legible("#FBF3B9"))
+        self.assertLess(QColor(unit[0]).lightness(), QColor("#FBF3B9").lightness())
+        outcrop_points.style_input_layer(layer, mode="black")
+        self.assertEqual(self._colours(layer, "Attitude A")[2:], ["#000000"] * 3)
+
+    def test_the_dip_is_written_for_inclined_beds_only(self):
+        rows = [[30.0, d, "attitude", "A"] for d in (0.0, 24.6, 90.0)] + [[None, None, "boundary", "A/B"]]
+        layer = outcrop_points.style_input_layer(self._layer(rows))
+        self.assertTrue(layer.labelsEnabled())
+        expression = QgsExpression(layer.labeling().settings().fieldName)
+        context = QgsExpressionContext()
+        texts = []
+        for feature in layer.getFeatures():
+            context.setFeature(feature)
+            texts.append(expression.evaluate(context))
+        self.assertEqual(texts, [None, "25", None, None])
+
+    def test_restyle_keeps_the_mode_and_redraws_only_styled_layers(self):
+        styled = outcrop_points.style_input_layer(self._layer(self.ROWS))
+        self._layer(self.ROWS)  # a layer the plugin never styled stays as it is
+        self.assertEqual(outcrop_points.restyle_marks("black"), ["readings"])
+        self.assertEqual(outcrop_points.symbol_mode(), "black")
+        self.assertEqual(self._colours(styled, "Attitude A")[4], "#000000")
+        with self.assertRaises(ValueError):
+            outcrop_points.restyle_marks("rainbow")
 
 
 if __name__ == "__main__":

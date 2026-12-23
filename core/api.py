@@ -49,6 +49,7 @@ from .basemap_generator import (
 from .dem import FILL_DISTANCE_DEFAULT, FILL_DISTANCE_MAX, add_below, check_dem, fill_nodata, nodata_value
 from .exporter import export_layers_to_vector, export_to_mbtiles
 from .geotrail_import import check_schema, import_geotrail_package, read_geotrail_outcrops
+from .outcrop_points import DEFAULT_SYMBOL_MODE, SYMBOL_COLOUR_MODES, check_symbol_mode, restyle_marks
 from .outcrop_import import PointFile, guess_fields, read_outcrops, sample_dem, shift_to_table_basis
 from .persistence import outputs_dir
 from .roads import credits_of, write_mbtiles_attribution
@@ -305,6 +306,15 @@ OPERATIONS = {
     "get_stratigraphy": {
         "summary": "層（上が新しい順）と境界（関係・切断順・構成する層）、それぞれの露頭数（位置のみ / 姿勢あり）と試行の有無を返す。露頭は表が正本で、ここは層序の付加情報だけ。",
         "args": {},
+    },
+    "set_symbol_style": {
+        "summary": "走向・傾斜記号の配色を切り替える。プロジェクトに保存し、表示中の露頭の印、このプラグインが色付けした露頭レイヤ（style_input_layer のレイヤと Attitudes_*）、以後の作図に使う。傾斜角の数値は 0°<傾斜<90° の点に出る。",
+        "args": {
+            "mode": _arg("str", DEFAULT_SYMBOL_MODE, "black_dot（黒の記号＋中心点だけ地層色。塗色した地質図向け）/ unit（記号全体が地層色）/ black（全部黒。印刷向け）", allowed=list(SYMBOL_COLOUR_MODES)),
+            "layers": _arg("[layer | id | name] | None", None, "塗り直すレイヤ。None は色付け済みの全レイヤ"),
+        },
+        "returns": "mode、layers（塗り直したレイヤ名）",
+        "errors": ["invalid_argument: mode が候補にない"],
     },
     "set_stratigraphy": {
         "summary": "層序を置き換えて保存する。表にある区分で足りないものは、自動で補う。今の作図は選んだ 1 境界ごとで、不整合・断層による切断の合成はまだしない（値は保持だけ）。",
@@ -1202,6 +1212,15 @@ class GeolRouteMapperAPI:
                 for value, labels in duplicates
             ],
         }
+
+    @_operation
+    def set_symbol_style(self, mode=DEFAULT_SYMBOL_MODE, layers=None):
+        dock = self._dock()
+        check_symbol_mode(mode)
+        picked = self._picked_layers(layers)
+        redrawn = restyle_marks(mode, stratigraphy.unit_colour_map(dock.stratigraphy()), picked)
+        dock._refresh_markers()
+        return {"mode": mode, "layers": redrawn}
 
     def load_trial_json(self, json_path, dem=None):
         """Older name of ``reload_trial``."""
