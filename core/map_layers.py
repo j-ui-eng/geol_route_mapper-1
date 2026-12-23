@@ -64,7 +64,8 @@ def _refill(project, prop, name, uri, crs, rows):
         layer.setCustomProperty(prop, True)
         project.addMapLayer(layer, False)
         project.layerTreeRoot().insertLayer(0, layer)
-    layer.setCrs(crs)
+    if crs is not None and crs.isValid():
+        layer.setCrs(crs)
     provider = layer.dataProvider()
     provider.truncate()
     features = []
@@ -80,7 +81,10 @@ def _refill(project, prop, name, uri, crs, rows):
 
 
 def _drop_if_empty(project, prop):
-    layer = managed_layer(prop, project)
+    try:
+        layer = managed_layer(prop, project)
+    except RuntimeError:  # the project object is gone
+        return
     if layer is not None and not layer.featureCount():
         project.removeMapLayer(layer.id())
 

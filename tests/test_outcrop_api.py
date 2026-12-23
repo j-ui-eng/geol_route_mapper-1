@@ -46,5 +46,10 @@ class OutcropApiTest(ops.ApiTestCase):
         self.assertEqual(self.assert_ok(self.api.list_outcrops())["outcrops"], [])
 
 
+    def test_bad_rows_and_numbers_are_refused(self):
+        self.assertFalse(self.api.add_outcrop(float("nan"), 0.0, z=1.0)["ok"])
+        self.assertFalse(self.api.delete_outcrop(True)["ok"])
+        self.assertFalse(self.api.update_outcrop(1, enabled=False)["ok"])
+
 if __name__ == "__main__":
     unittest.main()

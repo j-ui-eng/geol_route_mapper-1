@@ -13,6 +13,7 @@ Rules every operation follows:
 """
 
 import functools
+import math
 import os
 
 from qgis.core import (
@@ -777,12 +778,14 @@ class GeolRouteMapperAPI:
 
     @staticmethod
     def _table_row(dock, row):
-        if not isinstance(row, int) or not 1 <= row <= dock.cv_table.rowCount():
+        if isinstance(row, bool) or not isinstance(row, int) or not 1 <= row <= dock.cv_table.rowCount():
             raise ValueError(f"row は 1 から {dock.cv_table.rowCount()} の整数です。")
         return row - 1
 
     def _position(self, dock, x, y, crs, z):
         """Cell texts of the position, and the elevation (from the DEM when not given)."""
+        if not all(math.isfinite(float(v)) for v in (x, y, 0 if z is None else z)):
+            raise ValueError("x・y・z は有限の数値にしてください。")
         source = QgsCoordinateReferenceSystem(crs) if crs else dock._require_model_crs()
         if not source.isValid():
             raise ValueError(f"座標系が分かりません: {crs}")
@@ -840,6 +843,8 @@ class GeolRouteMapperAPI:
                 old["z"] if z is None else z,
             )
             dock._write_cells(index, entry_cells(entry, first, second))
+        elif self._outcrop_record(dock, index) is None:
+            raise ValueError(f"{row} 行目は空か入力途中です。")
         if enabled is not None:
             dock._set_row_enabled(index, bool(enabled))
         dock._after_table_change()
