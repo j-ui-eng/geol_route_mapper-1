@@ -5,6 +5,7 @@ nothing is drawn on the canvas outside the layer tree.
 """
 
 import json
+import re
 
 from qgis.core import (
     QgsCoordinateReferenceSystem,
@@ -68,11 +69,14 @@ def _refill(project, prop, name, uri, crs, rows):
         layer.setCrs(crs)
     provider = layer.dataProvider()
     provider.truncate()
+    names = re.findall(r"field=(\w+):", uri)
     features = []
     for geometry, attributes in rows:
         feature = QgsFeature(layer.fields())
         feature.setGeometry(geometry)
-        feature.setAttributes(attributes)
+        # by name: a layer made permanent has gained a leading "fid" column
+        for name, value in zip(names, attributes):
+            feature.setAttribute(name, value)
         features.append(feature)
     provider.addFeatures(features)
     layer.updateExtents()

@@ -1,9 +1,11 @@
 """Outcrops added, edited and removed through the API keep the table and layer in step."""
+import os
+import tempfile
 import unittest
 
 import test_api_operations as ops
 
-from qgis.core import QgsProject
+from qgis.core import QgsProject, QgsVectorFileWriter
 
 from geol_route_mapper.core import map_layers
 
@@ -50,6 +52,19 @@ class OutcropApiTest(ops.ApiTestCase):
         self.assertFalse(self.api.add_outcrop(float("nan"), 0.0, z=1.0)["ok"])
         self.assertFalse(self.api.delete_outcrop(True)["ok"])
         self.assertFalse(self.api.update_outcrop(1, enabled=False)["ok"])
+
+    def test_a_layer_made_permanent_keeps_following(self):
+        self.assert_ok(self.api.add_outcrop(50, 60, strike_deg=30, dip_deg=20, label="A"))
+        memory = map_layers.managed_layer(map_layers.ENTERED_PROPERTY)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            path = os.path.join(folder, "outcrops.gpkg")
+            options = QgsVectorFileWriter.SaveVectorOptions()
+            options.driverName = "GPKG"
+            QgsVectorFileWriter.writeAsVectorFormatV3(memory, path, QgsProject.instance().transformContext(), options)
+            memory.setDataSource(path, memory.name(), "ogr")
+            self.assert_ok(self.api.add_outcrop(120, 130, label="A/B"))
+            self.assertEqual(self._layer_rows(), [(1, "A", 20), (2, "A/B", 0)])
+            QgsProject.instance().clear()
 
 if __name__ == "__main__":
     unittest.main()
