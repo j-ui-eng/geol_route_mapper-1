@@ -33,6 +33,9 @@ BOX_W, BOX_H, ROW_MM = 10.0, 6.0, 8.0
 SYMBOL_W, SYMBOL_H = 10.0, 6.4
 TEXT_JA, TEXT_EN = 8.0, 6.5  # point sizes of the two lines of a symbol's name
 ENTRY_GAP = 2.4
+TEXT_GAP_MM = 3.0  # between a unit box or a symbol and its name
+HEADING_MM = 9.0  # room kept for the "Symbols" heading
+TITLE_PT, SUBTITLE_PT, BODY_PT, NOTE_PT = 15, 8.5, 9, 7
 INK = "#000000"
 # A Mincho face as on printed geological maps; the generic serif face where none is installed.
 FONT_FAMILIES = ("Yu Mincho", "MS PMincho", "Noto Serif CJK JP", "IPAexMincho", "Hiragino Mincho ProN")
@@ -148,7 +151,10 @@ def wrap(text, size, width, bold=False):
 
     lines, line = [], ""
     tokens = re.findall(r"（[^（）]*）|[!-~]+ *|.", text)
-    for token in [part for t in tokens for part in ([t] if fits(t) else t)]:  # too long: by character
+    parts = []
+    for token in tokens:  # a token wider than the line is broken between characters
+        parts.extend([token] if fits(token) else token)
+    for token in parts:
         if fits(line + token):
             line += token
             continue
@@ -180,42 +186,54 @@ def add_panel(layout, index, page_size, margin, title, subtitle, scale, entries)
     width = PANEL_MM - GAP_MM
     left = page_size[0] - margin - width
     bottom = page_size[1] - margin
-    y = _text(layout, index, left, margin, width, title or DEFAULT_TITLE, 15, bold=True)
+    y = _text(layout, index, left, margin, width, title or DEFAULT_TITLE, TITLE_PT, bold=True)
     if subtitle:
-        y = _text(layout, index, left, y, width, subtitle, 8.5)
-    y = _text(layout, index, left, y, width, f"縮尺 1:{scale:,}", 9) + 1.5
+        y = _text(layout, index, left, y, width, subtitle, SUBTITLE_PT)
+    y = _text(layout, index, left, y, width, f"縮尺 1:{scale:,}", BODY_PT) + 1.5
     if entries is None:
         return
     _line(layout, index, [(left, y), (left + width, y)], INK, 0.3)
     y += 2.5
 
-    text_left = left + SYMBOL_W + 3.0
-    text_w = width - SYMBOL_W - 3.0
+    text_w = width - SYMBOL_W - TEXT_GAP_MM
     blocks = [(key, _symbol_block(key, text_w)) for key in entries["symbols"]]
     # the symbols below the units keep their room however long the column is
-    reserved = sum(block[-1] + ENTRY_GAP for _, block in blocks) + (9.0 if blocks else 0.0)
+    reserved = sum(block[-1] + ENTRY_GAP for _, block in blocks) + (HEADING_MM if blocks else 0.0)
     if entries["units"]:
-        y = _text(layout, index, left, y, width, "地層（上が新しい）", 9, bold=True) + 1.0
-        name_w = width - BOX_W - 3.0
-        limit = bottom - reserved
-        for number, (label, colour) in enumerate(entries["units"]):
-            name, height = text_block(label, 9, name_w)
-            height = max(BOX_H, height)
-            last = number == len(entries["units"]) - 1
-            if y + height + (0.0 if last else ROW_MM) > limit:  # say so instead of dropping silently
-                left_out = len(entries["units"]) - number
-                y = _text(layout, index, left, y, width, f"ほか {left_out} 層は欄に入りません", 8) + 1.0
-                break
-            _unit_box(layout, index, left, y, label, colour)
-            _label(layout, index, left + BOX_W + 3.0, y, name_w, height, name, 9)
-            y += height + (ROW_MM - BOX_H)
-    if not blocks:
-        return
-    y = _text(layout, index, left, y + 2.0, width, "凡例　Symbols", 9, bold=True) + 1.5
+        y = _add_units(layout, index, (left, y, width), bottom - reserved, entries["units"])
+    if blocks:
+        _add_symbols(layout, index, (left, y, width), bottom, blocks)
+
+
+def _add_units(layout, index, area, limit, units):
+    """The column of unit boxes in ``area`` (left, top, width); returns the y below it."""
+    left, y, width = area
+    y = _text(layout, index, left, y, width, "地層（上が新しい）", BODY_PT, bold=True) + 1.0
+    name_w = width - BOX_W - TEXT_GAP_MM
+    for number, (label, colour) in enumerate(units):
+        name, height = text_block(label, BODY_PT, name_w)
+        height = max(BOX_H, height)
+        last = number == len(units) - 1
+        if y + height + (0.0 if last else ROW_MM) > limit:  # say so instead of dropping silently
+            left_out = len(units) - number
+            return _text(layout, index, left, y, width, f"ほか {left_out} 層は欄に入りません", 8) + 1.0
+        _unit_box(layout, index, left, y, label, colour)
+        _label(layout, index, left + BOX_W + TEXT_GAP_MM, y, name_w, height, name, BODY_PT)
+        y += height + (ROW_MM - BOX_H)
+    return y
+
+
+def _add_symbols(layout, index, area, bottom, blocks):
+    """The symbol list in ``area`` (left, top, width), stopping above ``bottom``."""
+    left, y, width = area
+    text_left = left + SYMBOL_W + TEXT_GAP_MM
+    text_w = width - SYMBOL_W - TEXT_GAP_MM
+    y = _text(layout, index, left, y + 2.0, width, "凡例　Symbols", BODY_PT, bold=True) + 1.5
     for number, (key, (ja, ja_h, en, en_h, height)) in enumerate(blocks):
         if y + height > bottom:
             if y + 4.0 <= bottom:
-                _text(layout, index, left, y, width, f"ほか {len(blocks) - number} 件の記号は欄に入りません", 7)
+                note = f"ほか {len(blocks) - number} 件の記号は欄に入りません"
+                _text(layout, index, left, y, width, note, NOTE_PT)
             return
         _symbol(layout, index, key, left, y)
         _label(layout, index, text_left, y, text_w, ja_h, ja, TEXT_JA)

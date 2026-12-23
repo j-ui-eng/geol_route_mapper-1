@@ -186,6 +186,43 @@ def layout_name(paper, landscape, scale):
     return f"Print_{paper}_{'L' if landscape else 'P'}_{int(scale)}"
 
 
+def _new_layout(project, name, page_size, page_count):
+    """A layout of ``page_count`` pages of ``page_size`` mm, under a name not yet used."""
+    from qgis.core import QgsLayoutItemPage, QgsLayoutSize, QgsPrintLayout, QgsUnitTypes
+
+    size = QgsLayoutSize(*page_size, QgsUnitTypes.LayoutMillimeters)
+    layout = QgsPrintLayout(project)
+    layout.initializeDefaults()
+    layout.setName(_free_name(project, name))
+    collection = layout.pageCollection()
+    collection.page(0).setPageSize(size)
+    for _ in range(page_count - 1):
+        page = QgsLayoutItemPage(layout)
+        page.setPageSize(size)
+        collection.addPage(page)
+    return layout
+
+
+def _add_map(layout, index, frame_mm, view, layers):
+    """The framed map of page ``index``; ``view`` is ``(crs, rect, scale)``.
+
+    ``layers`` fixes what the map draws; None follows the visible layers.
+    """
+    from qgis.core import QgsLayoutItemMap, QgsRectangle
+
+    crs, rect, scale = view
+    map_item = QgsLayoutItemMap(layout)
+    _place(layout, map_item, index, MARGIN_MM, MARGIN_MM, *frame_mm)
+    map_item.setCrs(crs)
+    map_item.setExtent(QgsRectangle(*rect))
+    map_item.setScale(float(scale))
+    if layers is not None:
+        map_item.setLayers(layers)
+        map_item.setKeepLayerSet(True)
+    _style_map_frame(map_item)
+    return map_item
+
+
 def create_print_layout(
     project,
     extent,
@@ -225,9 +262,6 @@ def create_print_layout(
     Returns:
         QgsPrintLayout: The registered layout.
     """
-    from qgis.core import QgsLayoutItemMap, QgsLayoutItemPage, QgsLayoutSize, QgsPrintLayout, QgsRectangle
-    from qgis.core import QgsUnitTypes
-
     from . import map_legend
 
     if layers is not None and not layers:
@@ -240,27 +274,14 @@ def create_print_layout(
     pages = page_extents(extent, scale, paper, landscape, overlap_ratio=overlap_ratio, panel=panel)
     page_w, page_h = page_size_mm(paper, landscape)
     fixed_layers = None if layers is None else layer_select.order_like_tree(project, layers)
-    layout = QgsPrintLayout(project)
-    layout.initializeDefaults()
-    layout.setName(_free_name(project, name or layout_name(paper, landscape, scale)))
-    collection = layout.pageCollection()
-    collection.page(0).setPageSize(QgsLayoutSize(page_w, page_h, QgsUnitTypes.LayoutMillimeters))
-    for _ in range(len(pages) - 1):
-        page = QgsLayoutItemPage(layout)
-        page.setPageSize(QgsLayoutSize(page_w, page_h, QgsUnitTypes.LayoutMillimeters))
-        collection.addPage(page)
+    layout = _new_layout(
+        project, name or layout_name(paper, landscape, scale), (page_w, page_h), len(pages)
+    )
     rows, cols = max(p[0] for p in pages), max(p[1] for p in pages)
     interval = graticule.choose_page_intervals(pages[0][2], crs)  # one step for every page
     for index, (row, col, rect) in enumerate(pages):
-        map_item = QgsLayoutItemMap(layout)
-        _place(layout, map_item, index, MARGIN_MM, MARGIN_MM, *map_size_mm(paper, landscape, panel=panel))
-        map_item.setCrs(crs)
-        map_item.setExtent(QgsRectangle(*rect))
-        map_item.setScale(float(scale))
-        if fixed_layers is not None:
-            map_item.setLayers(fixed_layers)
-            map_item.setKeepLayerSet(True)
-        _style_map_frame(map_item)
+        frame = map_size_mm(paper, landscape, panel=panel)
+        map_item = _add_map(layout, index, frame, (crs, rect, scale), fixed_layers)
         graticule.add_graticule(map_item, *interval)
         label = page_label(index + 1, len(pages), row, col)
         _add_page_furniture(

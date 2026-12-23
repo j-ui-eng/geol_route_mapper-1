@@ -19,7 +19,7 @@ from ..core.outcrop_points import (
     label_colour, mark_colours, symbol_mode,
 )
 
-LINE_MM = {"boundary": 0.8, "attitude": 0.5}
+BOUNDARY_WIDTH_MM = 0.8  # a heavier boundary reading, in the unit colour mode only
 HOVER_PX = 10.0
 
 
@@ -65,12 +65,14 @@ class OutcropMarks(QgsMapCanvasItem):
         own = COLOUR_BOUNDARY if mark["kind"] == "boundary" else mark.get("colour") or label_colour(
             mark["label"], mark["kind"]
         )
-        line, dot = (QColor(colour) for colour in mark_colours(own, symbol_mode()))
+        mode = symbol_mode()
+        line, dot = (QColor(colour) for colour in mark_colours(own, mode))
         if mark["strike"] is not None:
             azimuth = math.radians(mark["strike"] + self._canvas.rotation())
             along = QPointF(math.sin(azimuth), -math.cos(azimuth))
             across = QPointF(-along.y(), along.x())  # to the right of the strike: the dip side
-            width = LINE_MM.get(mark["kind"], 0.5) if symbol_mode() == UNIT else BAR_WIDTH_MM
+            heavy = mode == UNIT and mark["kind"] == "boundary"
+            width = BOUNDARY_WIDTH_MM if heavy else BAR_WIDTH_MM
             # white first, a little wider and longer, so the mark reads on any ground
             for colour, extra in ((QColor("#FFFFFF"), HALO_MM), (line, 0.0)):
                 painter.setPen(QPen(colour, (width + 2 * extra) * mm, Qt.SolidLine, Qt.FlatCap))

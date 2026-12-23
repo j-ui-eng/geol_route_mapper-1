@@ -199,15 +199,17 @@ def _attitude_symbol(colour="#000000", width=0.5, strike_field="symbol_strike", 
     turn_by = strike_expression or f'coalesce("{strike_field}", 0)'
 
     symbol = QgsMarkerSymbol.createSimple(
-        {"name": "circle", "color": colour, "outline_color": "#FFFFFF", "size": "2"}
+        {"name": "circle", "color": colour, "outline_color": HALO, "size": str(DOT_MM)}
     )
-    for size, turn, offset in ((7.0, 0, "0,0"), (2.5, 90, "0,-1.25")):
+    # the strike bar, centred on the point, then the dip tick running from the point down dip
+    tick_offset = f"0,{-TICK_MM / 2:g}"
+    for size, turn, offset in ((BAR_MM, 0, "0,0"), (TICK_MM, 90, tick_offset)):
         tick = QgsSimpleMarkerSymbolLayer.create(
             {"name": "line", "outline_color": colour, "outline_width": str(width),
              "size": str(size), "offset": offset}
         )
         # An unknown attitude draws no bar (size 0).
-        length = f"CASE WHEN {_LEVEL} THEN 7.0 WHEN {_UPRIGHT} THEN 5.0 ELSE {size} END" if turn else str(size)
+        length = f"CASE WHEN {_LEVEL} THEN {BAR_MM} WHEN {_UPRIGHT} THEN {2 * TICK_MM} ELSE {size} END" if turn else str(size)
         tick.setDataDefinedProperty(
             QgsSymbolLayer.PropertySize,
             QgsProperty.fromExpression(f'if("{strike_field}" IS NULL, 0, {length})'),
@@ -235,13 +237,12 @@ def _mark_symbol(colour, width, mode, strike_field="symbol_strike", strike_expre
         width = BAR_WIDTH_MM
     symbol = _attitude_symbol(line, width, strike_field, strike_expression)
     halos = _attitude_symbol(HALO, width + 2 * HALO_MM, strike_field, strike_expression)
+    top = symbol.takeSymbolLayer(0)  # the dot goes back on last
     for index in (1, 2):  # bar first, so that the tick halo ends up underneath it
         symbol.insertSymbolLayer(0, halos.symbolLayer(index).clone())
-    top = symbol.takeSymbolLayer(2)  # the dot
     top.setColor(QColor(dot))
     top.setStrokeColor(QColor(HALO))
     top.setStrokeWidth(0.3)
-    top.setSize(DOT_MM)
     symbol.appendSymbolLayer(top)
     # QgsSymbol.color() is the first unlocked layer's: keep it the dot, the colour that tells the unit
     for index in range(symbol.symbolLayerCount() - 1):
@@ -310,9 +311,16 @@ def _unit_colours(labels, colours):
     return {label: (colours or {}).get(label) or label_colour(label) for label in labels if "/" not in label}
 
 
+def _rule_renderer(rules, symbol_of):
+    """A rule-based renderer from ``(label, filter, colour, width)`` rules."""
+    root = QgsRuleBasedRenderer.Rule(None)
+    for label, expression, colour, width in rules:
+        root.appendChild(QgsRuleBasedRenderer.Rule(symbol_of(colour, width), 0, 0, expression, label))
+    return QgsRuleBasedRenderer(root)
+
+
 def _attitude_renderer(units=(), mode=DEFAULT_SYMBOL_MODE, colours=None):
     """Flagged readings (orange) first, then boundary readings (black), then one rule per unit."""
-    root = QgsRuleBasedRenderer.Rule(None)
     rules = [
         ("Flagged (outlier / direction)", f'"flag" <> \'{FLAG_OK}\'', COLOUR_FLAGGED, 0.8),
         # Rules are all drawn when they match, so each one excludes the flagged readings.
@@ -321,12 +329,12 @@ def _attitude_renderer(units=(), mode=DEFAULT_SYMBOL_MODE, colours=None):
     for unit, colour in sorted(_unit_colours(set(units), colours).items()):  # boundary readings have their own rule
         rules.append((f"Attitude {unit}", f'"unit" = {_quoted(unit)} AND "kind" <> \'{KIND_TEXT["boundary"]}\' AND "flag" = \'{FLAG_OK}\'', colour, 0.5))
     rules.append(("Other attitudes", "ELSE", COLOUR_UNIT, 0.5))
-    for label, expression, colour, width in rules:
+
+    def symbol_of(colour, width):
         # a flagged reading stays wholly orange in every mode: it asks to be checked
-        rule_mode = UNIT if colour == COLOUR_FLAGGED else mode
-        symbol = _trial_symbol(colour, width, rule_mode)
-        root.appendChild(QgsRuleBasedRenderer.Rule(symbol, 0, 0, expression, label))
-    return QgsRuleBasedRenderer(root)
+        return _trial_symbol(colour, width, UNIT if colour == COLOUR_FLAGGED else mode)
+
+    return _rule_renderer(rules, symbol_of)
 
 
 def style_attitude_layer(layer, mode=None, colours=None):
@@ -496,7 +504,6 @@ def style_input_layer(layer, mode=None, colours=None):
     mode = check_symbol_mode(mode or symbol_mode())
     if layer.fields().indexFromName("symbol_strike") < 0:
         layer.addExpressionField(INPUT_STRIKE_EXPRESSION, make_field("symbol_strike", "double"))
-    root = QgsRuleBasedRenderer.Rule(None)
     boundary = "\"kind\" IN ('boundary', '境界')"
     labels = sorted({str(v) for v in layer.uniqueValues(layer.fields().indexFromName("label")) if v})
     units = _unit_colours(labels, colours)
@@ -506,10 +513,7 @@ def style_input_layer(layer, mode=None, colours=None):
         for label, colour in sorted(units.items())
     ]
     rules.append(("Other attitudes", "ELSE", COLOUR_UNIT, 0.5))
-    for label, expression, colour, width in rules:
-        symbol = _mark_symbol(colour, width, mode)
-        root.appendChild(QgsRuleBasedRenderer.Rule(symbol, 0, 0, expression, label))
-    layer.setRenderer(QgsRuleBasedRenderer(root))
+    layer.setRenderer(_rule_renderer(rules, lambda colour, width: _mark_symbol(colour, width, mode)))
     if layer.fields().indexFromName("dip") >= 0:
         _set_dip_labels(
             layer, '"symbol_strike"',
