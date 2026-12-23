@@ -69,5 +69,12 @@ class OutcropApiTest(ops.ApiTestCase):
             self.assertAlmostEqual(next(f[field] for f in layer.getFeatures() if f["label"] == "A"), 30.0, delta=0.1)
             QgsProject.instance().clear()
 
+    def test_entered_outcrops_are_in_the_legend(self):
+        from geol_route_mapper.core import map_legend
+
+        self.assert_ok(self.api.add_outcrop(50, 60, strike_deg=30, dip_deg=20, label="A"))
+        layer = map_layers.managed_layer(map_layers.ENTERED_PROPERTY)
+        self.assertEqual(map_legend.legend_entries(QgsProject.instance(), [layer])["symbols"], ["dipping"])
+
 if __name__ == "__main__":
     unittest.main()

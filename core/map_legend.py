@@ -20,6 +20,7 @@ from qgis.core import (
 from qgis.PyQt.QtCore import QPointF, Qt
 from qgis.PyQt.QtGui import QColor, QFont, QFontMetricsF, QPolygonF
 
+from .map_layers import ENTERED_PROPERTY
 from .fonts import map_font, print_font
 from .geol_polygons import LAYER_PREFIX
 from .layer_select import visible_layers
@@ -88,7 +89,7 @@ def legend_entries(project=None, layers=None):
             symbols.add("fault")
         elif name.startswith("Geologic_Boundary"):
             symbols.add("contact")
-        elif name.startswith(("Attitudes_", "Outcrops_")):
+        elif name.startswith(("Attitudes_", "Outcrops_")) or layer.customProperty(ENTERED_PROPERTY):
             symbols |= _attitude_kinds(layer)
     return {"units": list(units.items()), "symbols": [k for k in SYMBOLS if k in symbols]}
 
