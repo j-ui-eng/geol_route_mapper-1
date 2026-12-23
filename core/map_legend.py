@@ -131,7 +131,7 @@ def _metrics(size, bold=False):
     return QFontMetricsF(font), size * 0.3528 / 100.0
 
 
-_NO_LINE_START = "）)，、。,.:;"
+_NO_LINE_START = "）)」』】，、。・：；！？,.:;!?"
 
 
 def wrap(text, size, width, bold=False):

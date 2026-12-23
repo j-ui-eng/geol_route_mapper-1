@@ -178,6 +178,9 @@ class TestUnconformityResult(CompositionCase):
         self.assertIn("certain,", " ".join(map_legend.wrap(map_legend.SYMBOLS["contact"][1], 6.5, 40.0)).split())
         ja = map_legend.wrap(map_legend.SYMBOLS["contact"][0], map_legend.TEXT_JA, 40.0)
         self.assertEqual(ja[-1], "（存在確実，位置正確）")
+        for width in range(30, 70):
+            lines = map_legend.wrap("デモ　褶曲・不整合・断層", 15, float(width))
+            self.assertFalse([line for line in lines if line.startswith("・")], (width, lines))
 
     def test_only_the_bedding_symbols_on_the_map_are_listed(self):
         layer = QgsVectorLayer("Point?field=dip:double", "Attitudes_Test", "memory")
