@@ -53,8 +53,9 @@ def _refill(project, prop, name, uri, crs, rows):
     layer = managed_layer(prop, project)
     if not rows:
         if layer is not None:
-            layer.dataProvider().truncate()
-            layer.triggerRepaint()
+            if layer.providerType() == "memory":  # never empty a file someone saved
+                layer.dataProvider().truncate()
+                layer.triggerRepaint()
             # removed on the next turn of the event loop: this can run while the
             # project is being cleared, when removing a layer crashes QGIS
             QTimer.singleShot(0, lambda: _drop_if_empty(project, prop))
@@ -90,7 +91,7 @@ def _drop_if_empty(project, prop):
         layer = managed_layer(prop, project)
     except RuntimeError:  # the project object is gone
         return
-    if layer is not None and not layer.featureCount():
+    if layer is not None and (layer.providerType() != "memory" or not layer.featureCount()):
         project.removeMapLayer(layer.id())
 
 
@@ -129,9 +130,9 @@ def sync_range(key, title, polygon, authid, project=None):
     rows = []
     crs = QgsCoordinateReferenceSystem(authid) if authid else None
     if layer is not None:
-        crs = crs or layer.crs()
+        crs = crs if crs is not None and crs.isValid() else layer.crs()
         rows = [(QgsGeometry(f.geometry()), [f["key"], f["title"]]) for f in layer.getFeatures() if f["key"] != key]
-        if polygon is not None and layer.crs() != crs:
+        if layer.crs() != crs:
             rows = [(g, a) for g, a in rows if g.transform(_between(layer.crs(), crs, project)) == 0]
     if polygon is not None:
         rows.append((polygon, [key, title]))

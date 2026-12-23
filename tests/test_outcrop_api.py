@@ -5,7 +5,7 @@ import unittest
 
 import test_api_operations as ops
 
-from qgis.core import QgsProject, QgsVectorFileWriter
+from qgis.core import QgsProject, QgsVectorFileWriter, QgsVectorLayer
 
 from geol_route_mapper.core import map_layers
 
@@ -67,6 +67,14 @@ class OutcropApiTest(ops.ApiTestCase):
             layer = map_layers.managed_layer(map_layers.ENTERED_PROPERTY)
             field = layer.fields().indexFromName("symbol_strike")
             self.assertAlmostEqual(next(f[field] for f in layer.getFeatures() if f["label"] == "A"), 30.0, delta=0.1)
+            # made permanent once more, then emptied: the saved file keeps its rows
+            saved = os.path.join(folder, "kept.gpkg")
+            QgsVectorFileWriter.writeAsVectorFormatV3(layer, saved, QgsProject.instance().transformContext(), options)
+            layer.setDataSource(saved, layer.name(), "ogr")
+            self.assert_ok(self.api.delete_outcrop(2))
+            layer.setDataSource(saved, layer.name(), "ogr")
+            self.assert_ok(self.api.delete_outcrop(1))
+            self.assertEqual(QgsVectorLayer(saved, "kept", "ogr").featureCount(), 2)
             QgsProject.instance().clear()
 
     def test_entered_outcrops_are_in_the_legend(self):
