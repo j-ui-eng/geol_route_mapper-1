@@ -20,6 +20,7 @@ from qgis.core import (
     QgsRasterLayer,
 )
 from qgis.gui import QgsMapLayerComboBox
+from .area_library import AreaLibraryMixin
 from .extra_tools import ExtraToolsMixin
 from .field_inputs import FieldInputMixin
 from .tab_basemap import BasemapTabMixin
@@ -56,6 +57,7 @@ from .theme import apply_theme, mark_status
 
 
 class GeolRouteMapperDockWidget(
+    AreaLibraryMixin,
     BasemapTabMixin,
     CompositionMixin,
     DataImportMixin,
@@ -135,6 +137,7 @@ class GeolRouteMapperDockWidget(
         QgsProject.instance().layersAdded.connect(self._exclude_own_points)
         dem_form = QFormLayout()
         dem_form.addRow("入力DEM:", self.dem_combo)
+        dem_form.addRow("調査範囲:", self._build_area_row(container))
         layout.addLayout(dem_form)
         self.bm_dem_combo = self.st_dem_combo = self.ex_mb_dem_combo = self.dem_combo
         self.tabs = QTabWidget(container)
