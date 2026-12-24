@@ -262,3 +262,38 @@ class TestAreaDeleteAndProject(_AreaCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAreaButtonOfEachRange(_AreaCase):
+    OTHER = QgsRectangle(-43900, 27600, -43800, 27700)
+
+    def _button(self, selector):
+        from qgis.PyQt.QtWidgets import QPushButton
+
+        found = [b for b in selector.findChildren(QPushButton) if b.text() == "調査範囲"]
+        self.assertEqual(len(found), 1)
+        return found[0]
+
+    def test_every_range_offers_the_survey_area(self):
+        for selector in self.dock._selectors():
+            self._button(selector)
+
+    def test_the_button_puts_the_chosen_area_into_its_own_range(self):
+        dock = self.dock
+        dock.add_area(
+            "camp", (RECT, "EPSG:6676"), shared=False, polygon=QgsGeometry.fromWkt(TRIANGLE)
+        )
+        for selector in dock._selectors():
+            selector.set_extent((self.OTHER, "EPSG:6676"))
+        self._button(dock.bm_range).click()
+        self.assertEqual(dock.bm_range.extent[0], QgsGeometry.fromWkt(TRIANGLE).boundingBox())
+        self.assertIsNotNone(dock.bm_range.polygon)
+        self.assertEqual(dock.ex_range.extent[0], self.OTHER)  # the other range is left alone
+
+    def test_with_no_area_chosen_the_range_stays_and_the_person_is_told(self):
+        dock = self.dock
+        dock.bm_range.set_extent((self.OTHER, "EPSG:6676"))
+        with patch("geol_route_mapper.ui.area_library.notify_user") as told:
+            self._button(dock.bm_range).click()
+        self.assertEqual(dock.bm_range.extent[0], self.OTHER)
+        told.assert_called_once()

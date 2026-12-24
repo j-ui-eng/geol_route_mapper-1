@@ -6,6 +6,7 @@ Choosing an area sets every range of the tabs (``_selectors()``) to it. With
 """
 
 from qgis.core import (
+    Qgis,
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
     QgsGeometry,
@@ -22,6 +23,7 @@ from qgis.PyQt.QtWidgets import (
 
 from ..core import map_layers
 from ..core.areas import list_areas, remove_area, save_area
+from ..core.utils import LOG_TAG, notify_user
 
 NO_AREA = "指定なし"
 SHAPES = ("矩形", "多角形")
@@ -134,6 +136,26 @@ class AreaLibraryMixin:
         for selector in self._selectors():
             selector.set_extent(*area)
         self._show_area_outline(zoom=True)
+
+    def _add_area_buttons(self):
+        """A 「調査範囲」 button on every range: it takes the area chosen above the tabs."""
+        for selector in self._selectors():
+            selector.add_action("調査範囲", lambda s=selector: self._use_area_in(s))
+
+    def _use_area_in(self, selector):
+        """Put the chosen survey area into ``selector`` only."""
+        area = self._survey_area()
+        if area is None:
+            notify_user(
+                self.iface,
+                LOG_TAG,
+                "上の「調査範囲」で範囲を選んでから押してください。",
+                level=Qgis.Warning,
+                duration=5,
+            )
+            return
+        selector.set_extent(*area)
+        self._show_area_outline()
 
     def _select_area(self, label, apply=True):
         """Choose the area shown as ``label``; unknown labels are ignored."""

@@ -6,7 +6,7 @@
 
 The plugin has three tabs: `1. ベースマップ`, `2. 地層モデル`, `3. 出力`.
 
-**Survey areas** (`調査範囲`, the first row of the panel): "登録" draws a rectangle or a polygon on the map and saves it under a name, either in the project or shared by all projects on this PC. Choosing an area sets the basemap range and the output range to it; "指定なし" leaves the ranges as they are. The chosen area is outlined in the `Target range` guide layer (never printed or exported) and the map zooms to it. "削除" removes the chosen area. The chosen area is kept with the project.
+**Survey areas** (`調査範囲`, the first row of the panel): "登録" draws a rectangle or a polygon on the map and saves it under a name, either in the project or shared by all projects on this PC. Choosing an area sets the basemap range and the output range to it; "指定なし" leaves the ranges as they are. Each range also has a "調査範囲" button that puts the chosen area into that range only. The chosen area is outlined in the `Target range` guide layer (never printed or exported) and the map zooms to it. "削除" removes the chosen area. The chosen area is kept with the project.
 
 ## Network access and privacy
 
