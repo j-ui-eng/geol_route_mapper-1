@@ -6,6 +6,8 @@
 
 The plugin has three tabs: `1. ベースマップ`, `2. 地層モデル`, `3. 出力`.
 
+**Survey areas** (`調査範囲`, above the tabs): "登録" draws a rectangle or a polygon on the map and saves it under a name, either in the project or shared by all projects on this PC. Choosing an area sets the basemap range and the output range to it; "指定なし" leaves the ranges as they are. "削除" removes the chosen area. The chosen area is kept with the project.
+
 ## Network access and privacy
 
 - **Roads** (on by default): the plugin downloads them from GSI (`cyberjapandata.gsi.go.jp`, Japan only) or the Overpass API (`overpass-api.de`, `overpass.kumi.systems`). These services learn the area you are mapping (tile numbers or the latitude/longitude box) and your IP address. Untick "道路を取得する" to send nothing. Credit the road source when you share a map.

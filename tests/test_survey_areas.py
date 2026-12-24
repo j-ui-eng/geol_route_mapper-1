@@ -1,0 +1,204 @@
+# -*- coding: utf-8 -*-
+"""Named survey areas: register on the map, choose above the tabs, keep, delete."""
+
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest.mock import MagicMock, patch
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_coordinates_and_trials as coords  # noqa: E402  (starts QGIS)
+
+from qgis.core import QgsGeometry, QgsProject, QgsRectangle  # noqa: E402
+from qgis.PyQt import sip  # noqa: E402
+from qgis.PyQt.QtCore import QSettings  # noqa: E402
+
+from geol_route_mapper.core import areas  # noqa: E402
+
+# Inside the test DEM (X -44000..-43000, Y 27500..28500, EPSG:6676).
+RECT = QgsRectangle(-43800, 27700, -43500, 28000)
+TRIANGLE = "Polygon ((-43900 27600, -43100 27600, -43500 28400, -43900 27600))"
+
+
+class _AreaCase(unittest.TestCase):
+    def setUp(self):
+        coords.TestDockLatLon.setUp(self)
+        previous = QSettings().value(areas.SETTINGS_KEY, "")
+        self.addCleanup(QSettings().setValue, areas.SETTINGS_KEY, previous)
+        QSettings().setValue(areas.SETTINGS_KEY, "")
+        self.folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
+        from qgis.gui import QgsMapCanvas
+
+        from geol_route_mapper.ui.main_dock import GeolRouteMapperDockWidget
+
+        self.canvas = QgsMapCanvas()
+        self.canvas.setDestinationCrs(self.dem.crs())
+        iface = MagicMock()
+        iface.mapCanvas.return_value = self.canvas
+        self.dock = GeolRouteMapperDockWidget(iface)
+        self.addCleanup(sip.delete, self.dock)
+        self.dock.dem_combo.setLayer(self.dem)
+
+    def _names(self, shared=False):
+        return [entry[0] for entry in areas.list_areas() if entry[1] == shared]
+
+
+class TestAreaStore(_AreaCase):
+    def test_project_and_shared_areas_are_kept_apart(self):
+        areas.save_area("north", (1, 2, 3, 4), "EPSG:6676")
+        areas.save_area("camp", (5, 6, 7, 8), "EPSG:6676", shared=True, polygon_wkt=TRIANGLE)
+        self.assertEqual(
+            areas.list_areas(),
+            [
+                ("north", False, [1.0, 2.0, 3.0, 4.0], "EPSG:6676", None),
+                ("camp", True, [5.0, 6.0, 7.0, 8.0], "EPSG:6676", TRIANGLE),
+            ],
+        )
+        QgsProject.instance().clear()
+        self.assertEqual(self._names(), [])
+        self.assertEqual(self._names(shared=True), ["camp"])
+        areas.remove_area("camp", shared=True)
+        self.assertEqual(areas.list_areas(), [])
+
+    def test_broken_stored_text_reads_as_no_areas(self):
+        QSettings().setValue(areas.SETTINGS_KEY, "not json")
+        self.assertEqual(areas.list_areas(), [])
+
+
+class TestAreaHeader(_AreaCase):
+    def test_the_picker_sits_above_the_tabs_and_starts_with_no_area(self):
+        dock = self.dock
+        self.assertFalse(dock.tabs.isAncestorOf(dock.area_combo))
+        self.assertTrue(dock.widget().isAncestorOf(dock.area_combo))
+        self.assertEqual(dock.area_combo.currentText(), "指定なし")
+        self.assertIsNone(dock.area_combo.currentData())
+        for selector in dock._selectors():
+            self.assertIsNone(selector.extent)
+
+    def test_choosing_an_area_sets_every_range(self):
+        dock = self.dock
+        dock.add_area("north", (RECT, "EPSG:6676"), shared=False)
+        self.assertEqual(dock.area_combo.currentText(), "north")
+        for selector in (dock.bm_range, dock.ex_range):
+            self.assertEqual(selector.extent, (RECT, "EPSG:6676"))
+            self.assertIsNone(selector.polygon)
+
+    def test_a_polygon_area_gives_its_polygon_to_every_range(self):
+        dock = self.dock
+        dock.add_area(
+            "camp", (RECT, "EPSG:6676"), shared=True, polygon=QgsGeometry.fromWkt(TRIANGLE)
+        )
+        self.assertEqual(dock.area_combo.currentText(), "camp（共有）")
+        for selector in dock._selectors():
+            self.assertEqual(selector.extent[0], QgsGeometry.fromWkt(TRIANGLE).boundingBox())
+            self.assertAlmostEqual(QgsGeometry.fromWkt(selector.polygon[0]).area(), 320000.0)
+
+    def test_no_area_leaves_the_ranges_as_they_are(self):
+        dock = self.dock
+        dock.add_area("north", (RECT, "EPSG:6676"), shared=False)
+        dock.bm_range.set_extent((QgsRectangle(-43900, 27600, -43800, 27700), "EPSG:6676"))
+        self.assertEqual(dock.area_combo.currentText(), "north")  # a hand edit keeps it
+        dock._select_area("指定なし")
+        self.assertEqual(dock.bm_range.extent[0], QgsRectangle(-43900, 27600, -43800, 27700))
+        self.assertEqual(dock.ex_range.extent[0], RECT)
+
+
+class TestAreaRegister(_AreaCase):
+    def _register(self, shape, name, scope_index=0):
+        from geol_route_mapper.ui import area_library
+
+        answers = [(shape, True), (area_library.SCOPES[scope_index], True)]
+        dialogs = patch.multiple(
+            area_library.QInputDialog,
+            getItem=MagicMock(side_effect=answers),
+            getText=MagicMock(return_value=(name, True)),
+        )
+        return area_library, dialogs
+
+    def test_a_dragged_rectangle_becomes_a_named_area(self):
+        _, dialogs = self._register("矩形", "north")
+        with dialogs:
+            self.dock._on_add_area()
+            self.assertIsNotNone(self.dock._rect_tool)
+            self.dock._on_rect_selected(RECT)
+        self.assertIsNone(self.dock._rect_tool)
+        self.assertEqual(
+            areas.list_areas(),
+            [("north", False, [-43800.0, 27700.0, -43500.0, 28000.0], "EPSG:6676", None)],
+        )
+        self.assertEqual(self.dock.area_combo.currentText(), "north")
+        self.assertEqual(self.dock.ex_range.extent, (RECT, "EPSG:6676"))
+
+    def test_a_drawn_polygon_is_kept_with_its_shape(self):
+        _, dialogs = self._register("多角形", "camp", scope_index=1)
+        with dialogs:
+            self.dock._on_add_area()
+            self.dock._on_polygon_selected(QgsGeometry.fromWkt(TRIANGLE))
+        (name, shared, extent, authid, wkt), = areas.list_areas()
+        self.assertEqual((name, shared, authid), ("camp", True, "EPSG:6676"))
+        self.assertEqual(extent, [-43900.0, 27600.0, -43100.0, 28400.0])
+        self.assertAlmostEqual(QgsGeometry.fromWkt(wkt).area(), 320000.0)
+        self.assertIsNotNone(self.dock.bm_range.polygon)
+
+    def test_an_empty_name_registers_nothing_and_leaves_the_ranges(self):
+        _, dialogs = self._register("矩形", "  ")
+        with dialogs:
+            self.dock._on_add_area()
+            self.dock._on_rect_selected(RECT)
+        self.assertEqual(areas.list_areas(), [])
+        self.assertIsNone(self.dock.bm_range.extent)
+
+    def test_a_drawn_range_of_a_tab_still_goes_to_that_tab(self):
+        from geol_route_mapper.ui import area_library
+
+        with patch.object(area_library.QInputDialog, "getItem", return_value=("矩形", True)):
+            self.dock._on_add_area()
+        self.dock._start_rect_pick(self.dock.bm_range)  # the tab's own button wins
+        self.dock._on_rect_selected(RECT)
+        self.assertEqual(self.dock.bm_range.extent, (RECT, "EPSG:6676"))
+        self.assertEqual(areas.list_areas(), [])
+
+
+class TestAreaDeleteAndProject(_AreaCase):
+    def test_delete_asks_and_goes_back_to_no_area(self):
+        from geol_route_mapper.ui import area_library
+
+        dock = self.dock
+        dock.add_area("north", (RECT, "EPSG:6676"), shared=False)
+        with patch.object(
+            area_library.QMessageBox, "question", return_value=area_library.QMessageBox.No
+        ):
+            dock._on_remove_area()
+        self.assertEqual(self._names(), ["north"])
+        with patch.object(
+            area_library.QMessageBox, "question", return_value=area_library.QMessageBox.Yes
+        ):
+            dock._on_remove_area()
+        self.assertEqual(self._names(), [])
+        self.assertEqual(dock.area_combo.currentText(), "指定なし")
+        self.assertEqual(dock.area_combo.count(), 1)
+
+    def test_the_choice_and_project_areas_come_back_with_the_project(self):
+        dock = self.dock
+        dock.add_area("north", (RECT, "EPSG:6676"), shared=False)
+        dock.add_area(
+            "camp", (RECT, "EPSG:6676"), shared=True, polygon=QgsGeometry.fromWkt(TRIANGLE)
+        )
+        path = os.path.join(self.folder, "p.qgz")
+        self.assertTrue(QgsProject.instance().write(path))
+        QgsProject.instance().clear()
+        self.assertEqual(dock.area_combo.findText("north"), -1)
+        self.assertGreaterEqual(dock.area_combo.findText("camp（共有）"), 0)
+        self.assertEqual(dock.area_combo.currentText(), "指定なし")
+        self.assertTrue(QgsProject.instance().read(path))
+        self.assertGreaterEqual(dock.area_combo.findText("north"), 0)
+        self.assertEqual(dock.area_combo.currentText(), "camp（共有）")
+        self.assertIsNotNone(dock.ex_range.polygon)  # the polygon is kept with the range
+        self.assertAlmostEqual(QgsGeometry.fromWkt(dock.ex_range.polygon[0]).area(), 320000.0)
+
+
+if __name__ == "__main__":
+    unittest.main()
