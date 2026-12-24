@@ -105,15 +105,15 @@ class TestFieldInputs(unittest.TestCase):
         self.addCleanup(sip.delete, dock)
         dock.st_declination.setValue(7.5)
         state = dock._input_state()
-        state["widgets"]["scratch_output"] = True
-        state["widgets"]["bm_contour_colour"] = "#ff0000"
+        state["widgets"]["widget_of_another_version"] = True
+        state["widgets"]["another_unknown_widget"] = "#ff0000"
         project.writeEntry(SCOPE, KEY, json.dumps(state))
         dock.st_declination.setValue(0.0)
 
         dock._restore_inputs()
 
         self.assertEqual(dock.st_declination.value(), 7.5)
-        self.assertFalse(hasattr(dock, "scratch_output"))
+        self.assertFalse(hasattr(dock, "widget_of_another_version"))
 
 if __name__ == "__main__":
     unittest.main()
