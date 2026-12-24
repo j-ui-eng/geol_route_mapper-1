@@ -298,6 +298,7 @@ class BasemapTabMixin:
             streams=self.bm_extract_streams.isChecked(),
             stream_threshold=self.bm_stream_threshold.value(),
             stream_min_slope=self.bm_stream_min_slope.value(),
+            group_label=self._area_basemap_label(),
         )
 
     def _add_basemap_dems(self, run):
