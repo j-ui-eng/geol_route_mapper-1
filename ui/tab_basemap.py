@@ -136,8 +136,7 @@ class BasemapTabMixin:
             param_box,
             DEFAULT_CONTOUR_COLOUR,
             "等高線の色",
-            "計曲線の色です。主曲線・補助曲線は同じ色の淡い色になります。\n"
-            "白黒印刷で薄くなりすぎないよう、明るい色は暗くして使います。",
+            "等高線の色です。計曲線・主曲線・補助曲線はこの色のまま、太さと不透明度で描き分けます。",
         )
         param_form.addRow("等高線の色:", self.bm_contour_colour)
 
