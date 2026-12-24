@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Chosen colours: basemap contours (one colour, three shades) and a trial's lines."""
+"""Chosen colours: basemap contours (one colour, width and opacity by class) and a trial's lines."""
 
 import json
 import os
@@ -28,11 +28,6 @@ GREEN = "#00AA55"
 NAVY = "#1144EE"
 
 
-def _luma(colour):
-    colour = QColor(colour)
-    return 0.299 * colour.red() + 0.587 * colour.green() + 0.114 * colour.blue()
-
-
 def _line_colours(layer):
     """The colour of the last symbol layer of every symbol (the line over any casing)."""
     renderer = layer.renderer()
@@ -43,37 +38,36 @@ def _line_colours(layer):
     return [s.symbolLayer(s.symbolLayerCount() - 1).color().name().upper() for s in symbols]
 
 
-class ContourShadeTest(unittest.TestCase):
-    def test_the_default_colour_gives_the_current_greys(self):
+def _symbol(layer):
+    symbol = layer.renderer().symbol()
+    return symbol.color().name().upper(), round(symbol.opacity(), 3)
+
+
+class ContourStyleTest(unittest.TestCase):
+    def test_without_a_choice_the_greys_stay(self):
         self.assertEqual(bg.DEFAULT_CONTOUR_COLOUR, "#666666")
-        self.assertEqual(
-            bg.contour_shades(bg.DEFAULT_CONTOUR_COLOUR),
-            {"index": "#666666", "main": "#999999", "aux": "#ADADAD"},
-        )
+        greys = {"index": ("#666666", 1.0), "main": ("#999999", 1.0), "aux": ("#ADADAD", 1.0)}
+        for colour in (None, "", "not a colour", "#666666"):
+            self.assertEqual(bg.contour_styles(colour), greys, colour)
 
-    def test_one_colour_gives_three_different_shades_index_darkest(self):
-        shades = bg.contour_shades(BLUE)
-        self.assertEqual(shades["index"], BLUE)
-        self.assertEqual(len(set(shades.values())), 3)
-        self.assertLess(_luma(shades["index"]), _luma(shades["main"]))
-        self.assertLess(_luma(shades["main"]), _luma(shades["aux"]))
+    def test_one_colour_keeps_its_hue_and_fades_by_opacity(self):
+        styles = bg.contour_styles(BLUE)
+        self.assertEqual({colour for colour, _ in styles.values()}, {BLUE})
+        self.assertEqual(styles["index"][1], 1.0)
+        self.assertGreater(styles["main"][1], styles["aux"][1])
+        self.assertGreater(styles["aux"][1], 0.0)
 
-    def test_a_light_colour_is_darkened_so_the_aux_lines_still_print(self):
-        for light in ("#FFFF00", "#FFFFFF", "#AADDFF"):
-            shades = bg.contour_shades(light)
-            self.assertLessEqual(_luma(shades["index"]), _luma("#666666") + 0.5, light)
-            self.assertLessEqual(_luma(shades["aux"]), _luma("#ADADAD") + 0.5, light)
-            self.assertEqual(len(set(shades.values())), 3, light)
+    def test_the_grey_on_white_looks_like_the_old_greys(self):
+        # 255 - (255 - 102) * opacity gives the old main and auxiliary greys
+        for role, grey in (("main", 0x99), ("aux", 0xAD)):
+            self.assertAlmostEqual(255 - (255 - 0x66) * bg.ROLE_OPACITY[role], grey, delta=0.5)
 
-    def test_a_bad_colour_falls_back_to_the_default(self):
-        self.assertEqual(bg.contour_shades(""), bg.contour_shades(bg.DEFAULT_CONTOUR_COLOUR))
-
-    def test_a_layer_is_styled_with_the_shade_of_its_class(self):
-        shades = bg.contour_shades(BLUE)
+    def test_a_layer_is_styled_with_the_colour_width_and_opacity_of_its_class(self):
+        styles = bg.contour_styles(BLUE)
         for role in ("index", "main", "aux"):
             layer = basemap_tests._contour_layer([50.0])
             bg.style_contour_layer(layer, role, colour=BLUE)
-            self.assertEqual(layer.renderer().symbol().color().name().upper(), shades[role])
+            self.assertEqual(_symbol(layer), (BLUE, round(styles[role][1], 3)))
             self.assertEqual(layer.renderer().symbol().width(), bg.ROLE_STYLES[role][1])
 
 
@@ -81,23 +75,23 @@ class GeneratedColourTest(unittest.TestCase):
     setUpClass = basemap_tests.GeneratedBasemapTest.setUpClass
     setUp = basemap_tests.GeneratedBasemapTest.setUp
 
-    def test_the_basemap_is_drawn_and_saved_in_the_chosen_shades(self):
+    def test_the_basemap_is_drawn_in_the_chosen_colour(self):
         QgsProject.instance().clear()
         self.addCleanup(QgsProject.instance().clear)
         folder = os.path.join(self.tmp, "out")
         bg.generate_basemap(self.dem, bg.BasemapOptions(fetch_roads=False, contour_colour=BLUE), folder)
         nodes = QgsProject.instance().layerTreeRoot().findGroup("Basemap").findLayers()
-        shades = bg.contour_shades(BLUE)
+        styles = bg.contour_styles(BLUE)
         self.assertEqual(
-            [n.layer().renderer().symbol().color().name().upper() for n in nodes],
-            [shades["index"], shades["main"], shades["aux"]],
+            [_symbol(n.layer()) for n in nodes],
+            [(BLUE, round(styles[role][1], 3)) for role in ("index", "main", "aux")],
         )
 
     def test_without_a_colour_the_basemap_stays_grey(self):
         self.assertEqual(bg.BasemapOptions().contour_colour, "#666666")
         layers = bg.generate_contours(self.dem, interval=10.0, index_interval=50.0, aux_interval=1.0)
         self.assertEqual(
-            [l.renderer().symbol().color().name().upper() for l in layers], ["#666666", "#999999", "#ADADAD"]
+            [_symbol(l) for l in layers], [("#666666", 1.0), ("#999999", 1.0), ("#ADADAD", 1.0)]
         )
 
 
@@ -122,10 +116,10 @@ class TrialStyleTest(unittest.TestCase):
 
     def test_the_chosen_colours_are_used(self):
         layer = ts.style_stratum_contours(self._lines([900.0, 910.0]), GREEN)
-        index, minor = _line_colours(layer)
-        self.assertEqual(index, GREEN)
-        self.assertNotEqual(minor, GREEN)
-        self.assertGreater(_luma(minor), _luma(GREEN))  # the minor lines stay lighter
+        self.assertEqual(_line_colours(layer), [GREEN, GREEN])
+        index, minor = [rule.symbol().opacity() for rule in layer.renderer().rootRule().children()]
+        self.assertEqual(index, 1.0)
+        self.assertLess(minor, 1.0)  # the thin lines fade by opacity, not by colour
         self.assertEqual(layer.labeling().settings().format().color().name().upper(), GREEN)
         self.assertEqual(_line_colours(ts.style_stratum_contours(self._lines(), GREEN)), [GREEN])
         self.assertEqual(_line_colours(ts.style_boundary(self._lines(), NAVY)), [NAVY])

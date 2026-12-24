@@ -61,35 +61,19 @@ ROLE_STYLES = {
     ROLE_MAIN: (MAIN_COLOUR, MAIN_WIDTH),
     ROLE_AUX: (AUX_COLOUR, AUX_WIDTH),
 }
-# One colour can be chosen for all contours; main and auxiliary ones are mixed
-# towards white by these shares, so the default colour gives back the greys above.
+# One colour can be chosen for all contours. Every class keeps that colour and
+# differs by width and opacity; on white the default colour looks like the greys above.
 DEFAULT_CONTOUR_COLOUR = INDEX_COLOUR
-MAIN_TINT, AUX_TINT = 1 / 3, 71 / 153
+ROLE_OPACITY = {ROLE_INDEX: 1.0, ROLE_MAIN: 102 / 153, ROLE_AUX: 82 / 153}
 
 
-def _luma(colour):
-    return 0.299 * colour.red() + 0.587 * colour.green() + 0.114 * colour.blue()
-
-
-def contour_shades(colour=DEFAULT_CONTOUR_COLOUR):
-    """``{role: "#RRGGBB"}`` from one colour: index contours in it, main and auxiliary paler.
-
-    A colour brighter than the default index grey is first darkened to its
-    brightness, so that no class prints paler than the greys do.
-    """
+def contour_styles(colour=None):
+    """``{role: ("#RRGGBB", opacity)}``; None (or the default colour unchanged) keeps the greys."""
     base = QColor(str(colour or ""))
-    if not base.isValid():
-        base = QColor(DEFAULT_CONTOUR_COLOUR)
-    limit, luma = _luma(QColor(DEFAULT_CONTOUR_COLOUR)), _luma(base)
-    if luma > limit:
-        scale = limit / luma
-        base = QColor(int(base.red() * scale), int(base.green() * scale), int(base.blue() * scale))
-    channels = (base.red(), base.green(), base.blue())
-
-    def tint(share):
-        return QColor(*(round(c + (255 - c) * share) for c in channels)).name().upper()
-
-    return {ROLE_INDEX: base.name().upper(), ROLE_MAIN: tint(MAIN_TINT), ROLE_AUX: tint(AUX_TINT)}
+    if not base.isValid() or base.name().upper() == DEFAULT_CONTOUR_COLOUR:
+        return {role: (style[0].upper(), 1.0) for role, style in ROLE_STYLES.items()}
+    name = base.name().upper()
+    return {role: (name, ROLE_OPACITY[role]) for role in ROLE_STYLES}
 
 
 LABEL_NONE = "none"
@@ -168,13 +152,14 @@ def apply_contour_labels(
 def style_contour_layer(contour_layer, role=ROLE_INDEX, field_name="ELEV", label_mode=LABEL_INDEX, colour=None):
     """Give a layer holding one class of contour its line, labels and role mark.
 
-    ``colour`` is the chosen contour colour (see ``contour_shades``); None keeps the greys.
+    ``colour`` is the chosen contour colour (see ``contour_styles``); None keeps the greys.
     """
-    default, width = ROLE_STYLES[role]
-    colour = contour_shades(colour)[role] if colour else default
+    width = ROLE_STYLES[role][1]
+    colour, opacity = contour_styles(colour)[role]
     symbol = QgsLineSymbol.createSimple(
         {"color": colour, "width": f"{width:.2f}", "line_style": "solid"}
     )
+    symbol.setOpacity(opacity)
     contour_layer.setRenderer(QgsSingleSymbolRenderer(symbol))
     contour_layer.setCustomProperty(ROLE_PROPERTY, role)
     apply_contour_labels(contour_layer, field_name=field_name, mode=label_mode, role=role)

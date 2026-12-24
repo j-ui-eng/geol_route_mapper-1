@@ -37,12 +37,14 @@ def trial_colours(trial_data):
     )
 
 
-def _minor_colour(colour):
-    """Paler companion of a chosen stratum contour colour (half way to white)."""
+MINOR_OPACITY = 0.5  # the thin stratum contours in a chosen colour
+
+
+def _minor_style(colour):
+    """``(colour, opacity)`` of the thin stratum contours: the chosen colour, half opaque."""
     if colour == CONTOUR_COLOUR:
-        return MINOR_COLOUR
-    base = QColor(colour)
-    return QColor(*(round(c + (255 - c) * 0.5) for c in (base.red(), base.green(), base.blue()))).name().upper()
+        return MINOR_COLOUR, 1.0
+    return colour, MINOR_OPACITY
 
 
 def contour_step(layer, field="STRAT_ELEV"):
@@ -83,11 +85,12 @@ def style_stratum_contours(layer, colour=CONTOUR_COLOUR):
         return layer
     major = step * INDEX_EVERY
     root = QgsRuleBasedRenderer.Rule(None)
-    for label, expression, line_colour, width in (
-        (f"Index contour ({major:g} m)", _is_index(major), colour, "0.4"),
-        (f"Stratum contour ({step:g} m)", "ELSE", _minor_colour(colour), "0.15"),
+    for label, expression, (line_colour, opacity), width in (
+        (f"Index contour ({major:g} m)", _is_index(major), (colour, 1.0), "0.4"),
+        (f"Stratum contour ({step:g} m)", "ELSE", _minor_style(colour), "0.15"),
     ):
         symbol = QgsLineSymbol.createSimple({"color": line_colour, "width": width})
+        symbol.setOpacity(opacity)
         root.appendChild(QgsRuleBasedRenderer.Rule(symbol, 0, 0, expression, label))
     layer.setRenderer(QgsRuleBasedRenderer(root))
     layer.setLabeling(_contour_labeling(major, colour))
