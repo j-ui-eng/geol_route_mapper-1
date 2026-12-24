@@ -127,6 +127,20 @@ class TestImportAreas(_AreaCase):
         self.assertEqual(self._names(), ["a", "b"])
         self.assertEqual(self.dock.area_combo.currentText(), "b")
 
+    def test_the_range_guide_layer_is_not_offered(self):
+        self.dock.add_area("north", (QgsRectangle(-43900, 27600, -43100, 28400), "EPSG:6676"),
+                           shared=False)  # the outline goes to the "Target range" guide
+        QgsProject.instance().addMapLayer(_polygons([("a", SQUARE)], layer_name="drawn"))
+        offered = {}
+
+        def answer(parent, title, label, items, *args):
+            offered[label] = list(items)
+            return items[0], True
+
+        with patch.object(area_library.QInputDialog, "getItem", side_effect=answer):
+            self.dock._pick_import_layer()
+        self.assertEqual(offered["取り込むレイヤ:"], ["drawn"])
+
     def test_the_same_name_asks_each_time(self):
         for name in ("a", "b", "c"):
             self.dock.add_area(name, (QgsRectangle(1, 2, 3, 4), "EPSG:6676"), shared=False)

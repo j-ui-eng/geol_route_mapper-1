@@ -316,6 +316,7 @@ class AreaLibraryMixin:
             for layer in QgsProject.instance().mapLayers().values()
             if isinstance(layer, QgsVectorLayer)
             and layer.geometryType() == QgsWkbTypes.PolygonGeometry
+            and not map_layers.is_guide(layer)  # the "Target range" outlines
         ]
         if not layers:
             notify_user(self.iface, LOG_TAG, "地図にポリゴンのレイヤがありません。")
