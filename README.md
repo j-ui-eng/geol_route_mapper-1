@@ -39,7 +39,7 @@ The plugin has three tabs: `1. ベースマップ`, `2. 地層モデル`, `3. �
    - **Unit polygons**: drawing the whole stratigraphy also adds `Geology_Polygons_*`, the units at the surface, and gives the contacts geological map line styles (`polygons=False` in the API leaves them out).
 
 3. **Export (`core/exporter.py`)**
-   - **Vector export**: you tick the layers to export. Nothing is exported by default. Output is `EPSG:4326` UTF-8 **GeoJSON** or **FlatGeobuf** with `stroke_color`, `stroke_width`, and `stratum_name` attributes.
+   - **Vector export**: you tick the layers to export. Nothing is exported by default. Output is `EPSG:4326` UTF-8 **GeoJSON** or **FlatGeobuf** with `stroke_color`, `stroke_width`, `stroke_opacity` (line opacity, 0-1) and `stratum_name` attributes.
    - **Offline MBTiles**: packages the ticked layers (not the visible ones) into one `.mbtiles` file (default Z12–Z20) for a chosen range. Visibility is changed only while it runs and then restored.
 
 ## Usage

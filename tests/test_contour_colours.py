@@ -95,6 +95,27 @@ class GeneratedColourTest(unittest.TestCase):
         )
 
 
+class ExportOpacityTest(unittest.TestCase):
+    def test_the_export_carries_the_opacity_of_the_line(self):
+        from geol_route_mapper.core import exporter
+
+        layer = basemap_tests._contour_layer([50.0])
+        bg.style_contour_layer(layer, "main", colour=BLUE)
+        clone = exporter._clone_with_style_attributes(layer)
+        feature = next(clone.getFeatures())
+        self.assertEqual(feature["stroke_color"].upper(), BLUE)
+        self.assertAlmostEqual(feature["stroke_opacity"], bg.ROLE_OPACITY["main"], places=3)
+
+    def test_an_opaque_line_exports_opacity_one(self):
+        from geol_route_mapper.core import exporter
+
+        layer = basemap_tests._contour_layer([50.0])
+        bg.style_contour_layer(layer, "main")
+        feature = next(exporter._clone_with_style_attributes(layer).getFeatures())
+        self.assertEqual(feature["stroke_color"].upper(), "#999999")
+        self.assertEqual(feature["stroke_opacity"], 1.0)
+
+
 class TrialStyleTest(unittest.TestCase):
     def _lines(self, values=(900.0,)):
         layer = QgsVectorLayer("LineString?crs=EPSG:6676&field=STRAT_ELEV:double", "c", "memory")
