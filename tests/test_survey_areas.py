@@ -297,3 +297,10 @@ class TestAreaButtonOfEachRange(_AreaCase):
             self._button(dock.bm_range).click()
         self.assertEqual(dock.bm_range.extent[0], self.OTHER)
         told.assert_called_once()
+
+    def test_the_basemap_range_has_the_area_in_place_of_the_polygon(self):
+        from qgis.PyQt.QtWidgets import QPushButton
+
+        texts = [b.text() for b in self.dock.bm_range.findChildren(QPushButton)]
+        self.assertEqual(texts, ["地図で指定", "今の表示範囲", "全体", "調査範囲"])
+        self.assertIn("多角形で指定", [b.text() for b in self.dock.ex_range.findChildren(QPushButton)])

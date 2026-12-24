@@ -139,8 +139,11 @@ class AreaLibraryMixin:
 
     def _add_area_buttons(self):
         """A 「調査範囲」 button on every range: it takes the area chosen above the tabs."""
+        # The basemap is made for a survey area, so its range needs no polygon of its own.
+        self.bm_range.replace_button("多角形で指定", "調査範囲", lambda: self._use_area_in(self.bm_range))
         for selector in self._selectors():
-            selector.add_action("調査範囲", lambda s=selector: self._use_area_in(s))
+            if selector is not self.bm_range:
+                selector.add_action("調査範囲", lambda s=selector: self._use_area_in(s))
 
     def _use_area_in(self, selector):
         """Put the chosen survey area into ``selector`` only."""
