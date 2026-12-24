@@ -53,7 +53,7 @@ INDEX_COLOUR, INDEX_WIDTH = "#666666", 0.30
 MAIN_COLOUR, MAIN_WIDTH = "#999999", 0.18
 AUX_COLOUR, AUX_WIDTH = "#ADADAD", 0.08  # dark enough to survive a black-and-white print
 LABEL_COLOUR = "#555555"
-STREAM_COLOUR, STREAM_WIDTH = "#7A90A8", 0.25  # blue-grey: told apart from contours, grey in print
+STREAM_COLOUR, STREAM_WIDTH = "#3FA9E0", 0.25  # light blue: told apart from contours and roads
 STREAM_LAYER_NAME = "Streams"
 
 # Each class of contour is a layer of its own, so it can be switched and restyled by hand.
