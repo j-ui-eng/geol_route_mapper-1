@@ -106,6 +106,66 @@ class TestAreaHeader(_AreaCase):
         self.assertEqual(dock.ex_range.extent[0], RECT)
 
 
+
+def _area_outline():
+    """The survey area's outline in the "Target range" guide layer, or None."""
+    from geol_route_mapper.core import map_layers
+    from geol_route_mapper.ui.area_library import AREA_FRAME_KEY
+
+    layer = map_layers.managed_layer(map_layers.RANGE_PROPERTY)
+    found = [] if layer is None else [f for f in layer.getFeatures() if f["key"] == AREA_FRAME_KEY]
+    return found[0] if found else None
+
+
+class TestAreaOnTheMap(_AreaCase):
+    def test_the_area_row_is_the_first_row_of_the_dock(self):
+        from qgis.PyQt.QtWidgets import QFormLayout
+
+        form = self.dock.widget().layout().itemAt(0).layout()
+        self.assertIsInstance(form, QFormLayout)
+        labels = [form.itemAt(row, QFormLayout.LabelRole).widget().text() for row in range(2)]
+        self.assertEqual(labels, ["調査範囲:", "入力DEM:"])
+
+    def test_choosing_an_area_outlines_it_and_zooms_to_it(self):
+        self.canvas.setExtent(QgsRectangle(-60000, 10000, -59000, 11000))
+        self.dock.add_area("north", (RECT, "EPSG:6676"), shared=False)
+        outline = _area_outline()
+        self.assertIsNotNone(outline)
+        self.assertEqual(outline.geometry().boundingBox(), RECT)
+        self.assertIn("north", outline["title"])
+        centre = self.canvas.extent().center()
+        self.assertAlmostEqual(centre.x(), RECT.center().x(), delta=1.0)
+        self.assertAlmostEqual(centre.y(), RECT.center().y(), delta=1.0)
+
+    def test_a_polygon_area_is_outlined_with_its_shape(self):
+        self.dock.add_area(
+            "camp", (RECT, "EPSG:6676"), shared=False, polygon=QgsGeometry.fromWkt(TRIANGLE)
+        )
+        self.assertAlmostEqual(_area_outline().geometry().area(), 320000.0)
+
+    def test_no_area_or_deleting_takes_the_outline_away(self):
+        from geol_route_mapper.ui import area_library
+
+        self.dock.add_area("north", (RECT, "EPSG:6676"), shared=False)
+        self.dock._select_area("指定なし")
+        self.assertIsNone(_area_outline())
+        self.dock._select_area("north")
+        self.assertIsNotNone(_area_outline())
+        with patch.object(
+            area_library.QMessageBox, "question", return_value=area_library.QMessageBox.Yes
+        ):
+            self.dock._on_remove_area()
+        self.assertIsNone(_area_outline())
+
+    def test_the_outline_is_a_guide_that_is_not_exported(self):
+        from geol_route_mapper.core import map_layers
+
+        self.dock.add_area("north", (RECT, "EPSG:6676"), shared=False)
+        layer = map_layers.managed_layer(map_layers.RANGE_PROPERTY)
+        self.assertTrue(map_layers.is_guide(layer))
+        self.assertEqual(layer.providerType(), "memory")
+
+
 class TestAreaRegister(_AreaCase):
     def _register(self, shape, name, scope_index=0):
         from geol_route_mapper.ui import area_library

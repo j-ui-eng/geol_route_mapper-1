@@ -5,7 +5,13 @@ Choosing an area sets every range of the tabs (``_selectors()``) to it. With
 「指定なし」 the ranges are left as they are.
 """
 
-from qgis.core import QgsGeometry, QgsRectangle
+from qgis.core import (
+    QgsCoordinateReferenceSystem,
+    QgsCoordinateTransform,
+    QgsGeometry,
+    QgsProject,
+    QgsRectangle,
+)
 from qgis.PyQt.QtWidgets import (
     QComboBox,
     QHBoxLayout,
@@ -14,11 +20,14 @@ from qgis.PyQt.QtWidgets import (
     QPushButton,
 )
 
+from ..core import map_layers
 from ..core.areas import list_areas, remove_area, save_area
 
 NO_AREA = "指定なし"
 SHAPES = ("矩形", "多角形")
 SCOPES = ("このプロジェクト", "すべてのプロジェクトで共有")
+# The chosen area's outline in the "Target range" guide layer (never printed or exported).
+AREA_FRAME_KEY = "survey_area"
 
 
 def area_label(name, shared):
@@ -77,6 +86,7 @@ class AreaLibraryMixin:
             combo.addItem(area_label(name, shared), (name, shared, extent, authid, polygon_wkt))
         combo.setCurrentIndex(max(0, combo.findText(keep)))
         combo.blockSignals(False)
+        self._show_area_outline()
 
     def _survey_area(self):
         """The chosen area as ``(extent, polygon)`` for ``RangeSelector.set_extent``, or None."""
@@ -91,13 +101,39 @@ class AreaLibraryMixin:
                 polygon = (polygon_wkt, authid)
         return (QgsRectangle(*corners), authid), polygon
 
-    def _apply_area(self, *_):
+    def _show_area_outline(self, zoom=False):
+        """Outline the chosen area on the map (none for 「指定なし」); ``zoom`` shows all of it."""
         area = self._survey_area()
         if area is None:
-            return  # 「指定なし」: the ranges stay as they are
+            map_layers.sync_range(AREA_FRAME_KEY, "", None, None)
+            return
+        (rect, authid), polygon = area
+        geometry = QgsGeometry.fromWkt(polygon[0]) if polygon else QgsGeometry.fromRect(rect)
+        title = f"調査範囲: {self.area_combo.currentText()}"
+        map_layers.sync_range(AREA_FRAME_KEY, title, geometry, authid)
+        if zoom:
+            self._zoom_to_area(rect, authid)
+
+    def _zoom_to_area(self, rect, authid):
+        canvas = self.iface.mapCanvas()
+        target = canvas.mapSettings().destinationCrs()
+        source = QgsCoordinateReferenceSystem(authid)
+        if not isinstance(target, QgsCoordinateReferenceSystem) or not source.isValid():
+            return
+        if target.isValid() and target != source:
+            rect = QgsCoordinateTransform(source, target, QgsProject.instance()).transformBoundingBox(rect)
+        canvas.setExtent(rect.buffered(max(rect.width(), rect.height()) * 0.05))
+        canvas.refresh()
+
+    def _apply_area(self, *_):
+        area = self._survey_area()
+        if area is None:  # 「指定なし」: the ranges stay as they are
+            self._show_area_outline()
+            return
         self._finish_rect_pick()
         for selector in self._selectors():
             selector.set_extent(*area)
+        self._show_area_outline(zoom=True)
 
     def _select_area(self, label, apply=True):
         """Choose the area shown as ``label``; unknown labels are ignored."""
@@ -107,6 +143,8 @@ class AreaLibraryMixin:
         self.area_combo.setCurrentIndex(index)
         if apply:
             self._apply_area()
+        else:
+            self._show_area_outline()
 
     def add_area(self, name, extent, shared, polygon=None):
         """Register ``extent`` ``(QgsRectangle, authid)`` as ``name`` and choose it.
