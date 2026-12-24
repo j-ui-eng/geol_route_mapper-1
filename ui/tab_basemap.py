@@ -46,11 +46,7 @@ from ..core.utils import (
     log_error,
     notify_user,
 )
-<<<<<<< HEAD
-from .common import _shrinkable, colour_button
-=======
-from .common import SCRATCH_NOTE, _shrinkable
->>>>>>> feat/scratch-layers
+from .common import SCRATCH_NOTE, _shrinkable, colour_button
 
 
 class BasemapTabMixin:
