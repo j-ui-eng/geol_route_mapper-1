@@ -2,6 +2,7 @@
 """DockWidget UI for GeolRouteMapper with 3 tabs, trial JSON persistence, and exclusive toggle."""
 
 import os
+from qgis.PyQt import sip
 from qgis.PyQt.QtWidgets import (
     QCheckBox,
     QDockWidget,
@@ -165,7 +166,8 @@ class GeolRouteMapperDockWidget(
     def _build_ui(self):
         container = QWidget(self)
         layout = QVBoxLayout(container)
-        # One DEM for every tab; hillshades and images are not offered.
+        # One DEM for every tab; hillshades and images are not offered. It is shown
+        # in the basemap tab above the DEMs to join; the other tabs show its name.
         self.dem_combo = QgsMapLayerComboBox(container)
         self.dem_combo.setFilters(QgsMapLayerProxyModel.RasterLayer)
         self.dem_combo.setToolTip("標高の DEM を選びます。陰影起伏や画像は候補に出ません。")
@@ -174,7 +176,6 @@ class GeolRouteMapperDockWidget(
         self._listen_to_project(QgsProject.instance().layersAdded, self._exclude_own_points)
         dem_form = QFormLayout()
         dem_form.addRow("調査範囲:", self._build_area_row(container))
-        dem_form.addRow("入力DEM:", self.dem_combo)
         # Off: results are saved to files as before. On: memory layers, written to no file.
         self.scratch_output = QCheckBox("一時スクラッチレイヤで作る", container)
         self.scratch_output.setToolTip(
@@ -207,6 +208,9 @@ class GeolRouteMapperDockWidget(
         structure_column = QVBoxLayout(structure_page)
         structure_column.setContentsMargins(0, 0, 0, 8)
         structure_column.setSpacing(8)
+        self.st_dem_note = self._make_dem_note(structure_page)
+        self.st_dem_note.setContentsMargins(8, 0, 8, 0)
+        structure_column.addWidget(self.st_dem_note)
         structure_column.addWidget(self._build_structure_tab())
         self.st_status = QLabel(structure_page)
         self.st_status.setWordWrap(True)
@@ -236,6 +240,22 @@ class GeolRouteMapperDockWidget(
         apply_theme(container)
         self.setWidget(container)
         self._exclude_own_points()
+
+    def _make_dem_note(self, parent):
+        """A label naming the input DEM, which is chosen in the basemap tab."""
+        note = QLabel(parent)
+        note.setWordWrap(True)
+
+        def update(*_):
+            if sip.isdeleted(note):
+                return
+            layer = self.dem_combo.currentLayer()
+            name = layer.name() if layer is not None else "なし"
+            note.setText(f"使っている DEM: {name}（ベースマップのタブで選びます）")
+
+        self.dem_combo.layerChanged.connect(update)
+        update()
+        return note
 
     @staticmethod
     def _is_dem(layer):
