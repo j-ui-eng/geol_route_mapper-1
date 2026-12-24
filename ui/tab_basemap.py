@@ -249,6 +249,7 @@ class BasemapTabMixin:
             contour_colour=self.bm_contour_colour.color().name().upper(),
             fetch_roads=self.bm_fetch_roads.isChecked(),
             prefer_gsi=self.bm_road_source.currentData() == "gsi",
+            group_label=self._area_basemap_label(),
         )
 
     def _add_basemap_dems(self, run):
