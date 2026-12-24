@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_asset_features  # noqa: E402,F401  (starts QGIS, sets sys.path)
 
 from qgis.core import QgsProject, QgsVectorLayer  # noqa: E402
+from qgis.PyQt.QtWidgets import QApplication  # noqa: E402
 
 from geol_route_mapper.plugin_main import GeolRouteMapperPlugin  # noqa: E402
 from geol_route_mapper.ui.main_dock import GeolRouteMapperDockWidget  # noqa: E402
@@ -38,6 +39,11 @@ PROJECT_SLOTS = (
 
 class TestUnloadLetsGoOfTheProject(unittest.TestCase):
     def setUp(self):
+        # Docks made by earlier tests are still alive. Their own slots call the methods
+        # patched below, so they are let go first (QGIS itself has only one dock).
+        for widget in QApplication.allWidgets():
+            if isinstance(widget, GeolRouteMapperDockWidget):
+                widget.disconnect_project()
         QgsProject.instance().clear()
         self.addCleanup(QgsProject.instance().clear)
 
