@@ -136,8 +136,8 @@ class GeolRouteMapperDockWidget(
         QgsProject.instance().layersAdded.connect(self._exclude_non_dems)
         QgsProject.instance().layersAdded.connect(self._exclude_own_points)
         dem_form = QFormLayout()
-        dem_form.addRow("入力DEM:", self.dem_combo)
         dem_form.addRow("調査範囲:", self._build_area_row(container))
+        dem_form.addRow("入力DEM:", self.dem_combo)
         layout.addLayout(dem_form)
         self.bm_dem_combo = self.st_dem_combo = self.ex_mb_dem_combo = self.dem_combo
         self.tabs = QTabWidget(container)
