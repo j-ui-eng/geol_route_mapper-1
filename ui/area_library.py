@@ -146,6 +146,13 @@ class AreaLibraryMixin:
         canvas.setExtent(rect.buffered(max(rect.width(), rect.height()) * 0.05))
         canvas.refresh()
 
+    def _area_basemap_label(self):
+        """The chosen area's name for its own basemap group, or "" (one ``Basemap``)."""
+        data = self.area_combo.currentData()
+        if data is None or self.bm_range.extent is None:
+            return ""
+        return data[0]
+
     def _apply_area(self, *_):
         area = self._survey_area()
         if area is None:  # 「指定なし」: the ranges stay as they are
