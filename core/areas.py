@@ -96,6 +96,44 @@ def area_layer(name, extent, authid, polygon_wkt=None):
     return layer
 
 
+def areas_from_layer(layer):
+    """Areas held by the polygons of ``layer``: ``[(name, extent, authid, wkt), ...]``.
+
+    Each polygon becomes one area, named by its "name" column (as written by
+    ``area_layer``) or else "<layer name>_<number>". Holes and extra parts are
+    kept in the WKT.
+
+    Raises:
+        RuntimeError: If the layer has no polygons, or its CRS has no EPSG-style
+            id (areas are stored with the id, e.g. "EPSG:6676").
+    """
+    if (
+        layer is None
+        or not layer.isValid()
+        or layer.geometryType() != QgsWkbTypes.PolygonGeometry
+    ):
+        raise RuntimeError("ポリゴンのレイヤを選んでください。")
+    authid = layer.crs().authid()
+    if not authid or authid.upper().startswith("USER:"):
+        raise RuntimeError(
+            f"「{layer.name()}」の座標系に EPSG 番号が無いため、取り込めません。"
+            "QGIS の「レイヤを再投影」で EPSG の座標系にしてから取り込んでください。"
+        )
+    has_name = layer.fields().indexOf("name") >= 0
+    found = []
+    for number, feature in enumerate(layer.getFeatures(), start=1):
+        geometry = feature.geometry()
+        if geometry is None or geometry.isNull() or geometry.isEmpty():
+            continue
+        name = str(feature["name"]).strip() if has_name and feature["name"] else ""
+        box = geometry.boundingBox()
+        extent = (box.xMinimum(), box.yMinimum(), box.xMaximum(), box.yMaximum())
+        found.append((name or f"{layer.name()}_{number}", extent, authid, geometry.asWkt()))
+    if not found:
+        raise RuntimeError(f"「{layer.name()}」にポリゴンがありません。")
+    return found
+
+
 def remove_area(name, shared=False):
     areas = _read(shared)
     if areas.pop(name, None) is not None:
