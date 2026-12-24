@@ -5,6 +5,8 @@ Choosing an area sets every range of the tabs (``_selectors()``) to it. With
 「指定なし」 the ranges are left as they are.
 """
 
+import os
+
 from qgis.core import (
     Qgis,
     QgsCoordinateReferenceSystem,
@@ -15,6 +17,7 @@ from qgis.core import (
 )
 from qgis.PyQt.QtWidgets import (
     QComboBox,
+    QFileDialog,
     QHBoxLayout,
     QInputDialog,
     QMessageBox,
@@ -22,7 +25,9 @@ from qgis.PyQt.QtWidgets import (
 )
 
 from ..core import map_layers
-from ..core.areas import list_areas, remove_area, save_area
+from ..core.areas import area_layer, list_areas, remove_area, save_area
+from ..core.persistence import outputs_dir, safe_stem, write_layers
+from ..core.trials import default_trials_dir
 from ..core.utils import LOG_TAG, notify_user
 
 NO_AREA = "指定なし"
@@ -74,6 +79,10 @@ class AreaLibraryMixin:
         row.addWidget(self.area_combo, 1)
         row.addWidget(add)
         row.addWidget(remove)
+        export = QPushButton("出力", parent)
+        export.setToolTip("選んでいる調査範囲をポリゴンとして GeoPackage に保存し、地図に追加します。")
+        export.clicked.connect(self._on_export_area)
+        row.addWidget(export)
         self._reload_areas()
         return row
 
@@ -222,3 +231,30 @@ class AreaLibraryMixin:
         if answer == QMessageBox.Yes:
             remove_area(data[0], data[1])
             self._reload_areas(select=NO_AREA)
+
+    def _on_export_area(self):
+        """Save the chosen area as a polygon GeoPackage and add it to the map."""
+        data = self.area_combo.currentData()
+        if data is None:
+            notify_user(self.iface, LOG_TAG, "出力する調査範囲を一覧から選んでください。")
+            return
+        name, _, extent, authid, polygon_wkt = data
+        stem = safe_stem(name) if name.strip(" .") else "survey_area"
+        default = os.path.join(outputs_dir(default_trials_dir()), f"{stem}.gpkg")
+        path, _ = QFileDialog.getSaveFileName(
+            self, "調査範囲の出力", default, "GeoPackage (*.gpkg)"
+        )
+        if not path:
+            return
+        if not path.lower().endswith(".gpkg"):
+            path += ".gpkg"
+        try:
+            saved = write_layers([area_layer(name, extent, authid, polygon_wkt)], path)
+        except RuntimeError as exc:
+            notify_user(self.iface, LOG_TAG, str(exc), level=Qgis.Critical)
+            return
+        for layer in saved:
+            QgsProject.instance().addMapLayer(layer)
+        notify_user(
+            self.iface, LOG_TAG, f"調査範囲「{name}」を保存しました: {path}", level=Qgis.Success
+        )

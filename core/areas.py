@@ -3,8 +3,19 @@
 
 import json
 
-from qgis.core import QgsProject
+from qgis.core import (
+    QgsCoordinateReferenceSystem,
+    QgsFeature,
+    QgsFillSymbol,
+    QgsGeometry,
+    QgsProject,
+    QgsRectangle,
+    QgsVectorLayer,
+    QgsWkbTypes,
+)
 from qgis.PyQt.QtCore import QSettings
+
+from .utils import make_field
 
 SCOPE, KEY = "geol_route_mapper", "areas"
 SETTINGS_KEY = "GeolRouteMapper/areas"
@@ -50,6 +61,39 @@ def save_area(name, extent, authid, shared=False, polygon_wkt=None):
     if polygon_wkt:
         areas[name]["polygon_wkt"] = polygon_wkt
     _write(shared, areas)
+
+
+def area_layer(name, extent, authid, polygon_wkt=None):
+    """A memory polygon layer holding the area ``name`` in one feature with a "name" column.
+
+    The polygon is used when there is one, else the rectangle ``extent``.
+    An outline that crosses itself is repaired.
+
+    Raises:
+        RuntimeError: If no usable shape is left.
+    """
+    geometry = QgsGeometry.fromWkt(polygon_wkt) if polygon_wkt else None
+    if geometry is None or geometry.isNull() or geometry.isEmpty():
+        geometry = QgsGeometry.fromRect(QgsRectangle(*extent))
+    if not geometry.isGeosValid():
+        geometry = geometry.makeValid().convertToType(QgsWkbTypes.PolygonGeometry, True)
+    if geometry is None or geometry.isNull() or geometry.isEmpty():
+        raise RuntimeError(f"調査範囲「{name}」の形が正しくありません。")
+    geometry.convertToMultiType()
+    layer = QgsVectorLayer("MultiPolygon", name, "memory")
+    layer.setCrs(QgsCoordinateReferenceSystem(authid))
+    layer.dataProvider().addAttributes([make_field("name", "string")])
+    layer.updateFields()
+    feature = QgsFeature(layer.fields())
+    feature.setGeometry(geometry)
+    feature["name"] = name
+    layer.dataProvider().addFeatures([feature])
+    layer.updateExtents()
+    symbol = QgsFillSymbol.createSimple(
+        {"color": "0,0,0,0", "outline_color": "#D32F2F", "outline_width": "0.8"}
+    )
+    layer.renderer().setSymbol(symbol)
+    return layer
 
 
 def remove_area(name, shared=False):

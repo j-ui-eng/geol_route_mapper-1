@@ -260,6 +260,64 @@ class TestAreaDeleteAndProject(_AreaCase):
         self.assertAlmostEqual(QgsGeometry.fromWkt(dock.ex_range.polygon[0]).area(), 320000.0)
 
 
+
+class TestAreaExport(_AreaCase):
+    """The chosen survey area goes to the map and to a GeoPackage."""
+
+    def test_a_rectangle_area_becomes_one_named_polygon(self):
+        layer = areas.area_layer("north", (1, 2, 3, 4), "EPSG:6676")
+        self.assertTrue(layer.isValid())
+        self.assertEqual(layer.crs().authid(), "EPSG:6676")
+        features = list(layer.getFeatures())
+        self.assertEqual(len(features), 1)
+        self.assertEqual(features[0]["name"], "north")
+        self.assertEqual(features[0].geometry().boundingBox(), QgsRectangle(1, 2, 3, 4))
+        self.assertAlmostEqual(features[0].geometry().area(), 4.0)
+
+    def test_a_polygon_area_keeps_its_shape(self):
+        layer = areas.area_layer("camp", (0, 0, 10, 10), "EPSG:6676", TRIANGLE)
+        self.assertAlmostEqual(next(layer.getFeatures()).geometry().area(), 320000.0)
+
+    def test_the_chosen_area_is_saved_and_added_to_the_map(self):
+        from geol_route_mapper.ui import area_library
+
+        self.dock.add_area("north", (RECT, "EPSG:6676"), shared=False)
+        path = os.path.join(self.folder, "north")  # the extension is added
+        with patch.object(
+            area_library.QFileDialog, "getSaveFileName", return_value=(path, "")
+        ) as dialog:
+            self.dock._on_export_area()
+        self.assertTrue(dialog.call_args[0][2].endswith("north.gpkg"))
+        self.assertTrue(os.path.exists(path + ".gpkg"))
+        found = QgsProject.instance().mapLayersByName("north")
+        self.assertEqual(len(found), 1)
+        self.assertIn("north.gpkg", found[0].source())
+        self.assertEqual(found[0].featureCount(), 1)
+        self.assertEqual(found[0].crs().authid(), "EPSG:6676")
+
+    def test_no_area_or_cancel_writes_nothing(self):
+        from geol_route_mapper.ui import area_library
+
+        bar = self.dock.iface.messageBar.return_value
+        bar.reset_mock()
+        with patch.object(area_library.QFileDialog, "getSaveFileName") as dialog:
+            self.dock._on_export_area()
+        dialog.assert_not_called()
+        self.assertIn("選んでください", bar.pushMessage.call_args[0][1])
+        self.dock.add_area("north", (RECT, "EPSG:6676"), shared=False)
+        with patch.object(
+            area_library.QFileDialog, "getSaveFileName", return_value=("", "")
+        ):
+            self.dock._on_export_area()
+        self.assertEqual(QgsProject.instance().mapLayersByName("north"), [])
+
+    def test_the_header_has_an_export_button(self):
+        from qgis.PyQt.QtWidgets import QPushButton
+
+        texts = [b.text() for b in self.dock.widget().findChildren(QPushButton)]
+        self.assertIn("出力", texts)
+
+
 if __name__ == "__main__":
     unittest.main()
 
