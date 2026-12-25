@@ -181,7 +181,7 @@ class TestImportAreas(_AreaCase):
         from qgis.PyQt.QtWidgets import QPushButton
 
         texts = [b.text() for b in self.dock.widget().findChildren(QPushButton)]
-        self.assertIn("取り込み", texts)
+        self.assertIn("取込", texts)
 
 
 if __name__ == "__main__":

@@ -20,6 +20,7 @@ from qgis.core import (
 from qgis.PyQt.QtWidgets import (
     QComboBox,
     QFileDialog,
+    QGridLayout,
     QHBoxLayout,
     QInputDialog,
     QMessageBox,
@@ -80,19 +81,22 @@ class AreaLibraryMixin:
         remove = QPushButton("削除", parent)
         remove.setToolTip("選んでいる調査範囲を一覧から削除します。")
         remove.clicked.connect(self._on_remove_area)
-        row.addWidget(self.area_combo, 1)
-        row.addWidget(add)
-        row.addWidget(remove)
-        export = QPushButton("出力", parent)
-        export.setToolTip("選んでいる調査範囲をポリゴンとして GeoPackage に保存し、地図に追加します。")
-        export.clicked.connect(self._on_export_area)
-        row.addWidget(export)
-        load = QPushButton("取り込み", parent)
+        load = QPushButton("取込", parent)
         load.setToolTip(
             "ファイルか地図のレイヤのポリゴンを、調査範囲として登録します（1つのポリゴンが1つの範囲）。"
         )
         load.clicked.connect(self._on_import_area)
-        row.addWidget(load)
+        export = QPushButton("出力", parent)
+        export.setToolTip("選んでいる調査範囲をポリゴンとして GeoPackage に保存し、地図に追加します。")
+        export.clicked.connect(self._on_export_area)
+        # Two rows next to the list, so that the dock stays narrow.
+        buttons = QGridLayout()
+        buttons.addWidget(add, 0, 0)
+        buttons.addWidget(remove, 0, 1)
+        buttons.addWidget(load, 1, 0)
+        buttons.addWidget(export, 1, 1)
+        row.addWidget(self.area_combo, 1)
+        row.addLayout(buttons)
         self._reload_areas()
         return row
 
