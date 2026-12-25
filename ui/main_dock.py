@@ -109,7 +109,14 @@ class GeolRouteMapperDockWidget(
         is still alive at that point (``deleteLater`` needs the event loop, which has
         stopped), so a slot left connected would run on the project being destroyed and
         crash QGIS.
+
+        The layer selectors follow the project's layers on their own: when the project
+        drops the chosen DEM they emit ``layerChanged`` to many slots of the dock. Their
+        signals are blocked instead of disconnected one by one, which also covers
+        connections made later.
         """
+        for combo in self.findChildren(QgsMapLayerComboBox):
+            combo.blockSignals(True)
         connections, self._project_connections = self._project_connections, []
         for signal, slot in connections:
             try:

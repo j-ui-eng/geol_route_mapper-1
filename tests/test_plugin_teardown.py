@@ -16,7 +16,9 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_asset_features  # noqa: E402,F401  (starts QGIS, sets sys.path)
 
-from qgis.core import QgsProject, QgsVectorLayer  # noqa: E402
+import numpy as np  # noqa: E402
+from osgeo import gdal, osr  # noqa: E402
+from qgis.core import QgsProject, QgsRasterLayer, QgsVectorLayer  # noqa: E402
 from qgis.PyQt.QtWidgets import QApplication  # noqa: E402
 
 from geol_route_mapper.plugin_main import GeolRouteMapperPlugin  # noqa: E402
@@ -35,6 +37,39 @@ PROJECT_SLOTS = (
     "_load_stratigraphy_from_project",
     "_refresh_extra_dems",
 )
+
+# Dock methods that the DEM selector calls when its layer changes.
+DEM_SLOTS = (
+    "_publish_correction",
+    "_update_run_status",
+    "_refresh_markers",
+    "_refresh_extra_dems",
+)
+
+
+def _write_dem(path):
+    ds = gdal.GetDriverByName("GTiff").Create(path, 20, 20, 1, gdal.GDT_Float32)
+    ds.SetGeoTransform((0, 10, 0, 200, 0, -10))
+    srs = osr.SpatialReference()
+    srs.ImportFromEPSG(6676)
+    ds.SetProjection(srs.ExportToWkt())
+    ds.GetRasterBand(1).WriteArray(np.arange(400, dtype=np.float32).reshape(20, 20))
+    ds.FlushCache()
+    ds = None
+
+
+def _counting_stub(calls, name, dock):
+    """A stand-in for a dock method that counts the calls made on ``dock[0]``.
+
+    It does not run the method: docks left by earlier tests reach it too (their slots
+    look the method up on the class), and the real one would run on them.
+    """
+
+    def stub(self, *args, **kwargs):
+        if dock and self is dock[0]:
+            calls[name] += 1
+
+    return stub
 
 
 class TestUnloadLetsGoOfTheProject(unittest.TestCase):
@@ -74,6 +109,29 @@ class TestUnloadLetsGoOfTheProject(unittest.TestCase):
 
         called = sorted(name for name, slot in slots.items() if slot.called)
         self.assertEqual(called, [])
+
+    def test_after_unload_the_dem_selector_does_not_reach_the_dock(self):
+        # Clearing the project drops the chosen DEM, so the DEM selector changes its
+        # layer on its own. That signal must not reach the unloaded dock either.
+        path = os.path.join(tempfile.mkdtemp(), "dem.tif")
+        _write_dem(path)
+        calls = dict.fromkeys(DEM_SLOTS, 0)
+        dock = []
+        slots = {name: _counting_stub(calls, name, dock) for name in DEM_SLOTS}
+        with patch.multiple(GeolRouteMapperDockWidget, **slots):
+            plugin = self._loaded_plugin()
+            dock.append(plugin.dock_widget)
+            dem = QgsRasterLayer(path, "dem")
+            self.assertTrue(dem.isValid())
+            QgsProject.instance().addMapLayer(dem)
+            dock[0].dem_combo.setLayer(dem)
+            self.assertIs(dock[0].dem_combo.currentLayer(), dem)
+            plugin.unload()
+            calls.update(dict.fromkeys(DEM_SLOTS, 0))
+
+            QgsProject.instance().clear()
+
+        self.assertEqual(calls, dict.fromkeys(DEM_SLOTS, 0))
 
     def test_unload_runs_to_the_end(self):
         plugin = self._loaded_plugin()
