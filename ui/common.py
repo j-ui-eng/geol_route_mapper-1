@@ -43,6 +43,11 @@ OUTCROPS_KEY = "geol_route_mapper/profile_outcrops"
 
 
 SCRATCH_NOTE = "（一時スクラッチレイヤで作りました。ファイルには保存していません。QGIS を閉じると消えます）"
+# Added when a scratch basemap made a filled or joined DEM in a temporary folder.
+SCRATCH_DEM_NOTE = (
+    "（穴埋め・結合した DEM は一時フォルダに置きました。"
+    "一時 DEM を参照したままプロジェクトを保存して開き直すと、その参照は失われます）"
+)
 
 
 def _shrinkable(combo):

@@ -136,6 +136,8 @@ class GeolRouteMapperDockWidget(
         self._listen_to_project(project.layersAdded, self._on_layer_tree_changed)
         self._listen_to_project(project.layersRemoved, self._on_layer_tree_changed)
         self._listen_to_project(project.cleared, self._on_layer_tree_changed)
+        # No layer reads the scratch rasters any more.
+        self._listen_to_project(project.cleared, self._remove_scratch_rasters)
 
     def hideEvent(self, event):
         """Stop drawing a range when the panel is closed (not when QGIS is minimised)."""

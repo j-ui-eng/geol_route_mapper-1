@@ -3,6 +3,7 @@
 
 import glob
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -21,6 +22,7 @@ from qgis.core import (  # noqa: E402
     QgsLineSymbol,
     QgsPointXY,
     QgsProject,
+    QgsRasterLayer,
     QgsSingleSymbolRenderer,
     QgsVectorLayer,
 )
@@ -178,6 +180,64 @@ class TestScratchBox(unittest.TestCase):
             self._generate(dock)
         self.assertTrue(is_temporary(used["folder"]), used["folder"])
         self.assertFalse(os.path.exists(folder))
+
+    @staticmethod
+    def _raster_folders():
+        return set(glob.glob(os.path.join(tempfile.gettempdir(), "geol_scratch_*")))
+
+    def _scratch_dock(self):
+        project, _ = self._saved_project()
+        _, dock = self._dock()
+        dock.bm_dem_combo.setLayer(self.dem)
+        dock.bm_fetch_roads.setChecked(False)
+        dock.scratch_output.setChecked(True)
+        return project, dock
+
+    def test_an_empty_raster_folder_is_removed_at_once(self):
+        _, dock = self._scratch_dock()
+        before = self._raster_folders()
+        messages = self._generate(dock)
+        self.assertIn("一時スクラッチ", messages[-1])
+        self.assertEqual(self._raster_folders() - before, set())
+        self.assertNotIn("一時 DEM", messages[-1])  # no temporary DEM to warn about
+
+    def test_a_raster_folder_read_by_a_dem_goes_when_the_project_is_cleared(self):
+        project, dock = self._scratch_dock()
+        dock.bm_fill_nodata.setChecked(True)
+
+        def fill(dem, distance, output_dir=None, iface=None):
+            path = os.path.join(output_dir, "dem_filled.tif")
+            shutil.copy(dem.source(), path)
+            return QgsRasterLayer(path, "dem_filled")
+
+        before = self._raster_folders()
+        with patch.object(basemap_generator, "fill_nodata", fill):
+            messages = self._generate(dock)
+            dock.bm_dem_combo.setLayer(self.dem)
+            self._generate(dock)  # a second run: one more folder, kept in the same list
+        made = self._raster_folders() - before
+        self.assertEqual(len(made), 2)
+        for folder in made:  # the filled DEMs read them
+            self.assertTrue(os.path.isfile(os.path.join(folder, "dem_filled.tif")), folder)
+        self.assertIn("一時 DEM を参照したままプロジェクトを保存して開き直すと、その参照は失われます", messages[-1])
+        project.clear()
+        self.assertEqual({folder for folder in made if os.path.exists(folder)}, set())
+
+    def test_only_this_plugins_raster_folders_are_ever_removed(self):
+        other = tempfile.mkdtemp(prefix="geol_other_")
+        nested = os.path.join(self.tmp, "geol_scratch_nested")
+        os.makedirs(nested)
+        for path in (other, nested):
+            open(os.path.join(path, "dem.tif"), "w").close()
+            basemap_generator._settle_scratch_folder(path)
+        empty = os.path.join(self.tmp, "geol_scratch_empty")
+        os.makedirs(empty)
+        basemap_generator._settle_scratch_folder(empty)
+        basemap_generator.remove_scratch_rasters()
+        self.assertTrue(os.path.isfile(os.path.join(other, "dem.tif")))
+        self.assertTrue(os.path.isfile(os.path.join(nested, "dem.tif")))
+        self.assertTrue(os.path.isdir(empty))
+        shutil.rmtree(other)
 
     def test_without_the_box_the_basemap_is_still_saved(self):
         _, folder = self._saved_project()

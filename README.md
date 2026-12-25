@@ -17,6 +17,7 @@ The plugin has three tabs: `1. ベースマップ`, `2. 地層モデル`, `3. �
 - **Misfit**: `misfit_m` in each trial's `Outcrops_*` layer is outcrop elevation minus modeled surface elevation.
 - **Input**: outcrop input is stored in the QGIS project. Save the project before closing.
 - **Outputs**: written to `<project>_geol/` beside the project (a plugin folder for an unsaved project). Earlier files are never overwritten.
+- **Scratch layers**: with 「一時スクラッチレイヤで作る」 (below the input DEM) on, the panel makes the basemap, trial and composition layers as memory layers written to no file, and writes no trial or composition JSON; they are gone when QGIS closes. Filled or joined DEMs go to a temporary folder, removed when the project is closed, a new one is started or another is opened. A project saved while it refers to such a temporary DEM loses that reference when it is opened again.
 
 ## Features
 

@@ -33,6 +33,7 @@ from ..core.basemap_generator import (
     LABEL_NONE,
     BasemapOptions,
     build_basemap,
+    remove_scratch_rasters,
 )
 from ..core.streams import MAX_STREAM_CELLS, STREAM_MIN_SLOPE, STREAM_THRESHOLD_HA, estimated_memory_gb
 from ..core.roads import LOCAL_ROAD_FILE_FILTER
@@ -48,7 +49,7 @@ from ..core.utils import (
     log_error,
     notify_user,
 )
-from .common import SCRATCH_NOTE, _shrinkable, colour_button
+from .common import SCRATCH_DEM_NOTE, SCRATCH_NOTE, _shrinkable, colour_button
 
 
 def _cells_text(cells, rough=True):
@@ -279,6 +280,10 @@ class BasemapTabMixin:
         """True when the panel's box asks for scratch layers; the Python API always writes files."""
         return executed_by == "ui" and self.scratch_output.isChecked()
 
+    def _remove_scratch_rasters(self, *_):
+        """The project is cleared: remove the temporary folders of the scratch basemap DEMs."""
+        remove_scratch_rasters()
+
     def _project_dir(self):
         """Start folder for export dialogs."""
         return os.path.dirname(QgsProject.instance().fileName())
@@ -356,6 +361,11 @@ class BasemapTabMixin:
             )
             result = run.result
             self._add_basemap_dems(run)
+            if scratch:
+                temporary_dem = run.filled_dem is not None or run.mosaic_dem is not None
+                note = SCRATCH_NOTE + (SCRATCH_DEM_NOTE if temporary_dem else "")
+            else:
+                note = self._unsaved_note()
             notify_user(
                 self.iface,
                 "GeolRouteMapper",
@@ -369,7 +379,7 @@ class BasemapTabMixin:
                     if result.streams_skipped
                     else ""
                 )
-                + (SCRATCH_NOTE if scratch else self._unsaved_note()),
+                + note,
                 level=Qgis.Success,
                 duration=10,
             )

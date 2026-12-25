@@ -460,8 +460,44 @@ class BasemapResult:
 
 
 SCRATCH_PREFIXES = ("geol_contours_", "geol_streams_", "geol_roads_")
-# Rasters of a scratch basemap: never removed here, the DEM layers read them.
+# Rasters of a scratch basemap. An empty folder goes at once; one with files (the DEM
+# layers read them) is kept here and removed when the project is cleared.
 SCRATCH_RASTER_PREFIX = "geol_scratch_"
+_scratch_rasters = set()
+
+
+def _is_scratch_raster_folder(folder):
+    """True only for a ``geol_scratch_`` folder right in the temporary folder: one this plugin made."""
+    real = os.path.realpath(folder)
+    temp = os.path.realpath(tempfile.gettempdir())
+    return (
+        os.path.normcase(os.path.dirname(real)) == os.path.normcase(temp)
+        and os.path.basename(real).startswith(SCRATCH_RASTER_PREFIX)
+        and os.path.isdir(real)
+    )
+
+
+def _settle_scratch_folder(folder):
+    """Remove a scratch raster folder at once when it is empty, else keep it for ``remove_scratch_rasters``."""
+    if not _is_scratch_raster_folder(folder):
+        return
+    if os.listdir(folder):
+        _scratch_rasters.add(os.path.realpath(folder))
+    else:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def remove_scratch_rasters():
+    """Remove the kept scratch raster folders; call it once no layer reads them (the project is cleared).
+
+    A folder still locked stays in the list and is tried again next time.
+    """
+    gc.collect()
+    for folder in sorted(_scratch_rasters):
+        if _is_scratch_raster_folder(folder):
+            shutil.rmtree(folder, ignore_errors=True)
+        if not _is_scratch_raster_folder(folder):
+            _scratch_rasters.discard(folder)
 
 
 def _scratch_folders(layers):
@@ -643,7 +679,8 @@ def build_basemap(
     False: leave out only the streams) the only way to go on with streams over
     ``streams.MAX_STREAM_CELLS`` cells.
     ``scratch`` makes the vector layers as memory layers; the rasters (filled and
-    joined DEMs) then go to a new temporary folder instead of ``folder``.
+    joined DEMs) then go to a new temporary folder instead of ``folder``, removed at
+    once when nothing was written to it, else by ``remove_scratch_rasters``.
 
     Returns:
         BasemapRun. When ``confirm_large_streams`` says no, the basemap is made
@@ -660,34 +697,38 @@ def build_basemap(
     else:
         folder = folder or outputs_dir(default_trials_dir())
         os.makedirs(folder, exist_ok=True)
-    source, filled = dem, None  # ``source`` stays the layer the person chose
-    if fill_distance:
-        used = fill_nodata(dem, fill_distance, output_dir=folder, iface=iface)
-        if used is not dem:
-            filled = dem = used
-    proj_dem = ensure_projected_dem(dem, iface=iface)
-    mosaic = join_dems(proj_dem, extra_dems, folder, extent)
-    if mosaic is not None:
-        proj_dem = mosaic
-    if extent is not None:
-        proj_dem = clip_layer(proj_dem, extent)
-    skipped = None
-    if options.streams and not options.stream_allow_large:
-        # Before the contours, so that no basemap layer is made when the run stops here.
-        cells = proj_dem.width() * proj_dem.height()
-        try:
-            check_stream_size(cells)
-        except StreamSizeError as exc:
-            if confirm_large_streams is None:
-                raise
-            if confirm_large_streams(cells):
-                options = replace(options, stream_allow_large=True)
-            else:
-                options = replace(options, streams=False)
-                skipped = exc
-    result = generate_basemap(proj_dem, options, None if scratch else folder, iface, road_picker)
-    if skipped is not None:
-        result.streams_skipped, result.stream_limit = skipped.cells, skipped.limit
+    try:
+        source, filled = dem, None  # ``source`` stays the layer the person chose
+        if fill_distance:
+            used = fill_nodata(dem, fill_distance, output_dir=folder, iface=iface)
+            if used is not dem:
+                filled = dem = used
+        proj_dem = ensure_projected_dem(dem, iface=iface)
+        mosaic = join_dems(proj_dem, extra_dems, folder, extent)
+        if mosaic is not None:
+            proj_dem = mosaic
+        if extent is not None:
+            proj_dem = clip_layer(proj_dem, extent)
+        skipped = None
+        if options.streams and not options.stream_allow_large:
+            # Before the contours, so that no basemap layer is made when the run stops here.
+            cells = proj_dem.width() * proj_dem.height()
+            try:
+                check_stream_size(cells)
+            except StreamSizeError as exc:
+                if confirm_large_streams is None:
+                    raise
+                if confirm_large_streams(cells):
+                    options = replace(options, stream_allow_large=True)
+                else:
+                    options = replace(options, streams=False)
+                    skipped = exc
+        result = generate_basemap(proj_dem, options, None if scratch else folder, iface, road_picker)
+        if skipped is not None:
+            result.streams_skipped, result.stream_limit = skipped.cells, skipped.limit
+    finally:
+        if scratch:  # done or failed: an empty folder goes now, one with files when the project is cleared
+            _settle_scratch_folder(folder)
     remember_basemap_extent(proj_dem)
     return BasemapRun(
         result=result, dem=source, filled_dem=filled, proj_dem=proj_dem, mosaic_dem=mosaic
