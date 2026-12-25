@@ -229,7 +229,7 @@ class ExportTabMixin:
         layout.addWidget(self.ex_format)
         # One range selector for MBTiles and print; it lives outside the stack.
         self.ex_range = self._make_range("出力する範囲", self.ex_mb_dem_combo, box)
-        self.ex_range.add_action(
+        self.ex_range.add_choice(
             "ベースマップと同じ", lambda: self._use_basemap_extent(self.ex_range)
         )
         layout.addWidget(self.ex_range)

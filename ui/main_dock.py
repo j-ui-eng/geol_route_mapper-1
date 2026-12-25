@@ -173,7 +173,7 @@ class GeolRouteMapperDockWidget(
         export_scroll.setWidgetResizable(True)
         export_scroll.setWidget(self._build_export_tab())
         self.tabs.addTab(export_scroll, "3. 出力")
-        self._add_area_buttons()
+        self._add_area_choices()
         self.tabs.currentChanged.connect(self._on_tab_changed)
 
         layout.addWidget(self.tabs)

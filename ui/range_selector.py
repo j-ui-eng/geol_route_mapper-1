@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Choose a processing rectangle: drag on the map, draw a polygon, use the map view, or the whole DEM."""
+"""Choose a processing rectangle from one list: drag on the map, use the map view, or the whole DEM."""
 
 import uuid
 
@@ -16,20 +16,22 @@ from qgis.core import (
 )
 from qgis.PyQt.QtCore import pyqtSignal
 from qgis.PyQt.QtWidgets import (
-    QGridLayout,
-    QHBoxLayout,
+    QComboBox,
     QLabel,
-    QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
 from ..core import map_layers
 from ..core.utils import LOG_TAG, crs_text, notify_user
+from .common import _shrinkable
 from .map_tools import PolygonTool, RectangleTool
 
 WHOLE_DEM_TEXT = "DEM 全体（広い場合は範囲を絞ると高速です）"
 POLYGON_NOTE = "外接四角形で処理（多角形外も出力対象）"
+CHOICE_MAP = "地図で指定"
+CHOICE_CANVAS = "今の表示範囲"
+CHOICE_WHOLE = "全体"
 
 
 def extent_size_km(extent):
@@ -54,10 +56,13 @@ class RangeSelector(QWidget):
 
     When the range was drawn as a polygon, ``extent`` is its bounding box and
     ``polygon`` keeps ``(wkt, crs authid)``; otherwise ``polygon`` is None.
+
+    The ways of setting the range are the items of ``choice``. The list shows how
+    the current range was set; a range set from outside the list without a way
+    (a saved range) shows no item.
     """
 
     pickRequested = pyqtSignal(object)
-    polygonPickRequested = pyqtSignal(object)
     pickCancelRequested = pyqtSignal()
     changed = pyqtSignal()
 
@@ -70,71 +75,59 @@ class RangeSelector(QWidget):
         self.extent = None
         self.polygon = None
         self.frame_key = uuid.uuid4().hex[:8]
+        self._actions = {}  # item text -> what choosing it does
+        self._running = None  # the item whose action runs now
+        self._shown = None  # the item that set the current range
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addLayout(self._make_buttons())
-        self.extra_row = QHBoxLayout()
-        layout.addLayout(self.extra_row)
+        layout.addWidget(self._make_choice())
         self.label = QLabel(self)
         self.label.setWordWrap(True)
         layout.addWidget(self.label)
         self._show_state()
+        self._show_choice(CHOICE_WHOLE)
 
-    def _make_buttons(self):
-        """The four range buttons in two rows, so that they fit a narrow dock."""
-        grid = QGridLayout()
-        self._grid, self._buttons = grid, {}
-        for index, (text, slot) in enumerate(
-            (
-                ("地図で指定", lambda: self.pickRequested.emit(self)),
-                ("今の表示範囲", self._pick_canvas_extent),
-                ("全体", self._pick_whole),
-                ("多角形で指定", lambda: self.polygonPickRequested.emit(self)),
-            )
-        ):
-            button = QPushButton(text, self)
-            button.clicked.connect(slot)
-            grid.addWidget(button, index // 2, index % 2)
-            self._buttons[text] = button
-        button.setToolTip(f"クリックで頂点を打ち、ダブルクリックで確定します。{POLYGON_NOTE}。")
-        return grid
+    def _make_choice(self):
+        """One drop-down list, so that the ways fit a narrow dock."""
+        combo = self.choice = QComboBox(self)
+        _shrinkable(combo)
+        combo.setToolTip("範囲の決め方を選びます。同じ項目をもう一度選ぶと、やり直せます。")
+        self.add_choice(CHOICE_MAP, lambda: self.pickRequested.emit(self))
+        self.add_choice(CHOICE_CANVAS, self.use_canvas_extent)
+        self.add_choice(CHOICE_WHOLE, lambda: self.set_extent(None))
+        # ``activated`` also fires when the shown item is chosen again.
+        combo.activated.connect(self._on_choice)
+        return combo
 
-    def _pick_canvas_extent(self):
-        self.pickCancelRequested.emit()
-        self.use_canvas_extent()
+    def add_choice(self, text, callback, first=False):
+        """Offer a caller-defined way of setting the range; ``first`` puts it at the top."""
+        self._actions[text] = callback
+        self.choice.insertItem(0 if first else self.choice.count(), text)
+        self._show_choice(self._shown)
 
-    def _pick_whole(self):
-        self.pickCancelRequested.emit()
-        self.set_extent(None)
+    def _on_choice(self, index):
+        text = self.choice.itemText(index)
+        # Until the action sets a range, the list keeps showing how the range was set.
+        self._show_choice(self._shown)
+        if text != CHOICE_MAP:
+            self.pickCancelRequested.emit()
+        self._running = text
+        try:
+            self._actions[text]()
+        finally:
+            self._running = None
+
+    def _show_choice(self, text):
+        index = self.choice.findText(text) if text else -1
+        self.choice.setCurrentIndex(index)
+        self._shown = text if index >= 0 else None
 
     def use_canvas_extent(self):
         canvas = self.iface.mapCanvas()
         self.set_extent(
             (QgsRectangle(canvas.extent()), crs_text(canvas.mapSettings().destinationCrs()))
         )
-
-    def replace_button(self, text, new_text, callback):
-        """Put a caller-defined button in the place of the standard button ``text``."""
-        old = self._buttons.pop(text)
-        row, column, _, _ = self._grid.getItemPosition(self._grid.indexOf(old))
-        self._grid.removeWidget(old)
-        old.setParent(None)
-        old.deleteLater()
-        button = QPushButton(new_text, self)
-        button.clicked.connect(lambda *_: self.pickCancelRequested.emit())
-        button.clicked.connect(lambda *_: callback())
-        self._grid.addWidget(button, row, column)
-        self._buttons[new_text] = button
-        return button
-
-    def add_action(self, text, callback):
-        """Add a caller-defined button below the standard ones."""
-        button = QPushButton(text, self)
-        button.clicked.connect(lambda *_: self.pickCancelRequested.emit())
-        button.clicked.connect(lambda *_: callback())
-        self.extra_row.addWidget(button)
-        return button
 
     def _show_state(self):
         if self.extent is None:
@@ -169,10 +162,20 @@ class RangeSelector(QWidget):
             return None
         return geometry
 
-    def set_extent(self, extent, polygon=None):
-        """Set the range; ``polygon`` is ``(wkt, authid)`` when it was drawn as a polygon."""
+    def set_extent(self, extent, polygon=None, choice=None):
+        """Set the range; ``polygon`` is ``(wkt, authid)`` when it was drawn as a polygon.
+
+        ``choice`` is the list item that set it; by default the item being chosen.
+        """
+        polygon = polygon if extent is not None else None
+        same = extent == self.extent and polygon == self.polygon
+        choice = choice or self._running
+        if choice is None and extent is None:
+            choice = CHOICE_WHOLE
+        if choice is not None or not same:
+            self._show_choice(choice)
         self.extent = extent
-        self.polygon = polygon if extent is not None else None
+        self.polygon = polygon
         self._show_state()
         self._show_frame()
         self.changed.emit()
@@ -207,7 +210,6 @@ class RectanglePickMixin:
             parent,
         )
         selector.pickRequested.connect(self._start_rect_pick)
-        selector.polygonPickRequested.connect(self._start_polygon_pick)
         selector.pickCancelRequested.connect(self._finish_rect_pick)
         dem_combo.layerChanged.connect(
             lambda *_: selector.set_extent(selector.extent, selector.polygon)
@@ -231,7 +233,7 @@ class RectanglePickMixin:
 
     def _on_rect_selected(self, rect):
         crs = self.iface.mapCanvas().mapSettings().destinationCrs()
-        self._rect_target.set_extent((QgsRectangle(rect), crs_text(crs)))
+        self._rect_target.set_extent((QgsRectangle(rect), crs_text(crs)), choice=CHOICE_MAP)
         self._finish_rect_pick()
 
     def _finish_rect_pick(self):

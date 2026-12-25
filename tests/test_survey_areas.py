@@ -322,43 +322,43 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class TestAreaButtonOfEachRange(_AreaCase):
+class TestAreaChoiceOfEachRange(_AreaCase):
     OTHER = QgsRectangle(-43900, 27600, -43800, 27700)
 
-    def _button(self, selector):
-        from qgis.PyQt.QtWidgets import QPushButton
+    def _choose_area(self, selector):
+        from test_range_selector import choose
 
-        found = [b for b in selector.findChildren(QPushButton) if b.text() == "調査範囲"]
-        self.assertEqual(len(found), 1)
-        return found[0]
+        choose(selector, "調査範囲")
 
-    def test_every_range_offers_the_survey_area(self):
+    def test_every_range_offers_the_survey_area_first(self):
         for selector in self.dock._selectors():
-            self._button(selector)
+            self.assertEqual(selector.choice.itemText(0), "調査範囲")
 
-    def test_the_button_puts_the_chosen_area_into_its_own_range(self):
+    def test_choosing_it_puts_the_chosen_area_into_its_own_range(self):
         dock = self.dock
         dock.add_area(
             "camp", (RECT, "EPSG:6676"), shared=False, polygon=QgsGeometry.fromWkt(TRIANGLE)
         )
         for selector in dock._selectors():
             selector.set_extent((self.OTHER, "EPSG:6676"))
-        self._button(dock.bm_range).click()
+        self._choose_area(dock.bm_range)
         self.assertEqual(dock.bm_range.extent[0], QgsGeometry.fromWkt(TRIANGLE).boundingBox())
         self.assertIsNotNone(dock.bm_range.polygon)
+        self.assertEqual(dock.bm_range.choice.currentText(), "調査範囲")
         self.assertEqual(dock.ex_range.extent[0], self.OTHER)  # the other range is left alone
 
     def test_with_no_area_chosen_the_range_stays_and_the_person_is_told(self):
         dock = self.dock
         dock.bm_range.set_extent((self.OTHER, "EPSG:6676"))
         with patch("geol_route_mapper.ui.area_library.notify_user") as told:
-            self._button(dock.bm_range).click()
+            self._choose_area(dock.bm_range)
         self.assertEqual(dock.bm_range.extent[0], self.OTHER)
+        self.assertNotEqual(dock.bm_range.choice.currentText(), "調査範囲")
         told.assert_called_once()
 
-    def test_the_basemap_range_has_the_area_in_place_of_the_polygon(self):
-        from qgis.PyQt.QtWidgets import QPushButton
-
-        texts = [b.text() for b in self.dock.bm_range.findChildren(QPushButton)]
-        self.assertEqual(texts, ["地図で指定", "今の表示範囲", "全体", "調査範囲"])
-        self.assertIn("多角形で指定", [b.text() for b in self.dock.ex_range.findChildren(QPushButton)])
+    def test_choosing_an_area_above_the_tabs_shows_it_in_every_list(self):
+        dock = self.dock
+        dock.add_area("north", (RECT, "EPSG:6676"), shared=False)
+        for selector in dock._selectors():
+            self.assertEqual(selector.extent[0], RECT)
+            self.assertEqual(selector.choice.currentText(), "調査範囲")

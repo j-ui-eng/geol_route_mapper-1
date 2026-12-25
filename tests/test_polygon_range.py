@@ -17,7 +17,7 @@ POLYGON = QgsGeometry.fromPolygonXY(
 )
 
 
-from test_range_selector import _outline  # noqa: E402
+from test_range_selector import _outline, choose  # noqa: E402
 
 
 class TestPolygonRange(unittest.TestCase):
@@ -37,16 +37,15 @@ class TestPolygonRange(unittest.TestCase):
             combo.setLayer(self.dem)
         return main_dock, dock
 
-    def test_polygon_button_sets_bounding_box_and_keeps_polygon(self):
-        from qgis.PyQt.QtWidgets import QPushButton
-
+    def test_a_drawn_polygon_sets_bounding_box_and_keeps_polygon(self):
         from geol_route_mapper.core.utils import crs_text
         from geol_route_mapper.ui.map_tools import PolygonTool
 
         _, dock = self._dock()
-        box = dock.ex_range  # the basemap range has the survey area in this place
-        texts = [b.text() for b in box.findChildren(QPushButton)]
-        self.assertEqual(texts[:4], ["地図で指定", "今の表示範囲", "全体", "多角形で指定"])
+        box = dock.ex_range
+        # Polygons come from survey areas; the range list offers no polygon drawing.
+        items = [box.choice.itemText(i) for i in range(box.choice.count())]
+        self.assertNotIn("多角形で指定", items)
         self.assertIsNone(box.polygon)
 
         canvas = dock.iface.mapCanvas()
@@ -118,11 +117,9 @@ class TestPickRelease(unittest.TestCase):
 
     def test_each_exit_releases_the_tool(self):
         from qgis.gui import QgsMapToolPan
-        from qgis.PyQt.QtWidgets import QPushButton
 
         _, dock = self._dock()
         canvas = dock.iface.mapCanvas()
-        buttons = {b.text(): b for b in dock.bm_range.findChildren(QPushButton)}
         canvas.resize(400, 400)
         canvas.setExtent(QgsRectangle(-44000, 27500, -43000, 28500))
         pan = QgsMapToolPan(canvas)
@@ -131,8 +128,8 @@ class TestPickRelease(unittest.TestCase):
             "pan": lambda: canvas.setMapTool(pan),
             "tab": lambda: dock.tabs.setCurrentIndex(1),
             "hide": lambda: (dock.show(), dock.hide()),
-            "whole": buttons["全体"].click,
-            "canvas extent": buttons["今の表示範囲"].click,
+            "whole": lambda: choose(dock.bm_range, "全体"),
+            "canvas extent": lambda: choose(dock.bm_range, "今の表示範囲"),
         }
         for name, leave in exits.items():
             with self.subTest(name):
@@ -145,12 +142,10 @@ class TestPickRelease(unittest.TestCase):
         dock.tabs.setCurrentIndex(2)
         dock._start_polygon_pick(dock.ex_range)
         tool = dock._rect_tool
-        next(
-            b for b in dock.ex_range.findChildren(QPushButton) if b.text() == "ベースマップと同じ"
-        ).click()
+        choose(dock.ex_range, "ベースマップと同じ")
         self._assert_released(dock, tool)
 
-    def test_buttons_fit_a_405_px_dock(self):
+    def test_the_range_list_fits_a_405_px_dock(self):
         _, dock = self._dock()
         for selector in (dock.bm_range, dock.ex_range):
             self.assertLessEqual(selector.minimumSizeHint().width(), 380)
