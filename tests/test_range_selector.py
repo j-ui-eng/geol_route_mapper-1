@@ -132,7 +132,8 @@ class TestRangeChoice(unittest.TestCase):
             ["調査範囲", "地図で指定", "今の表示範囲", "全体", "ベースマップと同じ"],
         )
         for selector in (dock.bm_range, dock.ex_range):
-            self.assertEqual(selector.choice.currentText(), "全体")  # the starting range
+            self.assertEqual(selector.choice.currentText(), "調査範囲")  # the starting item
+            self.assertIsNone(selector.extent)  # the whole DEM until an area is chosen
 
     def test_choosing_the_map_starts_a_drag_each_time(self):
         from geol_route_mapper.ui.map_tools import RectangleTool
@@ -146,7 +147,7 @@ class TestRangeChoice(unittest.TestCase):
         choose(box, "地図で指定")  # the same item again: a new drag
         self.assertIsInstance(dock._rect_tool, RectangleTool)
         self.assertIsNot(dock._rect_tool, first)
-        self.assertEqual(box.choice.currentText(), "全体")  # nothing is set until the drag ends
+        self.assertEqual(box.choice.currentText(), "調査範囲")  # nothing is set until the drag ends
         dock._on_rect_selected(QgsRectangle(-43800, 27700, -43500, 28000))
         self.assertEqual(box.extent[0], QgsRectangle(-43800, 27700, -43500, 28000))
         self.assertEqual(box.choice.currentText(), "地図で指定")
@@ -187,7 +188,7 @@ class TestRangeChoice(unittest.TestCase):
         self.assertEqual(box.choice.currentText(), "今の表示範囲")
         dock._restore_ranges([[-43800, 27700, -43500, 28000, "EPSG:6676"], None])
         self.assertEqual(box.choice.currentIndex(), -1)  # a saved range: not one of the items
-        self.assertEqual(dock.ex_range.choice.currentText(), "全体")
+        self.assertEqual(dock.ex_range.choice.currentText(), "調査範囲")  # back to the starting item
 
 
 if __name__ == "__main__":
