@@ -125,6 +125,16 @@ class RangeSelector(QWidget):
         finally:
             self._running = None
 
+    @property
+    def shown_choice(self):
+        """The item that set the current range, or None."""
+        return self._shown
+
+    def show_choice(self, text):
+        """Show ``text`` as the way the current range was set (a range read back)."""
+        if self.choice.findText(text) >= 0:
+            self._show_choice(text)
+
     def _show_choice(self, text):
         index = self.choice.findText(text) if text else -1
         self.choice.setCurrentIndex(index)
