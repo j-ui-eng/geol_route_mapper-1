@@ -46,6 +46,46 @@ def area_label(name, shared):
     return f"{name}（共有）" if shared else name
 
 
+def _same_crs(authid, other):
+    if authid == other:
+        return True
+    crs = QgsCoordinateReferenceSystem(authid)
+    return crs.isValid() and crs == QgsCoordinateReferenceSystem(other)
+
+
+def _close(values, others, tolerance):
+    return len(values) == len(others) and all(abs(a - b) <= tolerance for a, b in zip(values, others))
+
+
+def _corners(rect):
+    return rect.xMinimum(), rect.yMinimum(), rect.xMaximum(), rect.yMaximum()
+
+
+def _vertices(wkt):
+    return [value for point in QgsGeometry.fromWkt(wkt).vertices() for value in (point.x(), point.y())]
+
+
+def range_is_area(extent, polygon, area):
+    """Whether a range (``RangeSelector.extent`` and ``.polygon``) is the survey ``area``.
+
+    ``area`` is ``(extent, polygon)`` as ``_survey_area()`` gives it, or None. The
+    rectangles and their CRS must agree; a polygon area also needs the same polygon,
+    and a rectangle area no polygon. Coordinates agree within a millionth of the
+    area's size, so a range saved and restored with the project is still the area.
+    """
+    if extent is None or area is None:
+        return False
+    (rect, authid), area_polygon = area
+    tolerance = max(rect.width(), rect.height()) * 1e-6
+    if not (_same_crs(authid, extent[1]) and _close(_corners(rect), _corners(extent[0]), tolerance)):
+        return False
+    if area_polygon is None or polygon is None:
+        return area_polygon is None and polygon is None
+    return _same_crs(area_polygon[1], polygon[1]) and _close(
+        _vertices(area_polygon[0]), _vertices(polygon[0]), tolerance
+    )
+
+
 class _NewAreaTarget:
     """Takes the place of a range selector while a new area is drawn on the map."""
 
@@ -157,9 +197,13 @@ class AreaLibraryMixin:
         canvas.refresh()
 
     def _area_basemap_label(self):
-        """The chosen area's name for its own basemap group, or "" (one ``Basemap``)."""
+        """The chosen area's name for its own basemap group, or "" (one ``Basemap``).
+
+        The name is used only while the basemap range is that area: a range drawn
+        elsewhere (or the whole DEM) must not replace the area's basemap.
+        """
         data = self.area_combo.currentData()
-        if data is None or self.bm_range.extent is None:
+        if data is None or not range_is_area(self.bm_range.extent, self.bm_range.polygon, self._survey_area()):
             return ""
         return data[0]
 
