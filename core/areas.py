@@ -1,25 +1,101 @@
 # -*- coding: utf-8 -*-
-"""Named survey areas, kept in the project or shared by all projects."""
+"""Named survey areas, kept in the project or shared by all projects.
 
+A stored value that cannot be read is never dropped: it is moved aside to a
+key of its own (``areas_broken_<date>_<time>``) and the dock tells the person
+once (``take_notices``). Entries without a usable name, extent or CRS are moved
+aside the same way and the rest stay in use.
+"""
+
+import datetime
 import json
+import math
 
-from qgis.core import QgsProject
+from qgis.core import Qgis, QgsMessageLog, QgsProject
 from qgis.PyQt.QtCore import QSettings
+
+from .utils import LOG_TAG
 
 SCOPE, KEY = "geol_route_mapper", "areas"
 SETTINGS_KEY = "GeolRouteMapper/areas"
+BROKEN_SUFFIX = "_broken"
+_notices = []
+
+
+def take_notices():
+    """Messages about values moved aside since the last call; each is given once."""
+    notices = list(_notices)
+    _notices.clear()
+    return notices
+
+
+def _stored(shared):
+    if shared:
+        return QSettings().value(SETTINGS_KEY, "")
+    return QgsProject.instance().readEntry(SCOPE, KEY, "")[0]
+
+
+def _is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _usable(name, area):
+    if not (isinstance(name, str) and name.strip() and isinstance(area, dict)):
+        return False
+    extent, authid, wkt = area.get("extent"), area.get("crs"), area.get("polygon_wkt")
+    return (
+        isinstance(extent, list)
+        and len(extent) == 4
+        and all(_is_number(v) for v in extent)
+        and isinstance(authid, str)
+        and bool(authid.strip())
+        and (wkt is None or isinstance(wkt, str))
+    )
+
+
+def _move_aside(shared, value):
+    """Keep ``value`` under a new dated key next to the areas; returns where it went."""
+    stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    base = f"{SETTINGS_KEY if shared else KEY}{BROKEN_SUFFIX}_{stamp}"
+    key, count = base, 1
+    while (QSettings().contains(key) if shared else QgsProject.instance().readEntry(SCOPE, key, "")[1]):
+        count += 1
+        key = f"{base}_{count}"
+    if shared:
+        QSettings().setValue(key, value)
+        return f"QGIS の設定「{key}」"
+    QgsProject.instance().writeEntry(SCOPE, key, value)
+    return f"プロジェクトの「{SCOPE}/{key}」"
+
+
+def _tell(shared, what, place):
+    store = "共有の調査範囲" if shared else "このプロジェクトの調査範囲"
+    message = f"{store}に{what}があったため、一覧から外しました。元の値は{place}に残しています。"
+    _notices.append(message)
+    QgsMessageLog.logMessage(message, tag=LOG_TAG, level=Qgis.Warning)
 
 
 def _read(shared):
-    if shared:
-        stored = QSettings().value(SETTINGS_KEY, "")
-    else:
-        stored = QgsProject.instance().readEntry(SCOPE, KEY, "")[0]
-    try:
-        areas = json.loads(stored) if stored else {}
-    except ValueError:
+    stored = _stored(shared)
+    if stored is None or stored == "":
         return {}
-    return areas if isinstance(areas, dict) else {}
+    try:
+        areas = json.loads(stored)
+    except (TypeError, ValueError):
+        areas = None
+    if not isinstance(areas, dict):
+        place = _move_aside(shared, stored)
+        _write(shared, {})
+        _tell(shared, "読めない値", place)
+        return {}
+    usable = {name: area for name, area in areas.items() if _usable(name, area)}
+    if len(usable) < len(areas):
+        unusable = {name: area for name, area in areas.items() if name not in usable}
+        place = _move_aside(shared, json.dumps(unusable, ensure_ascii=False))
+        _write(shared, usable)
+        names = "、".join(f"「{name}」" for name in unusable)
+        _tell(shared, f"名前・範囲・座標系が読めない項目（{names}）", place)
+    return usable
 
 
 def _write(shared, areas):

@@ -22,7 +22,7 @@ from qgis.PyQt.QtWidgets import (
 )
 
 from ..core import map_layers
-from ..core.areas import list_areas, remove_area, save_area
+from ..core.areas import list_areas, remove_area, save_area, take_notices
 from ..core.utils import LOG_TAG, notify_user
 
 NO_AREA = "指定なし"
@@ -88,7 +88,13 @@ class AreaLibraryMixin:
             combo.addItem(area_label(name, shared), (name, shared, extent, authid, polygon_wkt))
         combo.setCurrentIndex(max(0, combo.findText(keep)))
         combo.blockSignals(False)
+        self._tell_area_notices()
         self._show_area_outline()
+
+    def _tell_area_notices(self):
+        """Tell once about stored values the store had to move aside."""
+        for message in take_notices():
+            notify_user(self.iface, LOG_TAG, message, level=Qgis.Warning, duration=10)
 
     def _survey_area(self):
         """The chosen area as ``(extent, polygon)`` for ``RangeSelector.set_extent``, or None."""
@@ -205,8 +211,28 @@ class AreaLibraryMixin:
         scope, accepted = QInputDialog.getItem(
             self, "調査範囲の登録", "保存先:", SCOPES, 0, False
         )
-        if accepted:
-            self.add_area(name, extent, scope == SCOPES[1], polygon=polygon)
+        if not accepted:
+            return
+        shared = scope == SCOPES[1]
+        # A project area and a shared one may share a name: the list tells them apart.
+        taken = any(n == name and s == shared for n, s, *_ in list_areas())
+        self._tell_area_notices()
+        if taken and not self._confirm_overwrite(area_label(name, shared)):
+            return
+        self.add_area(name, extent, shared, polygon=polygon)
+
+    def _confirm_overwrite(self, label):
+        """True when the person chooses to replace the area already called ``label``."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Question)
+        box.setWindowTitle("調査範囲の登録")
+        box.setText(f"「{label}」は登録済みです。上書きしますか。")
+        overwrite = box.addButton("上書きする", QMessageBox.AcceptRole)
+        cancel = box.addButton("やめる", QMessageBox.RejectRole)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        box.exec_()
+        return box.clickedButton() is overwrite
 
     def _on_remove_area(self):
         data = self.area_combo.currentData()

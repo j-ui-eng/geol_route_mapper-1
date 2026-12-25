@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Named survey areas: register on the map, choose above the tabs, keep, delete."""
 
+import json
 import os
 import shutil
 import sys
@@ -19,6 +20,7 @@ from geol_route_mapper.core import areas  # noqa: E402
 
 # Inside the test DEM (X -44000..-43000, Y 27500..28500, EPSG:6676).
 RECT = QgsRectangle(-43800, 27700, -43500, 28000)
+OTHER = QgsRectangle(-43900, 27600, -43800, 27700)
 TRIANGLE = "Polygon ((-43900 27600, -43100 27600, -43500 28400, -43900 27600))"
 
 
@@ -28,6 +30,9 @@ class _AreaCase(unittest.TestCase):
         previous = QSettings().value(areas.SETTINGS_KEY, "")
         self.addCleanup(QSettings().setValue, areas.SETTINGS_KEY, previous)
         QSettings().setValue(areas.SETTINGS_KEY, "")
+        self._kept_backups = set(_shared_backups())
+        self.addCleanup(self._drop_new_backups)
+        getattr(areas, "take_notices", list)()
         self.folder = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
         from qgis.gui import QgsMapCanvas
@@ -44,6 +49,31 @@ class _AreaCase(unittest.TestCase):
 
     def _names(self, shared=False):
         return [entry[0] for entry in areas.list_areas() if entry[1] == shared]
+
+    def _drop_new_backups(self):
+        settings = QSettings()
+        for key in set(_shared_backups()) - self._kept_backups:
+            settings.remove(f"{SETTINGS_GROUP}/{key}")
+
+    def _new_backups(self, shared):
+        if shared:
+            found = _shared_backups()
+            return {k: v for k, v in found.items() if k not in self._kept_backups}
+        project = QgsProject.instance()
+        keys = [k for k in project.entryList(areas.SCOPE, "") if k.startswith(areas.KEY + "_broken")]
+        return {k: project.readEntry(areas.SCOPE, k, "")[0] for k in keys}
+
+
+SETTINGS_GROUP = "GeolRouteMapper"
+
+
+def _shared_backups():
+    """Values moved aside from the shared areas, by key inside the settings group."""
+    settings = QSettings()
+    settings.beginGroup(SETTINGS_GROUP)
+    found = {k: settings.value(k) for k in settings.childKeys() if k.startswith("areas_broken")}
+    settings.endGroup()
+    return found
 
 
 class TestAreaStore(_AreaCase):
@@ -63,9 +93,71 @@ class TestAreaStore(_AreaCase):
         areas.remove_area("camp", shared=True)
         self.assertEqual(areas.list_areas(), [])
 
-    def test_broken_stored_text_reads_as_no_areas(self):
+    def test_broken_shared_text_is_moved_aside_and_told_once(self):
         QSettings().setValue(areas.SETTINGS_KEY, "not json")
         self.assertEqual(areas.list_areas(), [])
+        self.assertEqual(list(self._new_backups(shared=True).values()), ["not json"])
+        (notice,) = areas.take_notices()
+        self.assertIn(next(iter(self._new_backups(shared=True))), notice)
+        self.assertEqual(areas.take_notices(), [])
+        areas.save_area("north", (1, 2, 3, 4), "EPSG:6676", shared=True)
+        self.assertEqual(self._names(shared=True), ["north"])
+        self.assertEqual(areas.take_notices(), [])
+        self.assertEqual(list(self._new_backups(shared=True).values()), ["not json"])
+
+    def test_a_shared_value_that_is_not_a_table_is_moved_aside(self):
+        QSettings().setValue(areas.SETTINGS_KEY, "[1, 2]")
+        self.assertEqual(areas.list_areas(), [])
+        self.assertEqual(list(self._new_backups(shared=True).values()), ["[1, 2]"])
+
+    def test_a_second_broken_value_does_not_overwrite_the_first(self):
+        QSettings().setValue(areas.SETTINGS_KEY, "first")
+        areas.list_areas()
+        QSettings().setValue(areas.SETTINGS_KEY, "second")
+        areas.list_areas()
+        self.assertEqual(sorted(self._new_backups(shared=True).values()), ["first", "second"])
+        self.assertEqual(len(areas.take_notices()), 2)
+
+    def test_broken_project_text_is_moved_aside_in_the_project(self):
+        QgsProject.instance().writeEntry(areas.SCOPE, areas.KEY, "{broken")
+        self.assertEqual(areas.list_areas(), [])
+        self.assertEqual(list(self._new_backups(shared=False).values()), ["{broken"])
+        self.assertEqual(self._new_backups(shared=True), {})
+        self.assertEqual(len(areas.take_notices()), 1)
+        areas.save_area("north", (1, 2, 3, 4), "EPSG:6676")
+        self.assertEqual(self._names(), ["north"])
+        self.assertEqual(list(self._new_backups(shared=False).values()), ["{broken"])
+
+    def test_entries_missing_their_values_are_skipped_and_kept_aside(self):
+        good = {"extent": [1, 2, 3, 4], "crs": "EPSG:6676"}
+        bad = {
+            "no crs": {"extent": [1, 2, 3, 4]},
+            "no extent": {"crs": "EPSG:6676"},
+            "short extent": {"extent": [1, 2, 3], "crs": "EPSG:6676"},
+            "text extent": {"extent": [1, 2, "x", 4], "crs": "EPSG:6676"},
+            "number crs": {"extent": [1, 2, 3, 4], "crs": 6676},
+            "number polygon": {"extent": [1, 2, 3, 4], "crs": "EPSG:6676", "polygon_wkt": 5},
+            "not a table": 5,
+            "": good,
+        }
+        QSettings().setValue(areas.SETTINGS_KEY, json.dumps(dict(bad, north=good)))
+        self.assertEqual(areas.list_areas(), [("north", True, [1, 2, 3, 4], "EPSG:6676", None)])
+        (kept,) = self._new_backups(shared=True).values()
+        self.assertEqual(json.loads(kept), bad)
+        (notice,) = areas.take_notices()
+        self.assertIn("no crs", notice)
+        self.assertEqual(json.loads(QSettings().value(areas.SETTINGS_KEY)), {"north": good})
+        areas.list_areas()
+        self.assertEqual(areas.take_notices(), [])
+        self.assertEqual(len(self._new_backups(shared=True)), 1)
+
+    def test_the_dock_tells_the_person_once(self):
+        QSettings().setValue(areas.SETTINGS_KEY, "not json")
+        with patch("geol_route_mapper.ui.area_library.notify_user") as told:
+            self.dock._reload_areas()
+            self.dock._reload_areas()
+        told.assert_called_once()
+        self.assertIn("areas_broken", told.call_args[0][2])
 
 
 class TestAreaHeader(_AreaCase):
@@ -202,6 +294,56 @@ class TestAreaRegister(_AreaCase):
         self.assertEqual(extent, [-43900.0, 27600.0, -43100.0, 28400.0])
         self.assertAlmostEqual(QgsGeometry.fromWkt(wkt).area(), 320000.0)
         self.assertIsNotNone(self.dock.bm_range.polygon)
+
+    def _answer_overwrite(self, choice):
+        """Patch the overwrite question to press ``choice``; the texts asked go to ``asked``."""
+        from geol_route_mapper.ui import area_library
+
+        asked = []
+
+        def press(box):
+            asked.append(box.text())
+            [button] = [b for b in box.buttons() if b.text() == choice]
+            button.click()
+
+        return asked, patch.object(area_library.QMessageBox, "exec_", press)
+
+    def test_the_same_name_asks_and_overwrites(self):
+        self.dock.add_area("north", (OTHER, "EPSG:6676"), shared=False)
+        _, dialogs = self._register("矩形", "north")
+        asked, answer = self._answer_overwrite("上書きする")
+        with dialogs, answer:
+            self.dock._on_add_area()
+            self.dock._on_rect_selected(RECT)
+        self.assertEqual(len(asked), 1)
+        self.assertIn("north", asked[0])
+        self.assertEqual(
+            areas.list_areas(),
+            [("north", False, [-43800.0, 27700.0, -43500.0, 28000.0], "EPSG:6676", None)],
+        )
+        self.assertEqual(self.dock.ex_range.extent, (RECT, "EPSG:6676"))
+
+    def test_the_same_name_can_be_given_up_and_nothing_is_saved(self):
+        self.dock.add_area("north", (OTHER, "EPSG:6676"), shared=False)
+        _, dialogs = self._register("矩形", "north")
+        asked, answer = self._answer_overwrite("やめる")
+        with dialogs, answer:
+            self.dock._on_add_area()
+            self.dock._on_rect_selected(RECT)
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(areas.list_areas()[0][2], [-43900.0, 27600.0, -43800.0, 27700.0])
+        self.assertEqual(self.dock.ex_range.extent, (OTHER, "EPSG:6676"))
+
+    def test_the_same_name_in_the_other_store_is_not_asked(self):
+        self.dock.add_area("north", (OTHER, "EPSG:6676"), shared=True)
+        _, dialogs = self._register("矩形", "north")
+        asked, answer = self._answer_overwrite("やめる")
+        with dialogs, answer:
+            self.dock._on_add_area()
+            self.dock._on_rect_selected(RECT)
+        self.assertEqual(asked, [])
+        self.assertEqual([(e[0], e[1]) for e in areas.list_areas()], [("north", False), ("north", True)])
+        self.assertEqual(self.dock.area_combo.currentText(), "north")
 
     def test_an_empty_name_registers_nothing_and_leaves_the_ranges(self):
         _, dialogs = self._register("矩形", "  ")
