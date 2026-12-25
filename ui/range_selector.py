@@ -78,6 +78,7 @@ class RangeSelector(QWidget):
         self._actions = {}  # item text -> what choosing it does
         self._running = None  # the item whose action runs now
         self._shown = None  # the item that set the current range
+        self.default_choice = CHOICE_WHOLE  # the item shown for the whole DEM by default
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -86,7 +87,7 @@ class RangeSelector(QWidget):
         self.label.setWordWrap(True)
         layout.addWidget(self.label)
         self._show_state()
-        self._show_choice(CHOICE_WHOLE)
+        self._show_choice(self.default_choice)
 
     def _make_choice(self):
         """One drop-down list, so that the ways fit a narrow dock."""
@@ -105,6 +106,12 @@ class RangeSelector(QWidget):
         self._actions[text] = callback
         self.choice.insertItem(0 if first else self.choice.count(), text)
         self._show_choice(self._shown)
+
+    def set_default_choice(self, text):
+        """Show ``text`` for the whole DEM when no item set the range (the start, a reset)."""
+        self.default_choice = text
+        if self.extent is None:
+            self._show_choice(text)
 
     def _on_choice(self, index):
         text = self.choice.itemText(index)
@@ -171,7 +178,7 @@ class RangeSelector(QWidget):
         same = extent == self.extent and polygon == self.polygon
         choice = choice or self._running
         if choice is None and extent is None:
-            choice = CHOICE_WHOLE
+            choice = self.default_choice
         if choice is not None or not same:
             self._show_choice(choice)
         self.extent = extent

@@ -165,9 +165,14 @@ class AreaLibraryMixin:
         self._show_area_outline(zoom=True)
 
     def _add_area_choices(self):
-        """「調査範囲」 at the top of every range list: it takes the area chosen above the tabs."""
+        """「調査範囲」 at the top of every range list: it takes the area chosen above the tabs.
+
+        It is also the item shown at the start; the range stays the whole DEM until an
+        area is chosen.
+        """
         for selector in self._selectors():
             selector.add_choice(AREA_CHOICE, lambda s=selector: self._use_area_in(s), first=True)
+            selector.set_default_choice(AREA_CHOICE)
 
     def _use_area_in(self, selector):
         """Put the chosen survey area into ``selector`` only."""
