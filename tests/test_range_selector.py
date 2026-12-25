@@ -22,6 +22,14 @@ def _outline(box):
     return found[0].geometry() if found else None
 
 
+def choose(selector, text):
+    """Pick ``text`` in the range list as a person would (``activated`` fires every time)."""
+    index = selector.choice.findText(text)
+    assert index >= 0, text
+    selector.choice.setCurrentIndex(index)
+    selector.choice.activated.emit(index)
+
+
 class TestRange(unittest.TestCase):
     setUp = coords.TestDockLatLon.setUp  # X -44000..-43000, Y 27500..28500
 
@@ -39,13 +47,12 @@ class TestRange(unittest.TestCase):
             combo.setLayer(self.dem)
         return main_dock, dock
 
-    def test_three_buttons_state_label_and_map_frame(self):
+    def test_choice_list_state_label_and_map_frame(self):
         from qgis.PyQt.QtWidgets import QLineEdit, QPushButton
 
         _, dock = self._dock()
         box = dock.bm_range
-        texts = [b.text() for b in box.findChildren(QPushButton)]
-        self.assertEqual(texts[:3], ["地図で指定", "今の表示範囲", "全体"])
+        self.assertEqual(box.findChildren(QPushButton), [])  # one list, no buttons
         self.assertEqual(box.findChildren(QLineEdit), [])  # no coordinate boxes
         self.assertEqual(
             box.label.text(), "対象範囲: DEM 全体（広い場合は範囲を絞ると高速です）"
@@ -106,6 +113,81 @@ class TestRange(unittest.TestCase):
             # Two DEM cells (10 m) of margin are kept around the rectangle.
             self.assertGreaterEqual(extent.xMinimum(), -43821, layer.name())
             self.assertLessEqual(extent.xMaximum(), -43479, layer.name())
+
+
+class TestRangeChoice(unittest.TestCase):
+    """The ways of setting a range are one drop-down list, like the DEM list."""
+
+    setUp = coords.TestDockLatLon.setUp
+    _dock = TestRange._dock
+
+    def _items(self, selector):
+        return [selector.choice.itemText(i) for i in range(selector.choice.count())]
+
+    def test_the_items_and_their_order(self):
+        _, dock = self._dock()
+        self.assertEqual(self._items(dock.bm_range), ["調査範囲", "地図で指定", "今の表示範囲", "全体"])
+        self.assertEqual(
+            self._items(dock.ex_range),
+            ["調査範囲", "地図で指定", "今の表示範囲", "全体", "ベースマップと同じ"],
+        )
+        for selector in (dock.bm_range, dock.ex_range):
+            self.assertEqual(selector.choice.currentText(), "全体")  # the starting range
+
+    def test_choosing_the_map_starts_a_drag_each_time(self):
+        from geol_route_mapper.ui.map_tools import RectangleTool
+
+        _, dock = self._dock()
+        box = dock.bm_range
+        choose(box, "地図で指定")
+        first = dock._rect_tool
+        self.assertIsInstance(first, RectangleTool)
+        self.assertIs(dock._rect_target, box)
+        choose(box, "地図で指定")  # the same item again: a new drag
+        self.assertIsInstance(dock._rect_tool, RectangleTool)
+        self.assertIsNot(dock._rect_tool, first)
+        self.assertEqual(box.choice.currentText(), "全体")  # nothing is set until the drag ends
+        dock._on_rect_selected(QgsRectangle(-43800, 27700, -43500, 28000))
+        self.assertEqual(box.extent[0], QgsRectangle(-43800, 27700, -43500, 28000))
+        self.assertEqual(box.choice.currentText(), "地図で指定")
+
+    def test_the_map_view_and_the_whole_dem(self):
+        _, dock = self._dock()
+        box = dock.ex_range
+        canvas = dock.iface.mapCanvas()
+        canvas.setExtent(QgsRectangle(-44000, 27500, -42000, 28500))
+        choose(box, "地図で指定")
+        choose(box, "今の表示範囲")  # ends the drag that was waiting
+        self.assertIsNone(dock._rect_tool)
+        self.assertEqual(box.extent[0], canvas.extent())
+        self.assertEqual(box.choice.currentText(), "今の表示範囲")
+        canvas.setExtent(QgsRectangle(-43900, 27600, -43400, 28100))
+        choose(box, "今の表示範囲")  # again, after moving the map
+        self.assertEqual(box.extent[0], canvas.extent())
+        choose(box, "全体")
+        self.assertIsNone(box.extent)
+        self.assertEqual(box.choice.currentText(), "全体")
+
+    def test_a_choice_that_sets_nothing_leaves_the_list_as_it_was(self):
+        _, dock = self._dock()
+        box = dock.ex_range
+        dock.iface.mapCanvas().setExtent(QgsRectangle(-44000, 27500, -42000, 28500))
+        choose(box, "今の表示範囲")
+        with patch_ui("notify_user") as told:
+            choose(box, "ベースマップと同じ")  # no basemap made in this project yet
+        told.assert_called_once()
+        self.assertEqual(box.choice.currentText(), "今の表示範囲")
+
+    def test_a_range_set_elsewhere_shows_how_it_was_set(self):
+        _, dock = self._dock()
+        box = dock.bm_range
+        dock.iface.mapCanvas().setExtent(QgsRectangle(-44000, 27500, -42000, 28500))
+        choose(box, "今の表示範囲")
+        dock.dem_combo.layerChanged.emit(self.dem)  # the same range again
+        self.assertEqual(box.choice.currentText(), "今の表示範囲")
+        dock._restore_ranges([[-43800, 27700, -43500, 28000, "EPSG:6676"], None])
+        self.assertEqual(box.choice.currentIndex(), -1)  # a saved range: not one of the items
+        self.assertEqual(dock.ex_range.choice.currentText(), "全体")
 
 
 if __name__ == "__main__":
