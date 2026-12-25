@@ -259,6 +259,19 @@ class TestAreaDeleteAndProject(_AreaCase):
         self.assertIsNotNone(dock.ex_range.polygon)  # the polygon is kept with the range
         self.assertAlmostEqual(QgsGeometry.fromWkt(dock.ex_range.polygon[0]).area(), 320000.0)
 
+    def test_how_each_range_was_set_comes_back_with_the_project(self):
+        dock = self.dock
+        dock.add_area("north", (RECT, "EPSG:6676"), shared=False)
+        other = QgsRectangle(-43900, 27600, -43800, 27700)
+        dock.ex_range.set_extent((other, "EPSG:6676"), choice="地図で指定")
+        path = os.path.join(self.folder, "p.qgz")
+        self.assertTrue(QgsProject.instance().write(path))
+        QgsProject.instance().clear()
+        self.assertTrue(QgsProject.instance().read(path))
+        self.assertEqual(dock.bm_range.choice.currentText(), "調査範囲")
+        self.assertEqual(dock.ex_range.extent[0], other)
+        self.assertEqual(dock.ex_range.choice.currentText(), "地図で指定")
+
 
 
 class TestAreaExport(_AreaCase):

@@ -196,6 +196,7 @@ class FieldInputMixin:
             "road_source": self.bm_road_source.currentData(),
             "widgets": self._widget_values(SAVED_WIDGETS),
             "ranges": self._range_state(),
+            "range_choices": [s.shown_choice for s in self._selectors()],
             "area": self.area_combo.currentText(),
             "export": [
                 self.ex_geojson_dir.text(),
@@ -278,6 +279,9 @@ class FieldInputMixin:
             if "ranges" in state:
                 self._restore_ranges(state["ranges"])
             self._select_area(state.get("area", ""), apply=False)
+            for selector, text in zip(self._selectors(), state.get("range_choices", [])):
+                if text:
+                    selector.show_choice(text)
             if "export" in state:
                 folder, mbtiles, driver, z_min, z_max = state["export"]
                 self.ex_geojson_dir.setText(folder)

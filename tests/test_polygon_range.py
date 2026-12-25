@@ -142,7 +142,7 @@ class TestPickRelease(unittest.TestCase):
         dock.tabs.setCurrentIndex(2)
         dock._start_polygon_pick(dock.ex_range)
         tool = dock._rect_tool
-        choose(dock.ex_range, "ベースマップと同じ")
+        choose(dock.ex_range, "全体")
         self._assert_released(dock, tool)
 
     def test_the_range_list_fits_a_405_px_dock(self):

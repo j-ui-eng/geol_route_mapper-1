@@ -21,7 +21,6 @@ from qgis.PyQt.QtWidgets import (
 from qgis.core import (
     Qgis,
     QgsProject,
-    QgsRectangle,
 )
 from qgis.gui import QgsCheckableComboBox
 from qgis.PyQt import sip
@@ -168,21 +167,6 @@ class BasemapTabMixin:
         project = QgsProject.instance()
         layers = (project.mapLayer(i) for i in self.bm_extra_dems.checkedItemsData())
         return [layer for layer in layers if layer is not None]
-
-    def _use_basemap_extent(self, selector):
-        stored, found = QgsProject.instance().readEntry(
-            "geol_route_mapper", "basemap_extent", ""
-        )
-        if not (found and stored):
-            notify_user(
-                self.iface,
-                "GeolRouteMapper",
-                "このプロジェクトでは、まだベースマップを生成していません。",
-                level=Qgis.Warning,
-            )
-            return
-        *corners, authid = stored.split(",", 4)  # a WKT has commas
-        selector.set_extent((QgsRectangle(*map(float, corners)), authid))
 
     def _dem_usable(self, dem):
         """False (after telling the user what to do) when the DEM is broken or missing."""

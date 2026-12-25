@@ -129,7 +129,7 @@ class TestRangeChoice(unittest.TestCase):
         self.assertEqual(self._items(dock.bm_range), ["調査範囲", "地図で指定", "今の表示範囲", "全体"])
         self.assertEqual(
             self._items(dock.ex_range),
-            ["調査範囲", "地図で指定", "今の表示範囲", "全体", "ベースマップと同じ"],
+            ["調査範囲", "地図で指定", "今の表示範囲", "全体"],
         )
         for selector in (dock.bm_range, dock.ex_range):
             self.assertEqual(selector.choice.currentText(), "調査範囲")  # the starting item
@@ -174,8 +174,8 @@ class TestRangeChoice(unittest.TestCase):
         box = dock.ex_range
         dock.iface.mapCanvas().setExtent(QgsRectangle(-44000, 27500, -42000, 28500))
         choose(box, "今の表示範囲")
-        with patch_ui("notify_user") as told:
-            choose(box, "ベースマップと同じ")  # no basemap made in this project yet
+        with patch("geol_route_mapper.ui.area_library.notify_user") as told:
+            choose(box, "調査範囲")  # no survey area chosen above the tabs
         told.assert_called_once()
         self.assertEqual(box.choice.currentText(), "今の表示範囲")
 
