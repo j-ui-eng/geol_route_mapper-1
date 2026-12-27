@@ -93,8 +93,25 @@ class ExporterFieldTest(unittest.TestCase):
         self.assertEqual(attrs, ("#333333", "#14b8a6", 0.5, "broken", 1.0))
         messages = [call.args[0] for call in log.call_args_list]
         self.assertEqual(len(messages), 3)
-        for what, message in zip(("colour", "width", "opacity"), messages):
+        for what, message in zip(("colour or stroke", "width", "opacity"), messages):
             self.assertIn(f"default {what} for 'broken' (RuntimeError: gone)", message)
+
+    def test_a_polygon_outline_width_failure_is_not_reported_as_colour_only(self):
+        layer = MagicMock()
+        layer.name.return_value = "poly"
+        layer.geometryType.return_value = exporter.QgsWkbTypes.PolygonGeometry
+        symbol = layer.renderer.return_value.symbol.return_value
+        symbol.color.return_value.name.return_value = "#112233"
+        symbol.symbolLayerCount.return_value = 1
+        outline = symbol.symbolLayer.return_value
+        outline.strokeColor.return_value.name.return_value = "#445566"
+        outline.strokeWidth.side_effect = RuntimeError("gone")
+        symbol.opacity.return_value = 1.0
+        with patch.object(exporter, "log_info") as log:
+            attrs = exporter._extract_layer_style_attrs(layer)
+        self.assertEqual(attrs, ("#445566", "#112233", 0.5, "poly", 1.0))
+        log.assert_called_once()
+        self.assertIn("default colour or stroke for 'poly'", log.call_args.args[0])
 
 
 if __name__ == "__main__":

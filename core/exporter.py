@@ -65,7 +65,8 @@ def _extract_layer_style_attrs(layer, stratum_name=None):
                 else:
                     color_hex = sym_color
             except Exception as exc:
-                _log_style_fallback(layer, "colour", exc)
+                # One block reads the fill, the outline colour and the outline width.
+                _log_style_fallback(layer, "colour or stroke", exc)
             if not is_polygon:
                 try:
                     if hasattr(sym, "width"):
