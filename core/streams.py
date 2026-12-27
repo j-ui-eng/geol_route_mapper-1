@@ -55,22 +55,27 @@ def _shifted(array, dy, dx, fill):
 def _steepest_receivers(z, valid, dx, dy):
     """D8 receivers (flat indices; a pit or NoData cell drains to itself) and the edge mask."""
     cols = z.shape[1]
-    index = np.arange(z.size, dtype=np.int64).reshape(z.shape)
     high = np.where(valid, z, np.inf)
     best = np.zeros(z.shape)
-    receivers = index.copy()
+    drop = np.empty(z.shape)
+    receivers = np.arange(z.size, dtype=np.int64)
     edge = np.zeros(z.shape, bool)  # touches the grid edge or NoData
     for sr, sc in _STEPS:
         neighbour_valid = _shifted(valid, sr, sc, False)
         edge |= ~neighbour_valid
         with np.errstate(invalid="ignore"):  # inf - inf on NoData
-            drop = (high - _shifted(high, sr, sc, np.inf)) / math.hypot(sr * dy, sc * dx)
-        better = neighbour_valid & (drop > best)
-        best = np.where(better, drop, best)
-        receivers = np.where(better, index + sr * cols + sc, receivers)
+            np.subtract(high, _shifted(high, sr, sc, np.inf), out=drop)
+        drop /= math.hypot(sr * dy, sc * dx)
+        better = neighbour_valid
+        better &= drop > best
+        np.copyto(best, drop, where=better)
+        cells = np.flatnonzero(better)
+        receivers[cells] = cells + (sr * cols + sc)
+    del high, best, drop
     edge &= valid
-    receivers[~valid] = index[~valid]
-    return receivers.ravel(), edge.ravel()
+    nodata = np.flatnonzero(~valid)
+    receivers[nodata] = nodata
+    return receivers, edge.ravel()
 
 
 def _pit_labels(receivers):
@@ -83,63 +88,81 @@ def _pit_labels(receivers):
         root = nxt
 
 
+def _lowest_pass(a, b, height, cell_a, cell_b, count):
+    """The first entry of the lowest height for each basin pair ``(a, b)``, with ``a < b``."""
+    key = a * count + b
+    order = np.lexsort((height, key))  # stable: the first of equal heights wins
+    key = key[order]
+    first = np.ones(key.size, bool)
+    first[1:] = key[1:] != key[:-1]
+    del key
+    pick = order[first]
+    return a[pick], b[pick], height[pick], cell_a[pick], cell_b[pick]
+
+
 def _basin_edges(z, valid, basin, cols):
     """Lowest pass between each pair of touching basins.
 
     Returns ``(a, b, height, cell_a, cell_b)`` arrays, one entry per pair; the
-    height of a pass is the higher of its two cells.
+    height of a pass is the higher of its two cells. The passes of each
+    neighbour direction are cut down to one per pair first, so that the cell
+    pairs of only one direction are held at a time.
     """
     flat_z = z.ravel()
-    flat_valid = valid.ravel()
     rows = z.size // cols
+    grid = basin.reshape(rows, cols)
+    count = int(basin.max()) + 1 if basin.size else 0
     parts = []
     for sr, sc in ((0, 1), (1, -1), (1, 0), (1, 1)):  # each neighbour pair once
-        r, c = np.mgrid[max(0, -sr):rows - max(0, sr), max(0, -sc):cols - max(0, sc)]
-        here = (r * cols + c).ravel()
-        there = here + sr * cols + sc
-        keep = flat_valid[here] & flat_valid[there] & (basin[here] != basin[there])
-        parts.append((here[keep], there[keep]))
-    cell_a = np.concatenate([p[0] for p in parts])
-    cell_b = np.concatenate([p[1] for p in parts])
-    height = np.maximum(flat_z[cell_a], flat_z[cell_b])
-    a, b = basin[cell_a], basin[cell_b]
-    swap = a > b
-    a, b = np.where(swap, b, a), np.where(swap, a, b)
-    cell_a, cell_b = np.where(swap, cell_b, cell_a), np.where(swap, cell_a, cell_b)
-    count = int(basin.max()) + 1 if basin.size else 0
-    key = a * count + b
-    order = np.lexsort((height, key))
-    key = key[order]
-    first = np.ones(key.size, bool)
-    first[1:] = key[1:] != key[:-1]
-    pick = order[first]
-    return a[pick], b[pick], height[pick], cell_a[pick], cell_b[pick]
+        # Views of the cells and of their neighbours, so that no index grid is made.
+        r0, r1, c0, c1 = max(0, -sr), rows - max(0, sr), max(0, -sc), cols - max(0, sc)
+        keep = valid[r0:r1, c0:c1] & valid[r0 + sr:r1 + sr, c0 + sc:c1 + sc]
+        keep &= grid[r0:r1, c0:c1] != grid[r0 + sr:r1 + sr, c0 + sc:c1 + sc]
+        r, c = np.nonzero(keep)  # row by row, as a ravelled grid
+        del keep
+        cell_a = (r + r0).astype(np.int64) * cols + (c + c0)
+        del r, c
+        cell_b = cell_a + (sr * cols + sc)
+        height = np.maximum(flat_z[cell_a], flat_z[cell_b])
+        a, b = basin[cell_a], basin[cell_b]
+        swap = a > b
+        a[swap], b[swap] = b[swap], a[swap]
+        cell_a[swap], cell_b[swap] = cell_b[swap], cell_a[swap]
+        del swap
+        parts.append(_lowest_pass(a, b, height, cell_a, cell_b, count))
+        del a, b, height, cell_a, cell_b
+    # In direction order, so the first of equal heights is the same as in one pass over all.
+    joined = [np.concatenate([part[i] for part in parts]) for i in range(5)]
+    del parts
+    return _lowest_pass(*joined, count)
 
 
 def _route_pits(z, valid, receivers, edge, cols):
     """Receivers with every pit drained out through its spill point (see the module notes)."""
     flat_z = z.ravel()
-    index = np.arange(z.size, dtype=np.int64)
-    pits = np.flatnonzero((receivers == index) & valid.ravel())
-    root = _pit_labels(receivers)
-    basin_of_pit = np.full(z.size, -1, dtype=np.int64)
-    basin_of_pit[pits] = np.arange(pits.size)
-    basin = basin_of_pit[root]  # -1 on NoData
+    pits = np.flatnonzero((receivers == np.arange(z.size, dtype=np.int64)) & valid.ravel())
     count = pits.size
     if count == 0:
         return receivers
+    basin = np.full(z.size, -1, dtype=np.int64)
+    basin[pits] = np.arange(count)
+    basin = basin[_pit_labels(receivers)]  # -1 on NoData
+    del pits
 
     a, b, height, cell_a, cell_b = _basin_edges(z, valid, basin, cols)
     # Both directions, grouped by the basin they leave.
     src = np.concatenate([a, b])
-    dst = np.concatenate([b, a])
-    src_cell = np.concatenate([cell_a, cell_b])
-    dst_cell = np.concatenate([cell_b, cell_a])
-    heights = np.concatenate([height, height])
     order = np.argsort(src, kind="stable")
-    dst, src_cell, dst_cell, heights = dst[order], src_cell[order], dst_cell[order], heights[order]
-    start = np.searchsorted(src[order], np.arange(count + 1)).tolist()
-    dst, src_cell, dst_cell, heights = dst.tolist(), src_cell.tolist(), dst_cell.tolist(), heights.tolist()
+    start = memoryview(np.searchsorted(src[order], np.arange(count + 1)).astype(np.int64))
+    del src
+    # Memory views, not lists: an element is read as a Python number, and nothing is copied.
+    dst = memoryview(np.concatenate([b, a])[order])
+    del a, b
+    src_cell = memoryview(np.concatenate([cell_a, cell_b])[order])
+    dst_cell = memoryview(np.concatenate([cell_b, cell_a])[order])
+    del cell_a, cell_b
+    heights = memoryview(np.concatenate([height, height])[order])
+    del height, order
 
     # Spilling out of the grid: from each edge cell, at its own height.
     heap = []
@@ -147,10 +170,11 @@ def _route_pits(z, valid, receivers, edge, cols):
     for cell in np.flatnonzero(edge).tolist():
         heap.append((float(flat_z[cell]), seq, int(basin[cell]), cell, -1))
         seq += 1
+    del basin
     heapq.heapify(heap)
     done = bytearray(count)
-    spill_in = [0] * count  # cell of the basin the water leaves through
-    spill_out = [0] * count  # cell it goes to (-1: out of the grid)
+    spill_in = memoryview(np.zeros(count, dtype=np.int64))  # cell of the basin the water leaves through
+    spill_out = memoryview(np.zeros(count, dtype=np.int64))  # cell it goes to (-1: out of the grid)
     while heap:
         _, _, here, cell_in, cell_out = heapq.heappop(heap)
         if done[here]:
@@ -165,7 +189,7 @@ def _route_pits(z, valid, receivers, edge, cols):
                 seq += 1
 
     routed = receivers.copy()
-    old = receivers.tolist()
+    old = memoryview(receivers)
     for here in range(count):
         if not done[here]:
             continue
