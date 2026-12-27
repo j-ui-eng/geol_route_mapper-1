@@ -190,6 +190,39 @@ class TestRangeChoice(unittest.TestCase):
         self.assertEqual(box.choice.currentIndex(), -1)  # a saved range: not one of the items
         self.assertEqual(dock.ex_range.choice.currentText(), "調査範囲")  # back to the starting item
 
+    def test_switching_the_dem_keeps_the_item_of_the_whole_dem(self):
+        from qgis.core import QgsRasterLayer
+
+        _, dock = self._dock()
+        other = QgsRasterLayer(self.dem.source(), "dem_other")
+        QgsProject.instance().addMapLayer(other)
+        for box in dock._selectors():
+            choose(box, "全体")
+        dock.dem_combo.setLayer(other)  # every range is set again, unchanged
+        dock.dem_combo.setLayer(self.dem)
+        for box in dock._selectors():
+            self.assertIsNone(box.extent)
+            self.assertEqual(box.choice.currentText(), "全体")
+
+    def test_the_starting_item_comes_back_for_the_whole_dem(self):
+        _, dock = self._dock()
+        box = dock.bm_range
+        choose(box, "全体")
+        dock._reset_inputs()  # a new project
+        self.assertEqual(box.choice.currentText(), "調査範囲")
+        box.set_extent((QgsRectangle(-43800, 27700, -43500, 28000), "EPSG:6676"), choice="地図で指定")
+        dock._restore_ranges([None, None])  # from a drawn range back to the whole DEM
+        self.assertIsNone(box.extent)
+        self.assertEqual(box.choice.currentText(), "調査範囲")
+
+    def test_every_item_has_a_fixed_key(self):
+        _, dock = self._dock()
+        for box in dock._selectors():
+            keys = [box.choice.itemData(i) for i in range(box.choice.count())]
+            self.assertEqual(keys, ["area", "map", "canvas", "whole"])
+        choose(dock.ex_range, "全体")
+        self.assertEqual(dock.ex_range.shown_key, "whole")
+
 
 if __name__ == "__main__":
     unittest.main()

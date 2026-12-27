@@ -39,6 +39,7 @@ SCOPES = ("このプロジェクト", "すべてのプロジェクトで共有")
 # The chosen area's outline in the "Target range" guide layer (never printed or exported).
 AREA_FRAME_KEY = "survey_area"
 AREA_CHOICE = "調査範囲"  # the range list item that takes the chosen area
+AREA_KEY = "area"  # its fixed key, saved with the project
 IMPORT_SOURCES = ("ファイル", "地図のレイヤ")
 CONFLICT_CHOICES = ("名前を変えて取り込む", "上書きする", "取り込まない")
 
@@ -227,7 +228,9 @@ class AreaLibraryMixin:
         area is chosen.
         """
         for selector in self._selectors():
-            selector.add_choice(AREA_CHOICE, lambda s=selector: self._use_area_in(s), first=True)
+            selector.add_choice(
+                AREA_CHOICE, lambda s=selector: self._use_area_in(s), key=AREA_KEY, first=True
+            )
             selector.set_default_choice(AREA_CHOICE)
 
     def _use_area_in(self, selector):

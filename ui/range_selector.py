@@ -32,6 +32,11 @@ POLYGON_NOTE = "外接四角形で処理（多角形外も出力対象）"
 CHOICE_MAP = "地図で指定"
 CHOICE_CANVAS = "今の表示範囲"
 CHOICE_WHOLE = "全体"
+# Fixed keys of the items (item data): saved with the project, so that a renamed or
+# added item does not shift the saved way of setting each range.
+KEY_MAP = "map"
+KEY_CANVAS = "canvas"
+KEY_WHOLE = "whole"
 
 
 def extent_size_km(extent):
@@ -57,9 +62,9 @@ class RangeSelector(QWidget):
     When the range was drawn as a polygon, ``extent`` is its bounding box and
     ``polygon`` keeps ``(wkt, crs authid)``; otherwise ``polygon`` is None.
 
-    The ways of setting the range are the items of ``choice``. The list shows how
-    the current range was set; a range set from outside the list without a way
-    (a saved range) shows no item.
+    The ways of setting the range are the items of ``choice``; each item keeps a fixed
+    key as its data. The list shows how the current range was set; a range set from
+    outside the list without a way (a saved range) shows no item.
     """
 
     pickRequested = pyqtSignal(object)
@@ -94,17 +99,20 @@ class RangeSelector(QWidget):
         combo = self.choice = QComboBox(self)
         _shrinkable(combo)
         combo.setToolTip("範囲の決め方を選びます。同じ項目をもう一度選ぶと、やり直せます。")
-        self.add_choice(CHOICE_MAP, lambda: self.pickRequested.emit(self))
-        self.add_choice(CHOICE_CANVAS, self.use_canvas_extent)
-        self.add_choice(CHOICE_WHOLE, lambda: self.set_extent(None))
+        self.add_choice(CHOICE_MAP, lambda: self.pickRequested.emit(self), key=KEY_MAP)
+        self.add_choice(CHOICE_CANVAS, self.use_canvas_extent, key=KEY_CANVAS)
+        self.add_choice(CHOICE_WHOLE, lambda: self.set_extent(None), key=KEY_WHOLE)
         # ``activated`` also fires when the shown item is chosen again.
         combo.activated.connect(self._on_choice)
         return combo
 
-    def add_choice(self, text, callback, first=False):
-        """Offer a caller-defined way of setting the range; ``first`` puts it at the top."""
+    def add_choice(self, text, callback, key, first=False):
+        """Offer a caller-defined way of setting the range; ``first`` puts it at the top.
+
+        ``key`` is the fixed name saved with the project; it must not change with ``text``.
+        """
         self._actions[text] = callback
-        self.choice.insertItem(0 if first else self.choice.count(), text)
+        self.choice.insertItem(0 if first else self.choice.count(), text, key)
         self._show_choice(self._shown)
 
     def set_default_choice(self, text):
@@ -130,10 +138,22 @@ class RangeSelector(QWidget):
         """The item that set the current range, or None."""
         return self._shown
 
-    def show_choice(self, text):
-        """Show ``text`` as the way the current range was set (a range read back)."""
-        if self.choice.findText(text) >= 0:
-            self._show_choice(text)
+    @property
+    def shown_key(self):
+        """The fixed key of the item that set the current range, or None (what is saved)."""
+        index = self.choice.findText(self._shown) if self._shown else -1
+        return self.choice.itemData(index) if index >= 0 else None
+
+    def show_choice(self, key):
+        """Show the item of ``key`` as the way the current range was set (a range read back).
+
+        Projects of an earlier version saved the item text, so a text is also accepted.
+        """
+        index = self.choice.findData(key)
+        if index < 0:
+            index = self.choice.findText(key)
+        if index >= 0:
+            self._show_choice(self.choice.itemText(index))
 
     def _show_choice(self, text):
         index = self.choice.findText(text) if text else -1
@@ -182,12 +202,14 @@ class RangeSelector(QWidget):
     def set_extent(self, extent, polygon=None, choice=None):
         """Set the range; ``polygon`` is ``(wkt, authid)`` when it was drawn as a polygon.
 
-        ``choice`` is the list item that set it; by default the item being chosen.
+        ``choice`` is the list item that set it; by default the item being chosen. Without
+        one, the same range set again (another DEM chosen) keeps the item shown, and a new
+        whole-DEM range shows ``default_choice``.
         """
         polygon = polygon if extent is not None else None
         same = extent == self.extent and polygon == self.polygon
         choice = choice or self._running
-        if choice is None and extent is None:
+        if choice is None and extent is None and not same:
             choice = self.default_choice
         if choice is not None or not same:
             self._show_choice(choice)

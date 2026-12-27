@@ -414,6 +414,29 @@ class TestAreaDeleteAndProject(_AreaCase):
         self.assertEqual(dock.ex_range.extent[0], other)
         self.assertEqual(dock.ex_range.choice.currentText(), "地図で指定")
 
+    def test_how_each_range_was_set_is_saved_by_a_fixed_key(self):
+        dock = self.dock
+        dock.add_area("north", (RECT, "EPSG:6676"), shared=False)
+        dock.ex_range.set_extent((OTHER, "EPSG:6676"), choice="地図で指定")
+        self.assertEqual(dock._input_state()["range_choices"], ["area", "map"])
+
+    def test_a_project_that_saved_the_item_texts_still_opens(self):
+        """Projects of the first version of the list saved the texts of the items."""
+        import json
+
+        from geol_route_mapper.ui.field_inputs import KEY, SCOPE
+
+        dock = self.dock
+        dock.ex_range.set_extent((OTHER, "EPSG:6676"), choice="地図で指定")
+        state = dock._input_state()
+        state["range_choices"] = ["全体", "地図で指定"]
+        QgsProject.instance().writeEntry(SCOPE, KEY, json.dumps(state, ensure_ascii=False))
+        dock._reset_inputs()
+        dock._restore_inputs()
+        self.assertEqual(dock.bm_range.choice.currentText(), "全体")
+        self.assertEqual(dock.ex_range.extent[0], OTHER)
+        self.assertEqual(dock.ex_range.choice.currentText(), "地図で指定")
+
 
 
 class TestAreaExport(_AreaCase):
