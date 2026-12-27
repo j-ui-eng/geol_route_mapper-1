@@ -211,7 +211,7 @@ class FieldInputMixin:
             "road_source": self.bm_road_source.currentData(),
             "widgets": self._widget_values(SAVED_WIDGETS),
             "ranges": self._range_state(),
-            "range_choices": [s.shown_choice for s in self._selectors()],
+            "range_choices": [s.shown_key for s in self._selectors()],
             "area": self.area_combo.currentText(),
             "export": [
                 self.ex_geojson_dir.text(),
@@ -254,7 +254,7 @@ class FieldInputMixin:
         try:
             self._set_widget_values(self._defaults)
             for selector in self._selectors():
-                selector.set_extent(None)
+                selector.set_extent(None, choice=selector.default_choice)
             self._reload_areas(select=NO_AREA)  # project areas belong to their project
             self._trial_rasters.clear()
             self._active_trial = None
@@ -294,9 +294,9 @@ class FieldInputMixin:
             if "ranges" in state:
                 self._restore_ranges(state["ranges"])
             self._select_area(state.get("area", ""), apply=False)
-            for selector, text in zip(self._selectors(), state.get("range_choices", [])):
-                if text:
-                    selector.show_choice(text)
+            for selector, key in zip(self._selectors(), state.get("range_choices", [])):
+                if key:
+                    selector.show_choice(key)  # a key, or an item text of an earlier version
             if "export" in state:
                 folder, mbtiles, driver, z_min, z_max = state["export"]
                 self.ex_geojson_dir.setText(folder)
