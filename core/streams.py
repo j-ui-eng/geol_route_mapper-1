@@ -372,7 +372,8 @@ def extract_streams(
     if nodata is not None:
         valid &= z != nodata
     gt = source.GetGeoTransform()
-    dx, dy = abs(gt[1]), abs(gt[5])
+    # Width and height of a cell, also on a rotated grid (gt[2] and gt[4] not 0).
+    dx, dy = math.hypot(gt[1], gt[4]), math.hypot(gt[2], gt[5])
     wkt = source.GetProjection()
     source = band = None
 

@@ -2,6 +2,7 @@
 """Streams for the basemap from a DEM, with NumPy only (no GRASS, no Processing)."""
 
 import ast
+import math
 import os
 import shutil
 import sys
@@ -343,6 +344,39 @@ class StreamSizeLimitTest(_Folder):
         off = bg.BasemapOptions(fetch_roads=False)
         with patch.object(streams, "MAX_STREAM_CELLS", 100):
             self.assertIsNotNone(bg.build_basemap(dem, off, folder=folder, confirm_large_streams=None))
+
+
+class RotatedDemTest(_Folder):
+    def lines_and_areas(self, z, geotransform):
+        path = write_dem(self.tmp, z, name=f"dem_{len(os.listdir(self.tmp))}.tif")
+        ds = gdal.Open(path, gdal.GA_Update)
+        ds.SetGeoTransform(geotransform)
+        ds = None
+        out = os.path.join(self.tmp, f"streams_{len(os.listdir(self.tmp))}.gpkg")
+        streams.extract_streams(path, out, threshold_ha=0.01, min_slope=0.0)
+        ds = ogr.Open(out)
+        areas = sorted(feature.GetField(streams.AREA_FIELD) for feature in ds.GetLayer(0))
+        ds = None
+        return read_lines(out), areas
+
+    def test_a_rotated_dem_keeps_the_cell_size(self):
+        z = valley()
+        rows = z.shape[0]
+        _, straight = self.lines_and_areas(z, (ORIGIN_X, 1.0, 0.0, ORIGIN_Y + rows, 0.0, -1.0))
+        angle = math.radians(60.0)
+        cos, sin = math.cos(angle), math.sin(angle)
+        lines, rotated = self.lines_and_areas(z, (ORIGIN_X, cos, sin, ORIGIN_Y + rows, sin, -cos))
+        self.assertTrue(straight)
+        self.assertEqual(len(rotated), len(straight))
+        for a, b in zip(rotated, straight):
+            self.assertAlmostEqual(a, b, places=4)
+        # The floor of the valley is the middle column, turned by 60 degrees.
+        x0, y0 = ORIGIN_X + 20.5 * cos + 0.5 * sin, ORIGIN_Y + rows + 20.5 * sin - 0.5 * cos
+        for x, y in lines[0]:
+            along = (x - x0) * sin - (y - y0) * cos  # distance down the column
+            across = (x - x0) * cos + (y - y0) * sin
+            self.assertAlmostEqual(across, 0.0, delta=0.01)
+            self.assertGreaterEqual(along, -0.01)
 
 
 class ReadmeTest(unittest.TestCase):
