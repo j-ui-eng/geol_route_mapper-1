@@ -445,18 +445,18 @@ def create_outcrop_layer(outcrops, stratum_path, crs, name, modeled=None):
     layer.setCrs(QgsCoordinateReferenceSystem(crs))
     features, worst = [], None
     surface = surface_elevations(stratum_path, outcrops) if modeled is None else modeled
-    for number, ((x, y, z, strike, dip), modeled) in enumerate(
+    for number, ((x, y, z, strike, dip), surface_z) in enumerate(
         zip(outcrops, surface), start=1
     ):
-        known = not np.isnan(modeled)
-        misfit = float(z - modeled) if known else None
+        known = not np.isnan(surface_z)
+        misfit = float(z - surface_z) if known else None
         if known:
             worst = abs(misfit) if worst is None else max(worst, abs(misfit))
         label = str(number)  # the numbers are in the hover text
         feature = QgsFeature(layer.fields())
         feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(x, y)))
         feature.setAttributes(
-            [number, z, strike, dip, float(modeled) if known else None, misfit, label]
+            [number, z, strike, dip, float(surface_z) if known else None, misfit, label]
         )
         features.append(feature)
     layer.dataProvider().addFeatures(features)
