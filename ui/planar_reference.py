@@ -81,9 +81,12 @@ class PlanarReferenceMixin:
         """
         replace = True
         if self._data_row_count() > 1:
-            replace = self._ask_replace("露頭テーブルに複数の行が入っています。試行の平面は、どう入れますか？") if policy == "ask" else False
-            if replace is None:
-                return False
+            if policy == "ask":
+                replace = self._ask_replace("露頭テーブルに複数の行が入っています。試行の平面は、どう入れますか？")
+                if replace is None:
+                    return False
+            else:
+                replace = False
         first, second = self._coord_texts(float(params["x0"]), float(params["y0"]), source_crs)
         cells = {
             0: first,

@@ -59,6 +59,9 @@ class TestDockLatLon(unittest.TestCase):
     def setUp(self):
         QgsProject.instance().clear()  # other tests leave Trial_* groups behind
         self.tmp = tempfile.mkdtemp()
+        # Registered first, so it runs last: the project lets go of the DEM before this.
+        # Other test modules borrow this setUp.
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         path = os.path.join(self.tmp, "dem.tif")
         ds = gdal.GetDriverByName("GTiff").Create(path, 100, 100, 1, gdal.GDT_Float32)
         ds.SetGeoTransform((-44000, 10, 0, 28500, 0, -10))
@@ -129,6 +132,20 @@ class TestDockLatLon(unittest.TestCase):
             del data["params"]["origin_latlon"]
             dock._apply_trial_data_to_ui(data)
             self.assertAlmostEqual(float(dock._cell(0, 0)), lat, places=6)
+
+
+class TestSharedSetUpCleanup(unittest.TestCase):
+    def test_the_folder_of_the_shared_set_up_is_removed(self):
+        class Borrower(unittest.TestCase):
+            setUp = TestDockLatLon.setUp
+
+            def runTest(self):
+                pass
+
+        borrower = Borrower()
+        result = borrower.run()
+        self.assertTrue(result.wasSuccessful(), result.errors)
+        self.assertFalse(os.path.exists(borrower.tmp))
 
 
 if __name__ == "__main__":
