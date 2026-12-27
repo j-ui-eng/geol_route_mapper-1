@@ -38,6 +38,38 @@ STREAM_MIN_SLOPE = 2.0  # degrees; flatter cells get no stream
 MIN_RUN_M = 20.0  # flat gaps and lone pieces shorter than this along a stream are evened out
 AREA_FIELD = "AREA_HA"
 
+# Memory. Measured before the routing was made lighter: 25 million cells peaked at about
+# 5.44 GB, 5.44e9 / 25e6 = about 218 bytes per cell. The lighter routing peaks at about
+# 40 % of the old one on the same DEMs (tracemalloc: 196-211 -> 71-83 bytes per cell),
+# so 218 x 0.4 = about 87, rounded up to 100 bytes per cell.
+BYTES_PER_CELL = 100
+MAX_STREAM_CELLS = 20_000_000  # about 2 GB; more asks first (panel) or is refused (API)
+
+
+def estimated_memory_gb(cells):
+    """Rough peak memory (GB) of a stream run over ``cells`` DEM cells."""
+    return cells * BYTES_PER_CELL / 1e9
+
+
+class StreamSizeError(ValueError):
+    """The DEM has more cells than ``MAX_STREAM_CELLS`` for a stream run."""
+
+    def __init__(self, cells, limit):
+        super().__init__(
+            f"沢を抽出するには DEM が大きすぎます（{cells:,} セル、上限 {limit:,} セル。"
+            f"必要なメモリの目安は約 {estimated_memory_gb(cells):.1f} GB）。"
+            "範囲を狭めるか、解像度の粗い DEM を使ってください。"
+        )
+        self.cells = cells
+        self.limit = limit
+
+
+def check_stream_size(cells):
+    """Raise ``StreamSizeError`` when ``cells`` is over ``MAX_STREAM_CELLS``."""
+    if cells > MAX_STREAM_CELLS:
+        raise StreamSizeError(cells, MAX_STREAM_CELLS)
+
+
 # Row and column steps of the eight neighbours.
 _STEPS = ((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1))
 
@@ -302,8 +334,12 @@ def extract_streams(
     threshold_ha=STREAM_THRESHOLD_HA,
     min_slope=STREAM_MIN_SLOPE,
     layer_name="streams",
+    allow_large=False,
 ):
     """Write the stream lines of a metre-based DEM into a new GeoPackage.
+
+    Only the DEM is looked at: a stream that comes in from outside it is cut at
+    its edge, and the water from outside is not counted.
 
     Args:
         dem_path (str): DEM in a projected CRS (metres).
@@ -312,12 +348,14 @@ def extract_streams(
             An area, so the network does not change with the cell size.
         min_slope (float): Cells flatter than this (degrees) get no stream; 0 keeps all.
         layer_name (str): Layer name in the GeoPackage.
+        allow_large (bool): Run even over ``MAX_STREAM_CELLS`` cells.
 
     Returns:
         int: Number of lines written (the file is made even when it is 0).
 
     Raises:
         ValueError: The threshold is not positive.
+        StreamSizeError: More than ``MAX_STREAM_CELLS`` cells without ``allow_large``.
         RuntimeError: The DEM cannot be read.
     """
     if not threshold_ha or threshold_ha <= 0:
@@ -325,6 +363,8 @@ def extract_streams(
     source = gdal.Open(dem_path)
     if source is None:
         raise RuntimeError(f"DEM を読めません: {dem_path}")
+    if not allow_large:
+        check_stream_size(source.RasterXSize * source.RasterYSize)
     band = source.GetRasterBand(1)
     z = band.ReadAsArray().astype(np.float64)
     nodata = band.GetNoDataValue()

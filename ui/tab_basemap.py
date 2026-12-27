@@ -14,6 +14,7 @@ from qgis.PyQt.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QGroupBox,
+    QMessageBox,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -33,7 +34,7 @@ from ..core.basemap_generator import (
     BasemapOptions,
     build_basemap,
 )
-from ..core.streams import STREAM_MIN_SLOPE, STREAM_THRESHOLD_HA
+from ..core.streams import MAX_STREAM_CELLS, STREAM_MIN_SLOPE, STREAM_THRESHOLD_HA, estimated_memory_gb
 from ..core.roads import LOCAL_ROAD_FILE_FILTER
 from ..core.dem import (
     add_below,
@@ -158,7 +159,9 @@ class BasemapTabMixin:
         self.bm_extract_streams = QCheckBox("沢を抽出する", param_box)
         self.bm_extract_streams.setChecked(False)
         self.bm_extract_streams.setToolTip(
-            "DEM の流れの集まり方から沢筋を引きます（GRASS は不要）。1 m DEM の広い範囲では数十秒かかることがあります。"
+            "DEM の流れの集まり方から沢筋を引きます（GRASS は不要）。1 m DEM の広い範囲では数十秒かかることがあります。\n"
+            "対象範囲の DEM だけで計算するため、沢は範囲の端で切れます（範囲の外から流れ込む水は数えません）。\n"
+            f"{MAX_STREAM_CELLS:,} セルを超える範囲はメモリを多く使うため、実行前に確認します。"
         )
         param_form.addRow(self.bm_extract_streams)
         self.bm_stream_threshold = QDoubleSpinBox(param_box)
@@ -294,6 +297,28 @@ class BasemapTabMixin:
             add_below(QgsProject.instance(), run.filled_dem, run.dem, visible=False)
             self.bm_dem_combo.setLayer(run.filled_dem)
 
+    def _confirm_large_streams(self, cells):
+        """Ask before streams over the cell limit; closing the box or the default stops."""
+        QApplication.restoreOverrideCursor()
+        try:
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Warning)
+            box.setWindowTitle("沢の抽出")
+            box.setText(
+                f"沢を抽出する範囲が大きく、メモリを多く使います（{cells:,} セル、"
+                f"目安は約 {estimated_memory_gb(cells):.1f} GB）。\n"
+                "メモリが足りないと QGIS が止まることがあります。範囲を狭めると軽くなります。\n\n"
+                "続けますか？"
+            )
+            go_on = box.addButton("続ける", QMessageBox.AcceptRole)
+            stop = box.addButton("やめる", QMessageBox.RejectRole)
+            box.setDefaultButton(stop)
+            box.setEscapeButton(stop)
+            box.exec_()
+            return box.clickedButton() is go_on
+        finally:
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+
     def _on_generate_basemap(self):
         dem = self.bm_dem_combo.currentLayer()
         if dem is None:
@@ -313,7 +338,16 @@ class BasemapTabMixin:
                 iface=self.iface,
                 folder=outputs_dir(default_trials_dir()),
                 extra_dems=self._extra_dems(),
+                confirm_large_streams=self._confirm_large_streams,
             )
+            if run is None:
+                notify_user(
+                    self.iface,
+                    "GeolRouteMapper",
+                    "ベースマップの生成をやめました。範囲を狭めるか、「沢を抽出する」を外してください。",
+                    level=Qgis.Info,
+                )
+                return
             result = run.result
             self._add_basemap_dems(run)
             notify_user(

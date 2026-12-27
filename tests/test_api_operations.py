@@ -189,6 +189,31 @@ class BasemapApiTest(ApiTestCase):
             self.api.generate_basemap(dem="TestDEM", streams=True, stream_threshold=0), "invalid_argument"
         )
 
+    def test_streams_on_a_large_dem_are_refused_unless_allowed(self):
+        from geol_route_mapper.core import streams as streams_module
+
+        self.assertIn("allow_large_streams", OPERATIONS["generate_basemap"]["args"])
+        self.assertTrue(any("too_many_cells" in e for e in OPERATIONS["generate_basemap"]["errors"]))
+        with no_dialogs(), patch.object(streams_module, "MAX_STREAM_CELLS", 100):
+            refused = self.assert_failed(
+                self.api.generate_basemap(
+                    dem="TestDEM", fetch_roads=False, aux_interval=0, streams=True, stream_min_slope=0,
+                ),
+                "too_many_cells",
+            )
+            self.assertEqual((refused["cells"], refused["limit"]), (400, 100))  # TestDEM is 20 x 20
+            self.assertIn("GB", refused["message"])
+            self.assertIn("allow_large_streams", refused["next_action"])
+            self.assertIsNone(self.project.layerTreeRoot().findGroup("Basemap"))
+            self.assert_ok(
+                self.api.generate_basemap(
+                    dem="TestDEM", fetch_roads=False, aux_interval=0, streams=True, stream_min_slope=0,
+                    allow_large_streams=True,
+                )
+            )
+            # Without streams the size does not matter.
+            self.assert_ok(self.api.generate_basemap(dem="TestDEM", fetch_roads=False, aux_interval=0, streams=False))
+
     def _roads_down(self):
         return contextlib.ExitStack()
 

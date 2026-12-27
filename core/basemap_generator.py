@@ -10,7 +10,7 @@ import shutil
 import tempfile
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from osgeo import gdal, ogr, osr
 from qgis.core import (
@@ -33,7 +33,13 @@ from .fonts import map_font
 from .dem import check_dem, fill_nodata, mosaic_dems, with_exact_range
 from .persistence import outputs_dir, persist_layers
 from .roads import fetch_osm_roads, set_credit
-from .streams import STREAM_MIN_SLOPE, STREAM_THRESHOLD_HA, extract_streams
+from .streams import (
+    STREAM_MIN_SLOPE,
+    STREAM_THRESHOLD_HA,
+    StreamSizeError,
+    check_stream_size,
+    extract_streams,
+)
 from .structure_modeler import clip_dem_to_extent
 from .trials import default_trials_dir
 from . import layer_select, trial_groups
@@ -326,7 +332,13 @@ def generate_contours(
     return layers
 
 
-def generate_streams(dem_layer, threshold_ha=STREAM_THRESHOLD_HA, min_slope=STREAM_MIN_SLOPE, output_path=None):
+def generate_streams(
+    dem_layer,
+    threshold_ha=STREAM_THRESHOLD_HA,
+    min_slope=STREAM_MIN_SLOPE,
+    output_path=None,
+    allow_large=False,
+):
     """Stream lines of a metre-based DEM as a styled ``Streams`` layer (None when there are none).
 
     Args:
@@ -334,13 +346,16 @@ def generate_streams(dem_layer, threshold_ha=STREAM_THRESHOLD_HA, min_slope=STRE
         threshold_ha (float): Smallest catchment area of a stream (ha).
         min_slope (float): Cells flatter than this (degrees) get no stream; 0 keeps all.
         output_path (str, optional): Output ``.gpkg``; temporary if omitted.
+        allow_large (bool): Run even over ``streams.MAX_STREAM_CELLS`` cells.
     """
     if output_path:
         out = output_path
         os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     else:
         out = os.path.join(tempfile.mkdtemp(prefix="geol_streams_"), "streams.gpkg")
-    count = extract_streams(dem_layer.source(), out, threshold_ha=threshold_ha, min_slope=min_slope)
+    count = extract_streams(
+        dem_layer.source(), out, threshold_ha=threshold_ha, min_slope=min_slope, allow_large=allow_large
+    )
     log_info(f"Streams: {count} lines (>= {threshold_ha:g} ha, >= {min_slope:g} deg)")
     if count == 0:
         if not output_path:
@@ -432,6 +447,7 @@ class BasemapOptions:
     streams: bool = False  # off: the basemap is the same as without the option
     stream_threshold: float = STREAM_THRESHOLD_HA  # catchment area (ha)
     stream_min_slope: float = STREAM_MIN_SLOPE  # degrees
+    stream_allow_large: bool = False  # streams over ``streams.MAX_STREAM_CELLS`` cells
 
 
 @dataclass
@@ -489,7 +505,10 @@ def generate_basemap(proj_dem, options, folder, iface=None, road_picker=None):
     streams = None
     if options.streams:
         streams = generate_streams(
-            proj_dem, threshold_ha=options.stream_threshold, min_slope=options.stream_min_slope
+            proj_dem,
+            threshold_ha=options.stream_threshold,
+            min_slope=options.stream_min_slope,
+            allow_large=options.stream_allow_large,
         )
         clock.lap("沢")
     roads = None
@@ -603,16 +622,24 @@ def build_basemap(
     iface=None,
     folder=None,
     extra_dems=None,
+    confirm_large_streams=None,
 ):
     """The whole basemap run, shared by the panel and the Python API.
 
     Order: check the DEM, fill NoData (if ``fill_distance``), project to metres,
     join the ``extra_dems`` layers to it (if any), cut to ``extent``
-    ``(QgsRectangle, authid)``, then ``generate_basemap``.
-    Never opens a dialog; ``road_picker`` is the only way a file is asked for.
+    ``(QgsRectangle, authid)``, check the size for the streams, then
+    ``generate_basemap``. Never opens a dialog; ``road_picker`` is the only way
+    a file is asked for, and ``confirm_large_streams(cells)`` (True: go on) the
+    only way to go on with streams over ``streams.MAX_STREAM_CELLS`` cells.
+
+    Returns:
+        BasemapRun, or None when ``confirm_large_streams`` said no (no layer is added).
 
     Raises:
         ValueError: The DEM cannot be used (Japanese message with the next step).
+        streams.StreamSizeError: Streams over the limit, without ``confirm_large_streams``
+            or ``options.stream_allow_large``.
     """
     check_dem(dem)
     folder = folder or outputs_dir(default_trials_dir())
@@ -628,6 +655,17 @@ def build_basemap(
         proj_dem = mosaic
     if extent is not None:
         proj_dem = clip_layer(proj_dem, extent)
+    if options.streams and not options.stream_allow_large:
+        # Before the contours, so that no basemap layer is made when the run stops here.
+        cells = proj_dem.width() * proj_dem.height()
+        try:
+            check_stream_size(cells)
+        except StreamSizeError:
+            if confirm_large_streams is None:
+                raise
+            if not confirm_large_streams(cells):
+                return None
+            options = replace(options, stream_allow_large=True)
     result = generate_basemap(proj_dem, options, folder, iface, road_picker)
     remember_basemap_extent(proj_dem)
     return BasemapRun(

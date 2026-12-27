@@ -8,7 +8,7 @@
 |---|---|---|---|
 | 1 | `check_dem(dem)` | layer name or id | CRS, size, NoData |
 | 2 | `set_dem(dem)` | | `get_state()` shows the DEM |
-| 3 | `generate_basemap(dem, ...)` | `contour_interval`, `index_interval`, `aux_interval`, `extra_dems`, `fetch_roads`, `road_source`, `streams`, `stream_threshold` (ha), `stream_min_slope` (deg) | a `Basemap` group with one layer per contour class (`Contours_50m`, `_10m`, `_1m`; the finest is hidden), and `Streams` when `streams=True` |
+| 3 | `generate_basemap(dem, ...)` | `contour_interval`, `index_interval`, `aux_interval`, `extra_dems`, `fetch_roads`, `road_source`, `streams`, `stream_threshold` (ha), `stream_min_slope` (deg), `allow_large_streams` | a `Basemap` group with one layer per contour class (`Contours_50m`, `_10m`, `_1m`; the finest is hidden), and `Streams` when `streams=True` |
 | 4 | `add_outcrop(x, y, ...)`, `update_outcrop(row, ...)`, `delete_outcrop(row)`, `list_outcrops()` | `crs`, `z` (from the DEM when omitted), `strike_deg`, `dip_deg`, `kind`, `label` | the `Outcrops` layer follows at once |
 | 4 | `import_outcrops(path=..., crs=..., dem=...)` | or `layer=`; `strike_field`, `dip_field`, `kind_field`, `label_field` | `imported`, `skipped` |
 | 5 | `set_stratigraphy(units, contacts)` | units are numbered from the youngest (`order` 0) | `get_stratigraphy()` |
@@ -45,5 +45,6 @@ print(result["ok"], result.get("imported"), result.get("skipped"))
 
 - **Declination**: west positive. Pass 0 (or leave the panel at 0) when the clinometer is already corrected. Grid convergence is corrected automatically.
 - **Print extent**: without `extent` the whole DEM is used. A large sheet count needs `allow_large=True`; ask the user first.
+- **Streams**: worked out inside the range only, so they stop at its edge. Over 20,000,000 cells (about 2 GB of memory) the call fails with `too_many_cells`; narrow `extent`, or ask the user before `allow_large_streams=True`.
 - **Paths**: give absolute paths. Each call runs inside QGIS, not in your shell's directory.
 - **Trials**: each model run adds a `Trial_NN_` group. `list_trials()` before `select_trial` or `reload_trial`.

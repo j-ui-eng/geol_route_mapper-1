@@ -240,6 +240,119 @@ class StreamPanelTest(unittest.TestCase):
             (options.streams, options.stream_threshold, options.stream_min_slope), (True, 12.5, 3.0)
         )
 
+    def test_the_tooltip_says_that_streams_stop_at_the_edge_of_the_range(self):
+        _, dock = self._dock()
+        tip = dock.bm_extract_streams.toolTip()
+        self.assertIn("範囲の端", tip)
+        self.assertIn("範囲の外から流れ込む水は数えません", tip)
+
+    def _large_run(self, click=None):
+        """Generate from the panel with streams on and a limit below the DEM (100 x 100 cells)."""
+        from geol_route_mapper.ui import tab_basemap
+        from ui_patch import patch_ui
+
+        _, dock = self._dock()
+        dock.bm_dem_combo.setLayer(self.dem)
+        dock.bm_fetch_roads.setChecked(False)
+        dock.bm_extract_streams.setChecked(True)
+        dock.bm_stream_threshold.setValue(0.1)
+        dock.bm_stream_min_slope.setValue(0.0)
+        boxes = []
+
+        def fake_exec(box):
+            boxes.append(box)
+            for button in box.buttons():
+                if button.text() == click:
+                    button.click()
+            return 0
+
+        messages = []
+        with patch.object(streams, "MAX_STREAM_CELLS", 100), patch.object(
+            tab_basemap.QMessageBox, "exec_", fake_exec  # a plain function: the box comes in as self
+        ), patch_ui("notify_user", lambda *a, **k: messages.append(a[2])):
+            dock._on_generate_basemap()
+        return boxes, messages
+
+    def test_a_large_range_asks_first_and_stops_by_default(self):
+        boxes, messages = self._large_run(click=None)  # closed without a choice
+        self.assertEqual(len(boxes), 1, messages)
+        box = boxes[0]
+        self.assertEqual({b.text() for b in box.buttons()}, {"続ける", "やめる"})
+        self.assertEqual(box.defaultButton().text(), "やめる")
+        self.assertIn("10,000 セル", box.text())
+        self.assertIn("GB", box.text())
+        self.assertIsNone(QgsProject.instance().layerTreeRoot().findGroup("Basemap"))
+        self.assertIn("やめました", messages[-1])
+
+    def test_a_large_range_is_made_when_the_person_goes_on(self):
+        boxes, messages = self._large_run(click="続ける")
+        self.assertEqual(len(boxes), 1, messages)
+        self.assertIn("生成しました", messages[-1])
+        self.assertTrue(QgsProject.instance().mapLayersByName("Streams"))
+
+
+class StreamSizeLimitTest(_Folder):
+    def test_the_limit_and_the_memory_estimate(self):
+        self.assertEqual(streams.MAX_STREAM_CELLS, 20_000_000)
+        self.assertAlmostEqual(
+            streams.estimated_memory_gb(25_000_000), 25_000_000 * streams.BYTES_PER_CELL / 1e9
+        )
+
+    def test_a_dem_over_the_limit_is_refused_with_the_reason(self):
+        dem = write_dem(self.tmp, valley())  # 60 x 41 = 2,460 cells
+        out = os.path.join(self.tmp, "s.gpkg")
+        with patch.object(streams, "MAX_STREAM_CELLS", 100):
+            with self.assertRaises(streams.StreamSizeError) as caught:
+                streams.extract_streams(dem, out, threshold_ha=0.01)
+            self.assertIsInstance(caught.exception, ValueError)
+            self.assertEqual(caught.exception.cells, 2460)
+            message = str(caught.exception)
+            for part in ("2,460 セル", "上限 100 セル", "GB", "範囲を狭める"):
+                self.assertIn(part, message)
+            self.assertFalse(os.path.exists(out))
+            self.assertGreater(streams.extract_streams(dem, out, threshold_ha=0.01, allow_large=True), 0)
+
+    def test_the_basemap_refuses_a_large_dem_before_anything_is_made(self):
+        dem = QgsRasterLayer(write_dem(self.tmp, valley()), "valley")
+        QgsProject.instance().clear()
+        options = bg.BasemapOptions(fetch_roads=False, streams=True, stream_threshold=0.01, stream_min_slope=0.0)
+        folder = os.path.join(self.tmp, "out")
+        with patch.object(streams, "MAX_STREAM_CELLS", 100), patch.object(bg, "generate_contours") as contours:
+            with self.assertRaises(streams.StreamSizeError):
+                bg.build_basemap(dem, options, folder=folder)
+        contours.assert_not_called()
+        self.assertIsNone(QgsProject.instance().layerTreeRoot().findGroup("Basemap"))
+
+    def test_the_basemap_asks_and_stops_or_goes_on(self):
+        dem = QgsRasterLayer(write_dem(self.tmp, valley()), "valley")
+        QgsProject.instance().clear()
+        options = bg.BasemapOptions(fetch_roads=False, streams=True, stream_threshold=0.01, stream_min_slope=0.0)
+        folder = os.path.join(self.tmp, "out")
+        asked = []
+        with patch.object(streams, "MAX_STREAM_CELLS", 100):
+            stopped = bg.build_basemap(
+                dem, options, folder=folder, confirm_large_streams=lambda cells: asked.append(cells) or False
+            )
+            self.assertIsNone(stopped)
+            self.assertIsNone(QgsProject.instance().layerTreeRoot().findGroup("Basemap"))
+            run = bg.build_basemap(dem, options, folder=folder, confirm_large_streams=lambda cells: True)
+        self.assertEqual(asked, [2460])
+        self.assertFalse(run.result.streams_missing)
+        self.assertTrue(QgsProject.instance().mapLayersByName("Streams"))
+        # Streams off: no limit and no question.
+        off = bg.BasemapOptions(fetch_roads=False)
+        with patch.object(streams, "MAX_STREAM_CELLS", 100):
+            self.assertIsNotNone(bg.build_basemap(dem, off, folder=folder, confirm_large_streams=None))
+
+
+class ReadmeTest(unittest.TestCase):
+    def test_both_readmes_say_that_streams_stop_at_the_edge_of_the_range(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "README.ja.md"), encoding="utf-8") as f:
+            self.assertIn("範囲の外から流れ込む水は数えません", f.read())
+        with open(os.path.join(root, "README.md"), encoding="utf-8") as f:
+            self.assertIn("water from outside the range is not counted", f.read())
+
 
 if __name__ == "__main__":
     unittest.main()

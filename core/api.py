@@ -59,6 +59,7 @@ from .outcrop_import import (
 )
 from .persistence import outputs_dir
 from .roads import credits_of, write_mbtiles_attribution
+from . import streams as streams_module
 from .trials import default_trials_dir, load_trial_json
 from .utils import log_error, working_crs
 
@@ -184,12 +185,19 @@ OPERATIONS = {
             "streams": _arg("bool | None", None, "沢を抽出する（パネルの初期値はオフ）"),
             "stream_threshold": _arg("float | None", None, "沢とする集水面積の下限", unit="ha", allowed="0.1..10000"),
             "stream_min_slope": _arg("float | None", None, "これより緩い所の沢を除く。0 で除かない", unit="deg", allowed="0..30"),
+            "allow_large_streams": _arg(
+                "bool", False, f"沢の範囲が {streams_module.MAX_STREAM_CELLS:,} セルを超えても抽出する（メモリを多く使う）"
+            ),
             "fill_nodata": _arg("bool", False, "生成の前に NoData を埋める"),
             "fill_distance": _arg("int | None", None, "NoData の最大検索距離", unit="px"),
             "extra_dems": _arg("[layer | id | name] | None", None, "入力 DEM につなげる DEM。None はパネルの「つなげる DEM」"),
         },
         "returns": "layers（id・name・crs・feature_count）、roads_missing、streams_missing、timing。extent=None は DEM 全体",
-        "errors": ["invalid_argument: 間隔・モード", "road_unavailable: on_road_error='error' で道路なし"],
+        "errors": [
+            "invalid_argument: 間隔・モード",
+            "road_unavailable: on_road_error='error' で道路なし",
+            f"too_many_cells: streams=True で範囲が {streams_module.MAX_STREAM_CELLS:,} セル超。cells・limit・memory_gb を返し、何も作らない",
+        ],
     },
     "list_outcrops": {"summary": "露頭テーブルの行を返す（x, y はモデル座標系）。", "args": {}, "returns": "outcrops（row・enabled・x・y・z・strike_deg・dip_deg・kind・label）、crs"},
     "add_outcrop": {
@@ -686,6 +694,7 @@ class GeolRouteMapperAPI:
         streams=None,
         stream_threshold=None,
         stream_min_slope=None,
+        allow_large_streams=False,
     ):
         dock = self._dock()
         if on_road_error not in ROAD_ERROR_MODES:
@@ -731,16 +740,28 @@ class GeolRouteMapperAPI:
             return ""
 
         joined = [self._find_layer(item, QgsRasterLayer) for item in extra_dems or []]
-        run = build_basemap(
-            layer,
-            dock._basemap_options(),
-            fill_distance=(fill_distance or FILL_DISTANCE_DEFAULT) if fill_nodata else None,
-            extent=target,
-            road_picker=road_picker,
-            iface=dock.iface,
-            folder=outputs_dir(default_trials_dir()),
-            extra_dems=joined or dock._extra_dems(),
-        )
+        options = dock._basemap_options()
+        options.stream_allow_large = bool(allow_large_streams)
+        try:
+            run = build_basemap(
+                layer,
+                options,
+                fill_distance=(fill_distance or FILL_DISTANCE_DEFAULT) if fill_nodata else None,
+                extent=target,
+                road_picker=road_picker,
+                iface=dock.iface,
+                folder=outputs_dir(default_trials_dir()),
+                extra_dems=joined or dock._extra_dems(),
+            )
+        except streams_module.StreamSizeError as exc:
+            raise ApiError(
+                "too_many_cells",
+                str(exc),
+                "extent で範囲を狭めるか、streams=False にするか、メモリに余裕があれば allow_large_streams=True で再実行してください。",
+                cells=exc.cells,
+                limit=exc.limit,
+                memory_gb=round(streams_module.estimated_memory_gb(exc.cells), 1),
+            ) from exc
         dock._add_basemap_dems(run)
         group = QgsProject.instance().layerTreeRoot().findGroup("Basemap")
         layers = [_layer_info(n.layer()) for n in group.findLayers() if n.layer()] if group else []
