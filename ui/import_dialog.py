@@ -21,7 +21,7 @@ ROLES = (
     ("elevation", "標高", FROM_DEM),
     ("strike", "走向（または日本式 1 列）", NONE_TEXT),
     ("dip", "傾斜", NONE_TEXT),
-    ("attitude", "走向傾斜 1 列（N30E 50W）", NONE_TEXT),
+    ("attitude", "走向傾斜 1 列（N30E 50W、走向が未指定なら使用）", NONE_TEXT),
     ("kind", "種別", NONE_TEXT),
     ("label", "区分", NONE_TEXT),
 )
@@ -85,9 +85,13 @@ class ImportDialog(QDialog):
         except Exception as exc:  # a half-chosen mapping is not an error to log
             self.outcrops, self.skipped, problem = [], [], str(exc)
         count = len(self.outcrops)
-        self.summary.setText(
-            problem or f"読み込む {count} 点、除外 {len(self.skipped)} 点。走向は右手則に変換した値です。"
-        )
+        if problem:
+            text = problem
+        elif count == 0:
+            text = f"読み込める点がありません（除外 {len(self.skipped)} 点）。列の割り当てを確認してください。"
+        else:
+            text = f"読み込む {count} 点、除外 {len(self.skipped)} 点。走向は右手則に変換した値です。"
+        self.summary.setText(text)
         self.table.setRowCount(min(count, PREVIEW_ROWS))
         for r, row in enumerate(self.outcrops[:PREVIEW_ROWS]):
             for c, value in enumerate(row[:5]):
@@ -95,4 +99,5 @@ class ImportDialog(QDialog):
                 self.table.setItem(r, c, QTableWidgetItem(text))
         self.reasons.clear()
         self.reasons.addItems(self.skipped[:50])
+        self.reasons.setVisible(bool(self.skipped))
         self.buttons.button(QDialogButtonBox.Ok).setEnabled(count > 0)
