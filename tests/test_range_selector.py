@@ -129,7 +129,7 @@ class TestRangeChoice(unittest.TestCase):
         self.assertEqual(self._items(dock.bm_range), ["調査範囲", "地図で指定", "今の表示範囲", "全体"])
         self.assertEqual(
             self._items(dock.ex_range),
-            ["調査範囲", "地図で指定", "今の表示範囲", "全体"],
+            ["調査範囲", "地図で指定", "今の表示範囲", "全体", "ベースマップと同じ"],
         )
         for selector in (dock.bm_range, dock.ex_range):
             self.assertEqual(selector.choice.currentText(), "調査範囲")  # the starting item
@@ -178,6 +178,10 @@ class TestRangeChoice(unittest.TestCase):
             choose(box, "調査範囲")  # no survey area chosen above the tabs
         told.assert_called_once()
         self.assertEqual(box.choice.currentText(), "今の表示範囲")
+        with patch_ui("notify_user") as told:
+            choose(box, "ベースマップと同じ")  # no basemap made in this project yet
+        told.assert_called_once()
+        self.assertEqual(box.choice.currentText(), "今の表示範囲")
 
     def test_a_range_set_elsewhere_shows_how_it_was_set(self):
         _, dock = self._dock()
@@ -217,9 +221,9 @@ class TestRangeChoice(unittest.TestCase):
 
     def test_every_item_has_a_fixed_key(self):
         _, dock = self._dock()
-        for box in dock._selectors():
+        for box, last in ((dock.bm_range, []), (dock.ex_range, ["basemap"])):
             keys = [box.choice.itemData(i) for i in range(box.choice.count())]
-            self.assertEqual(keys, ["area", "map", "canvas", "whole"])
+            self.assertEqual(keys, ["area", "map", "canvas", "whole"] + last)
         choose(dock.ex_range, "全体")
         self.assertEqual(dock.ex_range.shown_key, "whole")
 
