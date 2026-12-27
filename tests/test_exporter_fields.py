@@ -5,6 +5,7 @@ import os
 import sys
 import unittest
 import warnings
+from unittest.mock import MagicMock, patch
 
 _PLUGIN_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _PARENT_DIR = os.path.dirname(_PLUGIN_DIR)
@@ -80,6 +81,20 @@ class ExporterFieldTest(unittest.TestCase):
         self.assertIn("fill_color", names)
         self.assertIn("stroke_width", names)
         self.assertIn("stratum_name", names)
+
+    def test_an_unreadable_style_keeps_the_defaults_and_is_logged(self):
+        layer = MagicMock()
+        layer.name.return_value = "broken"
+        symbol = layer.renderer.return_value.symbol.return_value
+        for method in (symbol.color, symbol.width, symbol.opacity):
+            method.side_effect = RuntimeError("gone")
+        with patch.object(exporter, "log_info") as log:
+            attrs = exporter._extract_layer_style_attrs(layer)
+        self.assertEqual(attrs, ("#333333", "#14b8a6", 0.5, "broken", 1.0))
+        messages = [call.args[0] for call in log.call_args_list]
+        self.assertEqual(len(messages), 3)
+        for what, message in zip(("colour", "width", "opacity"), messages):
+            self.assertIn(f"default {what} for 'broken' (RuntimeError: gone)", message)
 
 
 if __name__ == "__main__":

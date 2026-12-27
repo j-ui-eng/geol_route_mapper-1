@@ -29,6 +29,11 @@ def _sanitize_filename(name):
     return cleaned or "layer"
 
 
+def _log_style_fallback(layer, what, exc):
+    """Say why an exported style value is the default and not the layer's own."""
+    log_info(f"Export: default {what} for '{layer.name()}' ({type(exc).__name__}: {exc})")
+
+
 def _extract_layer_style_attrs(layer, stratum_name=None):
     """Extract stroke color, fill color, stroke width, opacity and stratum name from a vector layer."""
     color_hex = "#333333"
@@ -59,18 +64,18 @@ def _extract_layer_style_attrs(layer, stratum_name=None):
                             width_val = float(sl.strokeWidth())
                 else:
                     color_hex = sym_color
-            except Exception:
-                pass
+            except Exception as exc:
+                _log_style_fallback(layer, "colour", exc)
             if not is_polygon:
                 try:
                     if hasattr(sym, "width"):
                         width_val = float(sym.width())
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _log_style_fallback(layer, "width", exc)
             try:
                 opacity_val = float(sym.opacity())
-            except Exception:
-                pass
+            except Exception as exc:
+                _log_style_fallback(layer, "opacity", exc)
 
     resolved_name = stratum_name if stratum_name is not None else layer.name()
     return str(color_hex), str(fill_hex), float(width_val), str(resolved_name), float(opacity_val)
