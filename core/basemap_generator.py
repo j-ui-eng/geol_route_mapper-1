@@ -455,6 +455,8 @@ class BasemapResult:
     roads_missing: bool = False
     timing: str = ""
     streams_missing: bool = False  # streams were asked for but none was found
+    streams_skipped: int = 0  # cells of a range too large for streams, when the person left them out
+    stream_limit: int = 0  # the cell limit at that time
 
 
 SCRATCH_PREFIXES = ("geol_contours_", "geol_streams_", "geol_roads_")
@@ -630,11 +632,13 @@ def build_basemap(
     join the ``extra_dems`` layers to it (if any), cut to ``extent``
     ``(QgsRectangle, authid)``, check the size for the streams, then
     ``generate_basemap``. Never opens a dialog; ``road_picker`` is the only way
-    a file is asked for, and ``confirm_large_streams(cells)`` (True: go on) the
-    only way to go on with streams over ``streams.MAX_STREAM_CELLS`` cells.
+    a file is asked for, and ``confirm_large_streams(cells)`` (True: make them,
+    False: leave out only the streams) the only way to go on with streams over
+    ``streams.MAX_STREAM_CELLS`` cells.
 
     Returns:
-        BasemapRun, or None when ``confirm_large_streams`` said no (no layer is added).
+        BasemapRun. When ``confirm_large_streams`` says no, the basemap is made
+        without the streams, and ``result.streams_skipped`` holds the cells.
 
     Raises:
         ValueError: The DEM cannot be used (Japanese message with the next step).
@@ -655,18 +659,23 @@ def build_basemap(
         proj_dem = mosaic
     if extent is not None:
         proj_dem = clip_layer(proj_dem, extent)
+    skipped = None
     if options.streams and not options.stream_allow_large:
         # Before the contours, so that no basemap layer is made when the run stops here.
         cells = proj_dem.width() * proj_dem.height()
         try:
             check_stream_size(cells)
-        except StreamSizeError:
+        except StreamSizeError as exc:
             if confirm_large_streams is None:
                 raise
-            if not confirm_large_streams(cells):
-                return None
-            options = replace(options, stream_allow_large=True)
+            if confirm_large_streams(cells):
+                options = replace(options, stream_allow_large=True)
+            else:
+                options = replace(options, streams=False)
+                skipped = exc
     result = generate_basemap(proj_dem, options, folder, iface, road_picker)
+    if skipped is not None:
+        result.streams_skipped, result.stream_limit = skipped.cells, skipped.limit
     remember_basemap_extent(proj_dem)
     return BasemapRun(
         result=result, dem=source, filled_dem=filled, proj_dem=proj_dem, mosaic_dem=mosaic

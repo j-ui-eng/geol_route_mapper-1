@@ -274,7 +274,7 @@ class StreamPanelTest(unittest.TestCase):
             dock._on_generate_basemap()
         return boxes, messages
 
-    def test_a_large_range_asks_first_and_stops_by_default(self):
+    def test_a_large_range_asks_first_and_skips_only_the_streams_by_default(self):
         boxes, messages = self._large_run(click=None)  # closed without a choice
         self.assertEqual(len(boxes), 1, messages)
         box = boxes[0]
@@ -282,8 +282,16 @@ class StreamPanelTest(unittest.TestCase):
         self.assertEqual(box.defaultButton().text(), "やめる")
         self.assertIn("10,000 セル", box.text())
         self.assertIn("GB", box.text())
-        self.assertIsNone(QgsProject.instance().layerTreeRoot().findGroup("Basemap"))
-        self.assertIn("やめました", messages[-1])
+        self.assertIn("沢だけ作らず", box.text())
+        # The rest of the basemap is made; only the streams are left out, and the person is told.
+        group = QgsProject.instance().layerTreeRoot().findGroup("Basemap")
+        self.assertIsNotNone(group)
+        names = [n.layer().name() for n in group.findLayers()]
+        self.assertTrue(any(name.startswith("Contours") for name in names), names)
+        self.assertNotIn("Streams", names)
+        self.assertIn("生成しました", messages[-1])
+        self.assertIn("範囲が大きいため沢は作りませんでした（約 1 万セル、上限 100 セル）", messages[-1])
+        self.assertNotIn("沢なし", messages[-1])
 
     def test_a_large_range_is_made_when_the_person_goes_on(self):
         boxes, messages = self._large_run(click="続ける")
@@ -331,13 +339,17 @@ class StreamSizeLimitTest(_Folder):
         folder = os.path.join(self.tmp, "out")
         asked = []
         with patch.object(streams, "MAX_STREAM_CELLS", 100):
-            stopped = bg.build_basemap(
+            skipped = bg.build_basemap(
                 dem, options, folder=folder, confirm_large_streams=lambda cells: asked.append(cells) or False
             )
-            self.assertIsNone(stopped)
-            self.assertIsNone(QgsProject.instance().layerTreeRoot().findGroup("Basemap"))
+            self.assertEqual((skipped.result.streams_skipped, skipped.result.stream_limit), (2460, 100))
+            self.assertFalse(skipped.result.streams_missing)
+            names = [n.layer().name() for n in QgsProject.instance().layerTreeRoot().findGroup("Basemap").findLayers()]
+            self.assertTrue(any(name.startswith("Contours") for name in names), names)
+            self.assertNotIn("Streams", names)
             run = bg.build_basemap(dem, options, folder=folder, confirm_large_streams=lambda cells: True)
         self.assertEqual(asked, [2460])
+        self.assertEqual(run.result.streams_skipped, 0)
         self.assertFalse(run.result.streams_missing)
         self.assertTrue(QgsProject.instance().mapLayersByName("Streams"))
         # Streams off: no limit and no question.
@@ -383,9 +395,13 @@ class ReadmeTest(unittest.TestCase):
     def test_both_readmes_say_that_streams_stop_at_the_edge_of_the_range(self):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with open(os.path.join(root, "README.ja.md"), encoding="utf-8") as f:
-            self.assertIn("範囲の外から流れ込む水は数えません", f.read())
+            text = f.read()
+        self.assertIn("範囲の外から流れ込む水は数えません", text)
+        self.assertIn("沢だけ作らずに続けます", text)
         with open(os.path.join(root, "README.md"), encoding="utf-8") as f:
-            self.assertIn("water from outside the range is not counted", f.read())
+            text = f.read()
+        self.assertIn("water from outside the range is not counted", text)
+        self.assertIn("leaves out only the streams", text)
 
 
 if __name__ == "__main__":

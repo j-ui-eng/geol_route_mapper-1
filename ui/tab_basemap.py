@@ -51,6 +51,13 @@ from ..core.utils import (
 from .common import _shrinkable, colour_button
 
 
+def _cells_text(cells, rough=True):
+    """``3,200 万セル``-style counts: in units of 10,000 from 10,000 cells up (exact unless ``rough``)."""
+    if cells >= 10000:
+        return f"{cells / 10000:,.0f} 万セル" if rough or cells % 10000 == 0 else f"{cells:,} セル"
+    return f"{cells:,} セル"
+
+
 class BasemapTabMixin:
     # ------------------------------------------------------------------
     # Tab 1: Basemap Generation
@@ -298,7 +305,7 @@ class BasemapTabMixin:
             self.bm_dem_combo.setLayer(run.filled_dem)
 
     def _confirm_large_streams(self, cells):
-        """Ask before streams over the cell limit; closing the box or the default stops."""
+        """Ask before streams over the cell limit; closing the box or the default leaves out only the streams."""
         QApplication.restoreOverrideCursor()
         try:
             box = QMessageBox(self)
@@ -307,8 +314,9 @@ class BasemapTabMixin:
             box.setText(
                 f"沢を抽出する範囲が大きく、メモリを多く使います（{cells:,} セル、"
                 f"目安は約 {estimated_memory_gb(cells):.1f} GB）。\n"
-                "メモリが足りないと QGIS が止まることがあります。範囲を狭めると軽くなります。\n\n"
-                "続けますか？"
+                "メモリが足りないと QGIS が止まることがあります。範囲を狭めると軽くなります。\n"
+                "「やめる」を選ぶと、沢だけ作らずにベースマップを作ります。\n\n"
+                "沢の抽出を続けますか？"
             )
             go_on = box.addButton("続ける", QMessageBox.AcceptRole)
             stop = box.addButton("やめる", QMessageBox.RejectRole)
@@ -340,14 +348,6 @@ class BasemapTabMixin:
                 extra_dems=self._extra_dems(),
                 confirm_large_streams=self._confirm_large_streams,
             )
-            if run is None:
-                notify_user(
-                    self.iface,
-                    "GeolRouteMapper",
-                    "ベースマップの生成をやめました。範囲を狭めるか、「沢を抽出する」を外してください。",
-                    level=Qgis.Info,
-                )
-                return
             result = run.result
             self._add_basemap_dems(run)
             notify_user(
@@ -357,6 +357,12 @@ class BasemapTabMixin:
                 + ("（道路なし）" if result.roads_missing else "")
                 + ("（沢なし: 集水面積閾値か傾斜閾値を下げてください）" if result.streams_missing else "")
                 + f"（{result.timing}）"
+                + (
+                    f"範囲が大きいため沢は作りませんでした（約 {_cells_text(result.streams_skipped)}、"
+                    f"上限 {_cells_text(result.stream_limit, rough=False)}）。範囲を狭めると作れます。"
+                    if result.streams_skipped
+                    else ""
+                )
                 + self._unsaved_note(),
                 level=Qgis.Success,
                 duration=10,
