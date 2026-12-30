@@ -49,6 +49,9 @@ SAVED_WIDGETS = (
     "bm_fetch_roads",
     "st_contour_colour",
     "st_boundary_colour",
+    "bm_extract_streams",
+    "bm_stream_threshold",
+    "bm_stream_min_slope",
 )
 # Saved elsewhere in the state; listed so that a new project starts clean.
 RESET_WIDGETS = (

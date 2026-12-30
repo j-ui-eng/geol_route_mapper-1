@@ -14,6 +14,7 @@ from qgis.PyQt.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QGroupBox,
+    QMessageBox,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -33,6 +34,7 @@ from ..core.basemap_generator import (
     BasemapOptions,
     build_basemap,
 )
+from ..core.streams import MAX_STREAM_CELLS, STREAM_MIN_SLOPE, STREAM_THRESHOLD_HA, estimated_memory_gb
 from ..core.roads import LOCAL_ROAD_FILE_FILTER
 from ..core.dem import (
     add_below,
@@ -47,6 +49,13 @@ from ..core.utils import (
     notify_user,
 )
 from .common import _shrinkable, colour_button
+
+
+def _cells_text(cells, rough=True):
+    """``3,200 万セル``-style counts: in units of 10,000 from 10,000 cells up (exact unless ``rough``)."""
+    if cells >= 10000:
+        return f"{cells / 10000:,.0f} 万セル" if rough or cells % 10000 == 0 else f"{cells:,} セル"
+    return f"{cells:,} セル"
 
 
 class BasemapTabMixin:
@@ -154,6 +163,39 @@ class BasemapTabMixin:
         self.bm_label_mode.setToolTip("等高線に標高の数字を一定間隔で表示します。")
         param_form.addRow("標高ラベル:", self.bm_label_mode)
 
+        self.bm_extract_streams = QCheckBox("沢を抽出する", param_box)
+        self.bm_extract_streams.setChecked(False)
+        self.bm_extract_streams.setToolTip(
+            "DEM の流れの集まり方から沢筋を引きます（GRASS は不要）。1 m DEM の広い範囲では数十秒かかることがあります。\n"
+            "対象範囲の DEM だけで計算するため、沢は範囲の端で切れます（範囲の外から流れ込む水は数えません）。\n"
+            f"{MAX_STREAM_CELLS:,} セルを超える範囲はメモリを多く使うため、実行前に確認します。"
+        )
+        param_form.addRow(self.bm_extract_streams)
+        self.bm_stream_threshold = QDoubleSpinBox(param_box)
+        self.bm_stream_threshold.setRange(0.1, 10000.0)
+        self.bm_stream_threshold.setDecimals(1)
+        self.bm_stream_threshold.setSingleStep(1.0)
+        self.bm_stream_threshold.setValue(STREAM_THRESHOLD_HA)
+        self.bm_stream_threshold.setSuffix(" ha")
+        self.bm_stream_threshold.setToolTip(
+            "この集水面積（1 ha = 10,000 m²）以上の谷を沢として抽出します。小さくすると細かい沢まで出ます。"
+        )
+        param_form.addRow("集水面積閾値 (沢):", self.bm_stream_threshold)
+        self.bm_stream_min_slope = QDoubleSpinBox(param_box)
+        self.bm_stream_min_slope.setRange(0.0, 30.0)
+        self.bm_stream_min_slope.setDecimals(1)
+        self.bm_stream_min_slope.setSingleStep(0.5)
+        self.bm_stream_min_slope.setValue(STREAM_MIN_SLOPE)
+        self.bm_stream_min_slope.setSuffix(" °")
+        self.bm_stream_min_slope.setToolTip(
+            "この傾斜より緩い場所（平野部）の沢筋を除外します。0 で無効。\n"
+            "平野に沢が出る場合は上げ、山の沢が途切れる場合は下げます。"
+        )
+        param_form.addRow("平地除外の傾斜閾値 (沢):", self.bm_stream_min_slope)
+        for widget in (self.bm_stream_threshold, self.bm_stream_min_slope):
+            widget.setEnabled(False)
+            self.bm_extract_streams.toggled.connect(widget.setEnabled)
+
         vbox.addWidget(param_box)
 
         vbox.addStretch(1)
@@ -249,6 +291,9 @@ class BasemapTabMixin:
             contour_colour=self.bm_contour_colour.color().name().upper(),
             fetch_roads=self.bm_fetch_roads.isChecked(),
             prefer_gsi=self.bm_road_source.currentData() == "gsi",
+            streams=self.bm_extract_streams.isChecked(),
+            stream_threshold=self.bm_stream_threshold.value(),
+            stream_min_slope=self.bm_stream_min_slope.value(),
         )
 
     def _add_basemap_dems(self, run):
@@ -258,6 +303,29 @@ class BasemapTabMixin:
         if run.filled_dem is not None:
             add_below(QgsProject.instance(), run.filled_dem, run.dem, visible=False)
             self.bm_dem_combo.setLayer(run.filled_dem)
+
+    def _confirm_large_streams(self, cells):
+        """Ask before streams over the cell limit; closing the box or the default leaves out only the streams."""
+        QApplication.restoreOverrideCursor()
+        try:
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Warning)
+            box.setWindowTitle("沢の抽出")
+            box.setText(
+                f"沢を抽出する範囲が大きく、メモリを多く使います（{cells:,} セル、"
+                f"目安は約 {estimated_memory_gb(cells):.1f} GB）。\n"
+                "メモリが足りないと QGIS が止まることがあります。範囲を狭めると軽くなります。\n"
+                "「やめる」を選ぶと、沢だけ作らずにベースマップを作ります。\n\n"
+                "沢の抽出を続けますか？"
+            )
+            go_on = box.addButton("続ける", QMessageBox.AcceptRole)
+            stop = box.addButton("やめる", QMessageBox.RejectRole)
+            box.setDefaultButton(stop)
+            box.setEscapeButton(stop)
+            box.exec_()
+            return box.clickedButton() is go_on
+        finally:
+            QApplication.setOverrideCursor(Qt.WaitCursor)
 
     def _on_generate_basemap(self):
         dem = self.bm_dem_combo.currentLayer()
@@ -278,6 +346,7 @@ class BasemapTabMixin:
                 iface=self.iface,
                 folder=outputs_dir(default_trials_dir()),
                 extra_dems=self._extra_dems(),
+                confirm_large_streams=self._confirm_large_streams,
             )
             result = run.result
             self._add_basemap_dems(run)
@@ -286,7 +355,14 @@ class BasemapTabMixin:
                 "GeolRouteMapper",
                 "ベースマップを生成しました。"
                 + ("（道路なし）" if result.roads_missing else "")
+                + ("（沢なし: 集水面積閾値か傾斜閾値を下げてください）" if result.streams_missing else "")
                 + f"（{result.timing}）"
+                + (
+                    f"範囲が大きいため沢は作りませんでした（約 {_cells_text(result.streams_skipped)}、"
+                    f"上限 {_cells_text(result.stream_limit, rough=False)}）。範囲を狭めると作れます。"
+                    if result.streams_skipped
+                    else ""
+                )
                 + self._unsaved_note(),
                 level=Qgis.Success,
                 duration=10,

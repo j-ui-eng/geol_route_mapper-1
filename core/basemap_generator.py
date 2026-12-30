@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Basemap generation from a DEM: contours, and the roads from ``roads.py``.
+"""Basemap generation from a DEM: contours, streams (``streams.py``), and the roads from ``roads.py``.
 
 The style is pale grey, for a black-and-white print that is written on by hand.
 """
@@ -10,7 +10,7 @@ import shutil
 import tempfile
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from osgeo import gdal, ogr, osr
 from qgis.core import (
@@ -33,6 +33,13 @@ from .fonts import map_font
 from .dem import check_dem, fill_nodata, mosaic_dems, with_exact_range
 from .persistence import outputs_dir, persist_layers
 from .roads import fetch_osm_roads, set_credit
+from .streams import (
+    STREAM_MIN_SLOPE,
+    STREAM_THRESHOLD_HA,
+    StreamSizeError,
+    check_stream_size,
+    extract_streams,
+)
 from .structure_modeler import clip_dem_to_extent
 from .trials import default_trials_dir
 from . import layer_select, trial_groups
@@ -52,6 +59,8 @@ INDEX_COLOUR, INDEX_WIDTH = "#666666", 0.30
 MAIN_COLOUR, MAIN_WIDTH = "#999999", 0.18
 AUX_COLOUR, AUX_WIDTH = "#ADADAD", 0.08  # dark enough to survive a black-and-white print
 LABEL_COLOUR = "#555555"
+STREAM_COLOUR, STREAM_WIDTH = "#3FA9E0", 0.25  # light blue: told apart from contours and roads
+STREAM_LAYER_NAME = "Streams"
 
 # Each class of contour is a layer of its own, so it can be switched and restyled by hand.
 ROLE_PROPERTY = "grm/contour_role"
@@ -323,10 +332,49 @@ def generate_contours(
     return layers
 
 
-def create_basemap_groups(contour_layers, road_layer=None, project=None):
+def generate_streams(
+    dem_layer,
+    threshold_ha=STREAM_THRESHOLD_HA,
+    min_slope=STREAM_MIN_SLOPE,
+    output_path=None,
+    allow_large=False,
+):
+    """Stream lines of a metre-based DEM as a styled ``Streams`` layer (None when there are none).
+
+    Args:
+        dem_layer (QgsRasterLayer): Projected DEM layer.
+        threshold_ha (float): Smallest catchment area of a stream (ha).
+        min_slope (float): Cells flatter than this (degrees) get no stream; 0 keeps all.
+        output_path (str, optional): Output ``.gpkg``; temporary if omitted.
+        allow_large (bool): Run even over ``streams.MAX_STREAM_CELLS`` cells.
+    """
+    if output_path:
+        out = output_path
+        os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    else:
+        out = os.path.join(tempfile.mkdtemp(prefix="geol_streams_"), "streams.gpkg")
+    count = extract_streams(
+        dem_layer.source(), out, threshold_ha=threshold_ha, min_slope=min_slope, allow_large=allow_large
+    )
+    log_info(f"Streams: {count} lines (>= {threshold_ha:g} ha, >= {min_slope:g} deg)")
+    if count == 0:
+        if not output_path:
+            _remove_folders({os.path.dirname(out)})
+        return None
+    layer = QgsVectorLayer(f"{out}|layername=streams", STREAM_LAYER_NAME, "ogr")
+    if not layer.isValid():
+        raise RuntimeError(f"沢のレイヤを読み込めません: {out}")
+    symbol = QgsLineSymbol.createSimple(
+        {"color": STREAM_COLOUR, "width": f"{STREAM_WIDTH:.2f}", "line_style": "solid"}
+    )
+    layer.setRenderer(QgsSingleSymbolRenderer(symbol))
+    return layer
+
+
+def create_basemap_groups(contour_layers, road_layer=None, project=None, stream_layer=None):
     """Register the layers in one 'Basemap' group at the top of the layer tree.
 
-    Top to bottom: roads, index, main and auxiliary contours; the auxiliary ones
+    Top to bottom: roads, streams, index, main and auxiliary contours; the auxiliary ones
     start switched off (print layouts add them). A previous basemap (including the older
     two-group layout) is replaced, and its layers are removed from the project so
     that none stay behind unseen. The group goes below trials and imported
@@ -351,7 +399,7 @@ def create_basemap_groups(contour_layers, road_layer=None, project=None):
     group = trial_groups.add_basemap_group(root)
     if road_layer is not None:
         set_credit(road_layer)
-    for layer in (road_layer, *contour_layers):
+    for layer in (road_layer, stream_layer, *contour_layers):
         if layer is not None and layer.isValid():
             proj.addMapLayer(layer, False)
             node = group.addLayer(layer)
@@ -396,15 +444,22 @@ class BasemapOptions:
     contour_colour: str = DEFAULT_CONTOUR_COLOUR
     fetch_roads: bool = True
     prefer_gsi: bool = True
+    streams: bool = False  # off: the basemap is the same as without the option
+    stream_threshold: float = STREAM_THRESHOLD_HA  # catchment area (ha)
+    stream_min_slope: float = STREAM_MIN_SLOPE  # degrees
+    stream_allow_large: bool = False  # streams over ``streams.MAX_STREAM_CELLS`` cells
 
 
 @dataclass
 class BasemapResult:
     roads_missing: bool = False
     timing: str = ""
+    streams_missing: bool = False  # streams were asked for but none was found
+    streams_skipped: int = 0  # cells of a range too large for streams, when the person left them out
+    stream_limit: int = 0  # the cell limit at that time
 
 
-SCRATCH_PREFIXES = ("geol_contours_", "geol_roads_")
+SCRATCH_PREFIXES = ("geol_contours_", "geol_streams_", "geol_roads_")
 
 
 def _scratch_folders(layers):
@@ -449,6 +504,15 @@ def generate_basemap(proj_dem, options, folder, iface=None, road_picker=None):
         colour=options.contour_colour,
     )
     clock.lap("等高線")
+    streams = None
+    if options.streams:
+        streams = generate_streams(
+            proj_dem,
+            threshold_ha=options.stream_threshold,
+            min_slope=options.stream_min_slope,
+            allow_large=options.stream_allow_large,
+        )
+        clock.lap("沢")
     roads = None
     if options.fetch_roads:
         roads = fetch_osm_roads(
@@ -460,19 +524,21 @@ def generate_basemap(proj_dem, options, folder, iface=None, road_picker=None):
             prefer_gsi=options.prefer_gsi,
         )
     clock.lap("道路")
-    made = [*contours, roads]
+    made = [*contours, streams, roads]
     scratch = _scratch_folders(made)
     saved = {layer.name(): layer for layer in persist_layers(made, folder, "basemap")}
     contours = [saved[layer.name()] for layer in contours]
     roads = None if roads is None else saved.get(roads.name())
+    streams = None if streams is None else saved.get(streams.name())
     made = None  # let go of the scratch files before their folders are removed
     _remove_folders(scratch)
-    create_basemap_groups(contours, road_layer=roads)
+    create_basemap_groups(contours, road_layer=roads, stream_layer=streams)
     clock.lap("保存と表示")
     log_info(f"Basemap timing: {clock.text()}")
     return BasemapResult(
         roads_missing=options.fetch_roads and roads is None,
         timing=clock.text(),
+        streams_missing=options.streams and streams is None,
     )
 
 
@@ -558,16 +624,26 @@ def build_basemap(
     iface=None,
     folder=None,
     extra_dems=None,
+    confirm_large_streams=None,
 ):
     """The whole basemap run, shared by the panel and the Python API.
 
     Order: check the DEM, fill NoData (if ``fill_distance``), project to metres,
     join the ``extra_dems`` layers to it (if any), cut to ``extent``
-    ``(QgsRectangle, authid)``, then ``generate_basemap``.
-    Never opens a dialog; ``road_picker`` is the only way a file is asked for.
+    ``(QgsRectangle, authid)``, check the size for the streams, then
+    ``generate_basemap``. Never opens a dialog; ``road_picker`` is the only way
+    a file is asked for, and ``confirm_large_streams(cells)`` (True: make them,
+    False: leave out only the streams) the only way to go on with streams over
+    ``streams.MAX_STREAM_CELLS`` cells.
+
+    Returns:
+        BasemapRun. When ``confirm_large_streams`` says no, the basemap is made
+        without the streams, and ``result.streams_skipped`` holds the cells.
 
     Raises:
         ValueError: The DEM cannot be used (Japanese message with the next step).
+        streams.StreamSizeError: Streams over the limit, without ``confirm_large_streams``
+            or ``options.stream_allow_large``.
     """
     check_dem(dem)
     folder = folder or outputs_dir(default_trials_dir())
@@ -583,7 +659,23 @@ def build_basemap(
         proj_dem = mosaic
     if extent is not None:
         proj_dem = clip_layer(proj_dem, extent)
+    skipped = None
+    if options.streams and not options.stream_allow_large:
+        # Before the contours, so that no basemap layer is made when the run stops here.
+        cells = proj_dem.width() * proj_dem.height()
+        try:
+            check_stream_size(cells)
+        except StreamSizeError as exc:
+            if confirm_large_streams is None:
+                raise
+            if confirm_large_streams(cells):
+                options = replace(options, stream_allow_large=True)
+            else:
+                options = replace(options, streams=False)
+                skipped = exc
     result = generate_basemap(proj_dem, options, folder, iface, road_picker)
+    if skipped is not None:
+        result.streams_skipped, result.stream_limit = skipped.cells, skipped.limit
     remember_basemap_extent(proj_dem)
     return BasemapRun(
         result=result, dem=source, filled_dem=filled, proj_dem=proj_dem, mosaic_dem=mosaic
