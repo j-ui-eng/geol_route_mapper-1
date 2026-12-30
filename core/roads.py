@@ -395,6 +395,76 @@ def _gsi_substitute(dem_layer, timeout, iface):
     return layer
 
 
+def _prepare_overpass_request(dem_layer, timeout, iface):
+    """Return ``(bbox, area_km2, effective_timeout, query)``; warns when the DEM is large."""
+    wgs84 = QgsCoordinateReferenceSystem("EPSG:4326")
+    xform = QgsCoordinateTransform(dem_layer.crs(), wgs84, QgsProject.instance())
+    bbox = xform.transformBoundingBox(dem_layer.extent())
+
+    area_km2 = _bbox_area_km2(bbox)
+    if area_km2 > MAX_RECOMMENDED_AREA_KM2:
+        notify_user(
+            iface,
+            "GeolRouteMapper",
+            f"DEM の範囲が約 {area_km2:.0f} km² と広く、OSM 道路の取得に時間がかかるか失敗する可能性があります。",
+            level=Qgis.Warning,
+            duration=8,
+        )
+    effective_timeout = compute_overpass_timeout(area_km2, timeout)
+
+    query = (
+        f"[out:json][timeout:{effective_timeout}];"
+        f'(way["highway"]({bbox.yMinimum():.6f},{bbox.xMinimum():.6f},'
+        f"{bbox.yMaximum():.6f},{bbox.xMaximum():.6f}););"
+        "out body;>;out skel qt;"
+    )
+    return bbox, area_km2, effective_timeout, query
+
+
+def _fetch_overpass_layer(work_dir, effective_timeout, bbox, area_km2, query):
+    """Query Overpass, write GeoJSON into ``work_dir``, and return the loaded layer."""
+    road_geojson_path = os.path.join(work_dir, "osm_roads.geojson")
+    log_info(
+        f"Querying Overpass API for roads in bbox {bbox.toString(4)} "
+        f"(area {area_km2:.1f} km2, timeout {effective_timeout} s)"
+    )
+    payload = _query_overpass(query, effective_timeout)
+    geojson = _overpass_json_to_geojson(payload)
+    with open(road_geojson_path, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(geojson, f, ensure_ascii=False)
+    return QgsVectorLayer(road_geojson_path, "Roads_OSM", "ogr")
+
+
+def _fallback_road_layer(
+    dem_layer, work_dir, effective_timeout, gsi_fallback, fallback_file_picker, iface, exc
+):
+    """Try GSI (if enabled), then prompt for a local road file after Overpass fails."""
+    road_layer = _gsi_substitute(dem_layer, effective_timeout, iface) if gsi_fallback else None
+    if road_layer is not None:
+        return road_layer
+
+    notify_user(
+        iface,
+        "GeolRouteMapper",
+        f"Overpass API取得に失敗しました（{exc}）。ローカルの道路ベクタファイル"
+        f"（{LOCAL_ROAD_FORMATS_TEXT}）を選択してください。",
+        level=Qgis.Warning,
+        duration=10,
+    )
+    local_path = fallback_file_picker() if fallback_file_picker is not None else ""
+    if local_path:
+        return _prepare_local_roads(local_path, dem_layer, work_dir, iface)
+
+    notify_user(
+        iface,
+        "GeolRouteMapper",
+        "道路ファイルが選択されなかったため、道路なしでベースマップを生成します。",
+        level=Qgis.Info,
+        duration=6,
+    )
+    return None
+
+
 def fetch_osm_roads(
     dem_layer,
     timeout=15,
@@ -430,65 +500,17 @@ def fetch_osm_roads(
 
     work_dir = output_dir or tempfile.mkdtemp(prefix="geol_roads_")
     os.makedirs(work_dir, exist_ok=True)
-    road_geojson_path = os.path.join(work_dir, "osm_roads.geojson")
+    bbox, area_km2, effective_timeout, query = _prepare_overpass_request(dem_layer, timeout, iface)
 
-    wgs84 = QgsCoordinateReferenceSystem("EPSG:4326")
-    xform = QgsCoordinateTransform(dem_layer.crs(), wgs84, QgsProject.instance())
-    bbox = xform.transformBoundingBox(dem_layer.extent())
-
-    area_km2 = _bbox_area_km2(bbox)
-    if area_km2 > MAX_RECOMMENDED_AREA_KM2:
-        notify_user(
-            iface,
-            "GeolRouteMapper",
-            f"DEM の範囲が約 {area_km2:.0f} km² と広く、OSM 道路の取得に時間がかかるか失敗する可能性があります。",
-            level=Qgis.Warning,
-            duration=8,
-        )
-    effective_timeout = compute_overpass_timeout(area_km2, timeout)
-
-    query = (
-        f"[out:json][timeout:{effective_timeout}];"
-        f'(way["highway"]({bbox.yMinimum():.6f},{bbox.xMinimum():.6f},'
-        f"{bbox.yMaximum():.6f},{bbox.xMaximum():.6f}););"
-        "out body;>;out skel qt;"
-    )
-
-    road_layer = None
     try:
-        log_info(
-            f"Querying Overpass API for roads in bbox {bbox.toString(4)} "
-            f"(area {area_km2:.1f} km2, timeout {effective_timeout} s)"
+        road_layer = _fetch_overpass_layer(
+            work_dir, effective_timeout, bbox, area_km2, query
         )
-        payload = _query_overpass(query, effective_timeout)
-        geojson = _overpass_json_to_geojson(payload)
-        with open(road_geojson_path, "w", encoding="utf-8", newline="\n") as f:
-            json.dump(geojson, f, ensure_ascii=False)
-        road_layer = QgsVectorLayer(road_geojson_path, "Roads_OSM", "ogr")
     except (OverpassError, ValueError, KeyError) as exc:
         log_error("Overpass API request failed", exc)
-        road_layer = _gsi_substitute(dem_layer, effective_timeout, iface) if gsi_fallback else None
-        if road_layer is None:
-            notify_user(
-                iface,
-                "GeolRouteMapper",
-                f"Overpass API取得に失敗しました（{exc}）。ローカルの道路ベクタファイル"
-                f"（{LOCAL_ROAD_FORMATS_TEXT}）を選択してください。",
-                level=Qgis.Warning,
-                duration=10,
-            )
-            local_path = fallback_file_picker() if fallback_file_picker is not None else ""
-            if local_path:
-                road_layer = _prepare_local_roads(local_path, dem_layer, work_dir, iface)
-            else:
-                notify_user(
-                    iface,
-                    "GeolRouteMapper",
-                    "道路ファイルが選択されなかったため、道路なしでベースマップを生成します。",
-                    level=Qgis.Info,
-                    duration=6,
-                )
-                return None
+        road_layer = _fallback_road_layer(
+            dem_layer, work_dir, effective_timeout, gsi_fallback, fallback_file_picker, iface, exc
+        )
 
     if road_layer is None:
         return None

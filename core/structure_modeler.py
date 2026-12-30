@@ -250,6 +250,31 @@ def compute_delta_z_raster(dem_path, stratum_path, output_delta_path):
     return output_delta_path
 
 
+def _run_gdal_contour(input_path, output_path, interval, field_name, extra=""):
+    """Run ``gdal:contour`` via a temporary exact-range VRT and return its output path."""
+    vrt = with_exact_range(input_path)
+    try:
+        res = processing.run(
+            "gdal:contour",
+            {
+                "INPUT": vrt,
+                "BAND": 1,
+                "INTERVAL": float(interval),
+                "FIELD_NAME": field_name,
+                "CREATE_3D": False,
+                "IGNORE_NODATA": False,
+                "NODATA": None,
+                "OFFSET": 0.0,
+                "EXTRA": extra,
+                "OPTIONS": "",
+                "OUTPUT": output_path,
+            },
+        )
+        return res["OUTPUT"]
+    finally:
+        shutil.rmtree(os.path.dirname(vrt), ignore_errors=True)
+
+
 def extract_stratum_contours_and_boundary(
     dem_path,
     stratum_path,
@@ -282,62 +307,22 @@ def extract_stratum_contours_and_boundary(
 
     compute_delta_z_raster(dem_path, stratum_path, delta_z_path)
 
-    exact_inputs = []  # temporary VRTs, only inputs of the two runs below
-
-    def exact(path):
-        vrt = with_exact_range(path)
-        exact_inputs.append(os.path.dirname(vrt))
-        return vrt
-
     try:
-        sc_res = processing.run(
-            "gdal:contour",
-            {
-                "INPUT": exact(stratum_path),
-                "BAND": 1,
-                "INTERVAL": float(contour_interval),
-                "FIELD_NAME": "STRAT_ELEV",
-                "CREATE_3D": False,
-                "IGNORE_NODATA": False,
-                "NODATA": None,
-                "OFFSET": 0.0,
-                "EXTRA": "",
-                "OPTIONS": "",
-                "OUTPUT": stratum_contours_path,
-            },
+        contours_out = _run_gdal_contour(
+            stratum_path, stratum_contours_path, contour_interval, "STRAT_ELEV"
         )
-
         # Extract only level 0 (DeltaZ = 0) using GDAL -fl 0
-        bd_res = processing.run(
-            "gdal:contour",
-            {
-                "INPUT": exact(delta_z_path),
-                "BAND": 1,
-                "INTERVAL": 1000000.0,
-                "FIELD_NAME": "DELTA_Z",
-                "CREATE_3D": False,
-                "IGNORE_NODATA": False,
-                "NODATA": None,
-                "OFFSET": 0.0,
-                "EXTRA": "-fl 0",
-                "OPTIONS": "",
-                "OUTPUT": boundary_path,
-            },
+        boundary_out = _run_gdal_contour(
+            delta_z_path, boundary_path, 1000000.0, "DELTA_Z", extra="-fl 0"
         )
     except Exception as exc:
         log_error("Failed to extract stratum contours or boundary", exc)
         raise
-    finally:
-        for folder in exact_inputs:
-            shutil.rmtree(folder, ignore_errors=True)
 
-    contours_out = sc_res["OUTPUT"]
     if extent is not None:
         contours_out = _clip_lines(
             contours_out, extent, os.path.join(work_dir, f"{model_name}_stratum_clip.gpkg")
         )
-    boundary_out = bd_res["OUTPUT"]
-    if extent is not None:
         boundary_out = _clip_lines(
             boundary_out, extent, os.path.join(work_dir, f"{model_name}_boundary_clip.gpkg")
         )
@@ -477,6 +462,39 @@ def _bilinear_sample(array, nodata, gt, xs, ys):
     return out
 
 
+def _find_zero_crossings(distances, xs, ys, z_terrain, z_stratum, delta_z):
+    """Interpolate ``DeltaZ = 0`` points along a sampled cross-section profile."""
+    zero_crossings = []
+    for i in range(len(delta_z) - 1):
+        d0, d1 = delta_z[i], delta_z[i + 1]
+        if np.isnan(d0) or np.isnan(d1):
+            continue
+        if d0 == 0.0:
+            zero_crossings.append(
+                {
+                    "distance": float(distances[i]),
+                    "x": float(xs[i]),
+                    "y": float(ys[i]),
+                    "z_terrain": float(z_terrain[i]),
+                    "z_stratum": float(z_stratum[i]),
+                }
+            )
+        elif (d0 < 0.0 < d1) or (d0 > 0.0 > d1):
+            frac = -d0 / (d1 - d0)
+            zt = float(z_terrain[i] + frac * (z_terrain[i + 1] - z_terrain[i]))
+            zs = float(z_stratum[i] + frac * (z_stratum[i + 1] - z_stratum[i]))
+            zero_crossings.append(
+                {
+                    "distance": float(distances[i] + frac * (distances[i + 1] - distances[i])),
+                    "x": float(xs[i] + frac * (xs[i + 1] - xs[i])),
+                    "y": float(ys[i] + frac * (ys[i + 1] - ys[i])),
+                    "z_terrain": zt,
+                    "z_stratum": zs,
+                }
+            )
+    return zero_crossings
+
+
 def extract_cross_section_profile(
     dem_path,
     stratum_path,
@@ -508,41 +526,14 @@ def extract_cross_section_profile(
     t = np.linspace(0.0, 1.0, int(num_samples))
     xs = x1 + t * (x2 - x1)
     ys = y1 + t * (y2 - y1)
-    total_len = math.hypot(x2 - x1, y2 - y1)
-    distances = t * total_len
+    distances = t * math.hypot(x2 - x1, y2 - y1)
 
     z_terrain = _bilinear_sample(terrain, t_nodata, gt, xs, ys)
     z_stratum = _bilinear_sample(stratum, s_nodata, s_gt, xs, ys)
     delta_z = z_terrain - z_stratum
-
-    zero_crossings = []
-    for i in range(len(delta_z) - 1):
-        d0, d1 = delta_z[i], delta_z[i + 1]
-        if np.isnan(d0) or np.isnan(d1):
-            continue
-        if d0 == 0.0:
-            zero_crossings.append(
-                {
-                    "distance": float(distances[i]),
-                    "x": float(xs[i]),
-                    "y": float(ys[i]),
-                    "z_terrain": float(z_terrain[i]),
-                    "z_stratum": float(z_stratum[i]),
-                }
-            )
-        elif (d0 < 0.0 < d1) or (d0 > 0.0 > d1):
-            frac = -d0 / (d1 - d0)
-            zt = float(z_terrain[i] + frac * (z_terrain[i + 1] - z_terrain[i]))
-            zs = float(z_stratum[i] + frac * (z_stratum[i + 1] - z_stratum[i]))
-            zero_crossings.append(
-                {
-                    "distance": float(distances[i] + frac * (distances[i + 1] - distances[i])),
-                    "x": float(xs[i] + frac * (xs[i + 1] - xs[i])),
-                    "y": float(ys[i] + frac * (ys[i + 1] - ys[i])),
-                    "z_terrain": zt,
-                    "z_stratum": zs,
-                }
-            )
+    zero_crossings = _find_zero_crossings(
+        distances, xs, ys, z_terrain, z_stratum, delta_z
+    )
 
     return {
         "distances": distances,

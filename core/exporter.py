@@ -82,6 +82,62 @@ def _extract_layer_style_attrs(layer, stratum_name=None):
     return str(color_hex), str(fill_hex), float(width_val), str(resolved_name), float(opacity_val)
 
 
+def _style_fields_to_add(existing_names, is_polygon, credit, is_lithology):
+    """Build the list of missing style, attribution, and lithology ``QgsField``s."""
+    fields = []
+    if "stroke_color" not in existing_names:
+        fields.append(_make_field("stroke_color", "string", 16))
+    if is_polygon and "fill_color" not in existing_names:
+        fields.append(_make_field("fill_color", "string", 16))
+    if "stroke_width" not in existing_names:
+        fields.append(_make_field("stroke_width", "double"))
+    if "stroke_opacity" not in existing_names:
+        fields.append(_make_field("stroke_opacity", "double"))
+    if "stratum_name" not in existing_names:
+        fields.append(_make_field("stratum_name", "string", 128))
+    if credit and "attribution" not in existing_names:
+        fields.append(_make_field("attribution", "string", 254))
+    if is_lithology:
+        for fname, flen in (("unit_name", 128), ("fill_color", 16), ("line_certainty", 32)):
+            if fname not in existing_names:
+                fields.append(_make_field(fname, "string", flen))
+    return fields
+
+
+def _copy_feature_with_style(
+    src_feat,
+    target_fields,
+    existing_fields,
+    existing_names,
+    style_attrs,
+    is_polygon,
+    credit,
+    is_lithology,
+):
+    """Copy ``src_feat`` onto ``target_fields`` and populate style attributes."""
+    color_hex, fill_hex, width_val, s_name, opacity_val = style_attrs
+    dst_feat = QgsFeature(target_fields)
+    dst_feat.setGeometry(src_feat.geometry())
+    for f in existing_fields:
+        dst_feat.setAttribute(f.name(), src_feat[f.name()])
+    dst_feat.setAttribute("stroke_color", color_hex)
+    if is_polygon:
+        dst_feat.setAttribute("fill_color", fill_hex)
+    dst_feat.setAttribute("stroke_width", width_val)
+    dst_feat.setAttribute("stroke_opacity", opacity_val)
+    dst_feat.setAttribute("stratum_name", s_name)
+    if credit:
+        dst_feat.setAttribute("attribution", credit)
+    if is_lithology:
+        if "unit_name" not in existing_names:
+            dst_feat.setAttribute("unit_name", s_name)
+        if "fill_color" not in existing_names:
+            dst_feat.setAttribute("fill_color", color_hex)
+        if "line_certainty" not in existing_names:
+            dst_feat.setAttribute("line_certainty", "solid")
+    return dst_feat
+
+
 def _clone_with_style_attributes(layer, stratum_name=None):
     """Create a temporary memory copy of ``layer`` with style attribute fields."""
     geom_str = QgsWkbTypes.displayString(layer.wkbType())
@@ -92,64 +148,70 @@ def _clone_with_style_attributes(layer, stratum_name=None):
     is_polygon = layer.geometryType() == QgsWkbTypes.PolygonGeometry
     existing_fields = list(layer.fields())
     existing_names = {f.name() for f in existing_fields}
-    new_fields = list(existing_fields)
-    if "stroke_color" not in existing_names:
-        new_fields.append(_make_field("stroke_color", "string", 16))
-    if is_polygon and "fill_color" not in existing_names:
-        new_fields.append(_make_field("fill_color", "string", 16))
-    if "stroke_width" not in existing_names:
-        new_fields.append(_make_field("stroke_width", "double"))
-    if "stroke_opacity" not in existing_names:
-        new_fields.append(_make_field("stroke_opacity", "double"))
-    if "stratum_name" not in existing_names:
-        new_fields.append(_make_field("stratum_name", "string", 128))
-
     credit = credit_of(layer)
-    if credit and "attribution" not in existing_names:
-        new_fields.append(_make_field("attribution", "string", 254))
-
     is_lithology = layer.name().startswith("Lithology_") or bool(
         existing_names & {"unit_name", "fill_color", "line_certainty"}
     )
-    if is_lithology:
-        for fname, flen in (("unit_name", 128), ("fill_color", 16), ("line_certainty", 32)):
-            if fname not in existing_names:
-                new_fields.append(_make_field(fname, "string", flen))
 
+    new_fields = list(existing_fields) + _style_fields_to_add(
+        existing_names, is_polygon, credit, is_lithology
+    )
     prov.addAttributes(new_fields)
     mem_layer.updateFields()
 
-    color_hex, fill_hex, width_val, s_name, opacity_val = _extract_layer_style_attrs(
-        layer, stratum_name=stratum_name
-    )
+    style_attrs = _extract_layer_style_attrs(layer, stratum_name=stratum_name)
     target_fields = mem_layer.fields()
-    feats = []
-    for src_feat in layer.getFeatures():
-        dst_feat = QgsFeature(target_fields)
-        dst_feat.setGeometry(src_feat.geometry())
-        for f in existing_fields:
-            dst_feat.setAttribute(f.name(), src_feat[f.name()])
-        dst_feat.setAttribute("stroke_color", color_hex)
-        if is_polygon:
-            dst_feat.setAttribute("fill_color", fill_hex)
-        dst_feat.setAttribute("stroke_width", width_val)
-        dst_feat.setAttribute("stroke_opacity", opacity_val)
-        dst_feat.setAttribute("stratum_name", s_name)
-        if credit:
-            dst_feat.setAttribute("attribution", credit)
-        if is_lithology:
-            if "unit_name" not in existing_names:
-                dst_feat.setAttribute("unit_name", s_name)
-            if "fill_color" not in existing_names:
-                dst_feat.setAttribute("fill_color", color_hex)
-            if "line_certainty" not in existing_names:
-                dst_feat.setAttribute("line_certainty", "solid")
-        feats.append(dst_feat)
+    feats = [
+        _copy_feature_with_style(
+            src_feat,
+            target_fields,
+            existing_fields,
+            existing_names,
+            style_attrs,
+            is_polygon,
+            credit,
+            is_lithology,
+        )
+        for src_feat in layer.getFeatures()
+    ]
 
     if feats:
         prov.addFeatures(feats)
     mem_layer.updateExtents()
     return mem_layer
+
+
+def _unique_stem(name, used_names):
+    """Return a case-insensitive unique sanitized stem and record it in ``used_names``."""
+    stem = base = _sanitize_filename(name)
+    number = 1
+    while stem.lower() in used_names:
+        number += 1
+        stem = f"{base}_{number}"
+    used_names.add(stem.lower())
+    return stem
+
+
+def _write_vector_file(styled_copy, out_path, driver_name, target_crs, proj):
+    """Write ``styled_copy`` to ``out_path`` in ``target_crs`` and return the written path."""
+    options = QgsVectorFileWriter.SaveVectorOptions()
+    options.driverName = driver_name
+    options.fileEncoding = "UTF-8"
+    options.ct = QgsCoordinateTransform(
+        styled_copy.crs(), target_crs, proj.transformContext()
+    )
+
+    err, err_msg, new_filename, _ = QgsVectorFileWriter.writeAsVectorFormatV3(
+        styled_copy,
+        out_path,
+        proj.transformContext(),
+        options,
+    )
+    if err != QgsVectorFileWriter.NoError:
+        log_error(f"{driver_name} export failed for {styled_copy.name()}: {err_msg}")
+        raise RuntimeError(f"Failed to export {styled_copy.name()}: {err_msg}")
+
+    return new_filename or out_path
 
 
 def export_layers_to_vector(
@@ -200,31 +262,11 @@ def export_layers_to_vector(
         styled_copy = _clone_with_style_attributes(
             layer, stratum_name=(stratum_names or {}).get(layer.id(), stratum_name)
         )
-        stem = base = _sanitize_filename(layer.name())
-        number = 1
-        while stem.lower() in used_names:
-            number += 1
-            stem = f"{base}_{number}"
-        used_names.add(stem.lower())
+        stem = _unique_stem(layer.name(), used_names)
         out_path = os.path.join(output_dir, f"{stem}{ext}")
-        options = QgsVectorFileWriter.SaveVectorOptions()
-        options.driverName = driver_name
-        options.fileEncoding = "UTF-8"
-        options.ct = QgsCoordinateTransform(
-            styled_copy.crs(), target_crs, proj.transformContext()
+        final_path = _write_vector_file(
+            styled_copy, out_path, driver_name, target_crs, proj
         )
-
-        err, err_msg, new_filename, _ = QgsVectorFileWriter.writeAsVectorFormatV3(
-            styled_copy,
-            out_path,
-            proj.transformContext(),
-            options,
-        )
-        if err != QgsVectorFileWriter.NoError:
-            log_error(f"{driver_name} export failed for {layer.name()}: {err_msg}")
-            raise RuntimeError(f"Failed to export {layer.name()}: {err_msg}")
-
-        final_path = new_filename or out_path
         exported_paths.append(final_path)
         log_info(f"Exported {driver_name} (EPSG:4326): {final_path}")
 
