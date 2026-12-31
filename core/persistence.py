@@ -88,6 +88,16 @@ def persist_layers(layers, folder, stem):
     return write_layers(layers, unused_path(folder, safe_stem(stem)))
 
 
+def layer_names_in(path):
+    """Names of the layers in the GeoPackage ``path``; [] if it cannot be read."""
+    if not os.path.exists(path):
+        return []
+    container = QgsVectorLayer(path, "", "ogr")
+    if not container.isValid():
+        return []
+    return [entry.split("!!::!!")[1] for entry in container.dataProvider().subLayers()]
+
+
 def write_layers(layers, path):
     """Write valid vector layers into the GeoPackage ``path``, each under its own name.
 
