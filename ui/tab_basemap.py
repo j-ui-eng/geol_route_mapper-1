@@ -33,7 +33,6 @@ from ..core.basemap_generator import (
     LABEL_NONE,
     BasemapOptions,
     build_basemap,
-    remove_scratch_rasters,
 )
 from ..core.streams import MAX_STREAM_CELLS, STREAM_MIN_SLOPE, STREAM_THRESHOLD_HA, estimated_memory_gb
 from ..core.roads import LOCAL_ROAD_FILE_FILTER
@@ -279,10 +278,6 @@ class BasemapTabMixin:
     def _use_scratch(self, executed_by="ui"):
         """True when the panel's box asks for scratch layers; the Python API always writes files."""
         return executed_by == "ui" and self.scratch_output.isChecked()
-
-    def _remove_scratch_rasters(self, *_):
-        """The project is cleared: remove the temporary folders of the scratch basemap DEMs."""
-        remove_scratch_rasters()
 
     def _project_dir(self):
         """Start folder for export dialogs."""

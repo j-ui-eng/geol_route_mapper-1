@@ -4,11 +4,14 @@
 The style is pale grey, for a black-and-white print that is written on by hand.
 """
 
+import atexit
 import gc
 import os
 import shutil
+import sys
 import tempfile
 import time
+import types
 import uuid
 from dataclasses import dataclass, replace
 
@@ -463,7 +466,22 @@ SCRATCH_PREFIXES = ("geol_contours_", "geol_streams_", "geol_roads_")
 # Rasters of a scratch basemap. An empty folder goes at once; one with files (the DEM
 # layers read them) is kept here and removed when the project is cleared.
 SCRATCH_RASTER_PREFIX = "geol_scratch_"
-_scratch_rasters = set()
+# QGIS deletes the plugin's modules when the plugin is switched off and imports them
+# again when it is switched on, so the kept folders and the one connection that removes
+# them live in a module of their own, which QGIS does not unload (it has no file).
+_CLEANUP_STATE = "_{}_scratch_cleanup".format(__name__.split(".")[0])
+
+
+def _cleanup_state():
+    state = sys.modules.get(_CLEANUP_STATE)
+    if state is None:
+        state = types.ModuleType(_CLEANUP_STATE, "Kept scratch raster folders and the slot that removes them.")
+        state.folders, state.slot, state.signal = set(), None, None
+        sys.modules[_CLEANUP_STATE] = state
+    return state
+
+
+_scratch_rasters = _cleanup_state().folders
 
 
 def _is_scratch_raster_folder(folder):
@@ -492,12 +510,44 @@ def remove_scratch_rasters():
 
     A folder still locked stays in the list and is tried again next time.
     """
+    if not _scratch_rasters:
+        return
     gc.collect()
     for folder in sorted(_scratch_rasters):
         if _is_scratch_raster_folder(folder):
             shutil.rmtree(folder, ignore_errors=True)
         if not _is_scratch_raster_folder(folder):
             _scratch_rasters.discard(folder)
+
+
+def connect_scratch_cleanup():
+    """Run ``remove_scratch_rasters`` whenever the project is cleared, also after the plugin is off.
+
+    Connected to the project itself, not to the dock: the dock lets go of the project when
+    the plugin is unloaded, and the slot touches nothing of it. Called on every load; there
+    is only ever one connection, that of the module loaded last.
+    """
+    state = _cleanup_state()
+    if state.slot is remove_scratch_rasters:
+        return
+    _stop_scratch_cleanup()
+    signal = QgsProject.instance().cleared
+    signal.connect(remove_scratch_rasters)
+    state.slot, state.signal = remove_scratch_rasters, signal
+
+
+def _stop_scratch_cleanup():
+    """Disconnect the cleanup. Also when Python stops: no Python slot is left on the project."""
+    state = _cleanup_state()
+    if state.slot is not None:
+        try:
+            state.signal.disconnect(state.slot)
+        except (TypeError, RuntimeError):  # already gone
+            pass
+    state.slot = state.signal = None
+
+
+atexit.register(_stop_scratch_cleanup)
 
 
 def _scratch_folders(layers):

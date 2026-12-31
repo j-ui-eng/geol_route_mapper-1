@@ -21,6 +21,7 @@ from qgis.core import (
     QgsRasterLayer,
 )
 from qgis.gui import QgsMapLayerComboBox
+from ..core.basemap_generator import connect_scratch_cleanup
 from .extra_tools import ExtraToolsMixin
 from .field_inputs import FieldInputMixin
 from .tab_basemap import BasemapTabMixin
@@ -136,8 +137,9 @@ class GeolRouteMapperDockWidget(
         self._listen_to_project(project.layersAdded, self._on_layer_tree_changed)
         self._listen_to_project(project.layersRemoved, self._on_layer_tree_changed)
         self._listen_to_project(project.cleared, self._on_layer_tree_changed)
-        # No layer reads the scratch rasters any more.
-        self._listen_to_project(project.cleared, self._remove_scratch_rasters)
+        # When the project is cleared no layer reads the scratch rasters any more. Not a slot
+        # of the dock, so that the folders still go after the plugin is switched off.
+        connect_scratch_cleanup()
 
     def hideEvent(self, event):
         """Stop drawing a range when the panel is closed (not when QGIS is minimised)."""

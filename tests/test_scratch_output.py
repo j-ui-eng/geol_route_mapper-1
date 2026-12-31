@@ -27,10 +27,11 @@ from qgis.core import (  # noqa: E402
     QgsVectorLayer,
 )
 from qgis.PyQt.QtCore import QCoreApplication  # noqa: E402
+from qgis.PyQt.QtWidgets import QApplication  # noqa: E402
 
 from geol_route_mapper.core import basemap_generator  # noqa: E402
 from geol_route_mapper.core.persistence import is_temporary  # noqa: E402
-from geol_route_mapper.ui import composition_panel  # noqa: E402
+from geol_route_mapper.ui import composition_panel, main_dock  # noqa: E402
 
 
 def _lines(name, count):
@@ -238,6 +239,66 @@ class TestScratchBox(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(nested, "dem.tif")))
         self.assertTrue(os.path.isdir(empty))
         shutil.rmtree(other)
+
+    def _kept_raster_folder(self):
+        folder = tempfile.mkdtemp(prefix=basemap_generator.SCRATCH_RASTER_PREFIX)
+        open(os.path.join(folder, "dem.tif"), "w").close()
+        basemap_generator._settle_scratch_folder(folder)
+        self.assertTrue(os.path.isdir(folder))
+        return folder
+
+    def test_raster_folders_still_go_after_the_plugin_lets_go_of_the_project(self):
+        # Other docks of earlier tests are let go too: nothing of a dock may do it.
+        for widget in QApplication.allWidgets():
+            if isinstance(widget, main_dock.GeolRouteMapperDockWidget):
+                widget.disconnect_project()
+        project, dock = self._scratch_dock()
+        dock.bm_fill_nodata.setChecked(True)
+
+        def fill(dem, distance, output_dir=None, iface=None):
+            path = os.path.join(output_dir, "dem_filled.tif")
+            shutil.copy(dem.source(), path)
+            return QgsRasterLayer(path, "dem_filled")
+
+        before = self._raster_folders()
+        with patch.object(basemap_generator, "fill_nodata", fill):
+            self._generate(dock)
+        made = self._raster_folders() - before
+        self.assertEqual(len(made), 1)
+        dock.disconnect_project()  # what the plugin's unload does, also when it is switched off
+        project.clear()
+        self.assertEqual({folder for folder in made if os.path.exists(folder)}, set())
+
+    def test_the_folders_are_removed_by_one_connection_only(self):
+        project = QgsProject.instance()
+        state = basemap_generator._cleanup_state()
+        earlier = []
+
+        def earlier_slot():  # the slot of the module before the plugin was loaded again
+            earlier.append(True)
+
+        basemap_generator._stop_scratch_cleanup()
+        self.addCleanup(basemap_generator.connect_scratch_cleanup)
+        project.cleared.connect(earlier_slot)
+        state.slot, state.signal = earlier_slot, project.cleared
+        for _ in range(3):  # loaded, switched off and on, reloaded
+            basemap_generator.connect_scratch_cleanup()
+        self.assertIs(basemap_generator._scratch_rasters, state.folders)
+        folder = self._kept_raster_folder()
+        with patch.object(basemap_generator, "gc") as gc:
+            project.clear()
+        self.assertEqual(gc.collect.call_count, 1)
+        self.assertEqual(earlier, [])
+        self.assertFalse(os.path.exists(folder))
+
+    def test_at_exit_the_cleanup_lets_go_of_the_project(self):
+        self.addCleanup(basemap_generator.connect_scratch_cleanup)
+        basemap_generator.connect_scratch_cleanup()
+        basemap_generator._stop_scratch_cleanup()  # registered with atexit
+        folder = self._kept_raster_folder()
+        self.addCleanup(basemap_generator.remove_scratch_rasters)
+        QgsProject.instance().clear()
+        self.assertTrue(os.path.isdir(folder))
 
     def test_without_the_box_the_basemap_is_still_saved(self):
         _, folder = self._saved_project()
