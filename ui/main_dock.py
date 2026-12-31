@@ -3,6 +3,7 @@
 
 import os
 from qgis.PyQt.QtWidgets import (
+    QCheckBox,
     QDockWidget,
     QFormLayout,
     QHBoxLayout,
@@ -20,6 +21,7 @@ from qgis.core import (
     QgsRasterLayer,
 )
 from qgis.gui import QgsMapLayerComboBox
+from ..core.basemap_generator import connect_scratch_cleanup
 from .extra_tools import ExtraToolsMixin
 from .field_inputs import FieldInputMixin
 from .tab_basemap import BasemapTabMixin
@@ -139,6 +141,9 @@ class GeolRouteMapperDockWidget(
         self._listen_to_project(project.layersAdded, self._on_layer_tree_changed)
         self._listen_to_project(project.layersRemoved, self._on_layer_tree_changed)
         self._listen_to_project(project.cleared, self._on_layer_tree_changed)
+        # When the project is cleared no layer reads the scratch rasters any more. Not a slot
+        # of the dock, so that the folders still go after the plugin is switched off.
+        connect_scratch_cleanup()
 
     def hideEvent(self, event):
         """Stop drawing a range when the panel is closed (not when QGIS is minimised)."""
@@ -167,6 +172,14 @@ class GeolRouteMapperDockWidget(
         self._listen_to_project(QgsProject.instance().layersAdded, self._exclude_own_points)
         dem_form = QFormLayout()
         dem_form.addRow("入力DEM:", self.dem_combo)
+        # Off: results are saved to files as before. On: memory layers, written to no file.
+        self.scratch_output = QCheckBox("一時スクラッチレイヤで作る", container)
+        self.scratch_output.setToolTip(
+            "ベースマップ・地層モデルのレイヤを、ファイルに保存しない一時レイヤで作ります。"
+            "試行・作図の記録（JSON）も保存しません。QGIS を閉じると消えます。"
+            "DEM などのラスタは一時フォルダに置きます。"
+        )
+        dem_form.addRow(self.scratch_output)
         layout.addLayout(dem_form)
         self.bm_dem_combo = self.st_dem_combo = self.ex_mb_dem_combo = self.dem_combo
         self.tabs = QTabWidget(container)

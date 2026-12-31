@@ -48,7 +48,7 @@ from ..core.utils import (
     log_error,
     notify_user,
 )
-from .common import _shrinkable, colour_button
+from .common import SCRATCH_DEM_NOTE, SCRATCH_NOTE, _shrinkable, colour_button
 
 
 def _cells_text(cells, rough=True):
@@ -275,6 +275,10 @@ class BasemapTabMixin:
             return ""
         return "（プロジェクト未保存のため、結果はプラグインの保存フォルダに置きました）"
 
+    def _use_scratch(self, executed_by="ui"):
+        """True when the panel's box asks for scratch layers; the Python API always writes files."""
+        return executed_by == "ui" and self.scratch_output.isChecked()
+
     def _project_dir(self):
         """Start folder for export dialogs."""
         return os.path.dirname(QgsProject.instance().fileName())
@@ -337,6 +341,7 @@ class BasemapTabMixin:
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             options = self._basemap_options()
+            scratch = self._use_scratch()
             run = build_basemap(
                 dem,
                 options,
@@ -346,10 +351,16 @@ class BasemapTabMixin:
                 iface=self.iface,
                 folder=outputs_dir(default_trials_dir()),
                 extra_dems=self._extra_dems(),
+                scratch=scratch,
                 confirm_large_streams=self._confirm_large_streams,
             )
             result = run.result
             self._add_basemap_dems(run)
+            if scratch:
+                temporary_dem = run.filled_dem is not None or run.mosaic_dem is not None
+                note = SCRATCH_NOTE + (SCRATCH_DEM_NOTE if temporary_dem else "")
+            else:
+                note = self._unsaved_note()
             notify_user(
                 self.iface,
                 "GeolRouteMapper",
@@ -363,7 +374,7 @@ class BasemapTabMixin:
                     if result.streams_skipped
                     else ""
                 )
-                + self._unsaved_note(),
+                + note,
                 level=Qgis.Success,
                 duration=10,
             )
