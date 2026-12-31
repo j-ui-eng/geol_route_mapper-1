@@ -323,7 +323,7 @@ class ExportTabMixin:
         self.ex_range.changed.connect(self._update_print_count)
         self.st_declination.valueChanged.connect(self._update_decl_label)
         self.dem_combo.layerChanged.connect(self._update_print_count)
-        self.iface.mapCanvas().extentsChanged.connect(self._update_print_count)
+        self._listen_to_canvas(self.iface.mapCanvas().extentsChanged, self._update_print_count)
 
     def _current_format(self):
         return self.ex_format.currentData()
