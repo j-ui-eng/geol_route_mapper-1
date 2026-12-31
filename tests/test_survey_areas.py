@@ -510,6 +510,21 @@ class TestAreaExport(_AreaCase):
         self.assertEqual(self._export_as(path), [])
         self.assertTrue(os.path.exists(path + ".gpkg"))
 
+    def test_the_saved_layer_is_added_unticked_so_it_is_not_printed(self):
+        from geol_route_mapper.core import layer_select
+
+        self.dock.add_area("north", (RECT, "EPSG:6676"), shared=False)
+        self._export_as(os.path.join(self.folder, "north.gpkg"))
+        [saved] = QgsProject.instance().mapLayersByName("north")
+        node = QgsProject.instance().layerTreeRoot().findLayer(saved.id())
+        self.assertFalse(node.itemVisibilityChecked())
+        self.assertNotIn(saved, layer_select.visible_layers(QgsProject.instance()))
+        # Tab 3 still offers it, for a person who wants it in the print.
+        self.dock._refresh_export_list()
+        self.assertIn(saved.id(), [layer.id() for _, layer, _ in self.dock._export_entries()])
+        self.dock._check_visible_layers()
+        self.assertNotIn(saved.id(), self.dock._ticked_ids())
+
     def test_no_area_or_cancel_writes_nothing(self):
         from geol_route_mapper.ui import area_library
 

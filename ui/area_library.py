@@ -155,7 +155,9 @@ class AreaLibraryMixin:
         )
         load.clicked.connect(self._on_import_area)
         export = QPushButton("出力", parent)
-        export.setToolTip("選んでいる調査範囲をポリゴンとして GeoPackage に保存し、地図に追加します。")
+        export.setToolTip(
+            "選んでいる調査範囲をポリゴンとして GeoPackage に保存し、地図に非表示で追加します。"
+        )
         export.clicked.connect(self._on_export_area)
         # Two rows next to the list, so that the dock stays narrow.
         buttons = QGridLayout()
@@ -398,10 +400,18 @@ class AreaLibraryMixin:
         except RuntimeError as exc:
             notify_user(self.iface, LOG_TAG, str(exc), level=Qgis.Critical)
             return
+        root = QgsProject.instance().layerTreeRoot()
         for layer in saved:
             QgsProject.instance().addMapLayer(layer)
+            # unticked: a copy to share, kept out of the print and the export unless ticked
+            node = root.findLayer(layer.id())
+            if node is not None:
+                node.setItemVisibilityChecked(False)
         notify_user(
-            self.iface, LOG_TAG, f"調査範囲「{name}」を保存しました: {path}", level=Qgis.Success
+            self.iface,
+            LOG_TAG,
+            f"調査範囲「{name}」を保存し、地図に非表示で追加しました: {path}",
+            level=Qgis.Success,
         )
 
     def _on_import_area(self):
