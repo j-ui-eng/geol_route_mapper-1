@@ -45,22 +45,25 @@ ROAD_COLOUR, ROAD_WIDTH, ROAD_OPACITY = "#555555", 0.35, 0.9
 # Road classes after the GSI Maps standard style (gsimaps-vector-experiment, data/std.json):
 # the line width at its zoom-15 stop in CSS pixels (1 px = 1/96 inch) and the dash pattern
 # in line widths, as in MapLibre "line-dasharray". GSI tells national, prefectural and
-# motorway roads apart only by colour; in grey they differ by width only.
+# motorway roads apart only by colour; in grey they differ by width only. Two values are
+# ours, so that the contours under the roads stay readable: the widest car road is 5 px
+# (GSI: 9 px), and the trail dash leaves a gap of 2 line widths (GSI: 1).
 PX_MM = 25.4 / 96
 ROAD_CLASSES = {  # key: (label, width px, dash or None); the first one is the export style
     "road_narrow": ("道路（幅3m未満・不明）", 1.5, None),
     "road_3m": ("道路（幅3〜5.5m）", 2, None),
     "road_5_5m": ("道路（幅5.5〜13m）", 3, None),
     "road_13m": ("道路（幅13〜19.5m）", 4, None),
-    "road_19_5m": ("道路（幅19.5m以上）", 9, None),
-    "trail": ("徒歩道・石段", 1, (6, 1)),
+    "road_19_5m": ("道路（幅19.5m以上）", 5, None),
+    "trail": ("徒歩道・石段", 1, (6, 2)),
     "tunnel": ("トンネル内の道路", 0.5, (10, 8)),
-    "edge": ("道路縁・分離帯（地理院のズーム17用、非表示）", 2, None),
+    "edge": ("道路縁・分離帯（非表示）", 2, None),
 }
 # GSI feature codes (ftCode) as the GSI style groups them: roads 2701-2703 and garden paths
 # 2711-2714 (normal, snow shed, bridge), footpaths 2721-2723, stone steps 2731-2734, roads in
-# tunnels 2704 and 2724. Road edges (22xx) and road structure lines (24xx) are drawn by GSI
-# only at zoom 17, in place of the centre lines.
+# tunnels 2704 and 2724. Road edges (22xx), which come in the zoom-16 tiles too, and road
+# structure lines (24xx) outline roads that the centre lines already draw, so their rule
+# is switched off.
 GSI_CAR_CODES = (2701, 2702, 2703, 2711, 2712, 2713, 2714)
 GSI_TRAIL_CODES = (2721, 2722, 2723, 2731, 2732, 2733, 2734)
 GSI_TUNNEL_CODES = (2704, 2724)
@@ -569,7 +572,7 @@ def style_roads(road_layer):
     """Grey road lines by class, after the GSI Maps road style.
 
     GSI roads (``ft_code``) and OSM roads (``highway``) get one rule per class, so each
-    class can be restyled by hand; the road edges of GSI zoom 17 are kept as a rule that
+    class can be restyled by hand; the GSI road edges are kept as a rule that
     is switched off. A layer with neither field (a local file) keeps one thin line.
     """
     fields = road_layer.fields()
