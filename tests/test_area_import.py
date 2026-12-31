@@ -64,6 +64,24 @@ class TestAreasFromLayer(_AreaCase):
         layer = _polygons([(None, SQUARE)], name_field=False, layer_name="camp")
         self.assertEqual(areas.areas_from_layer(layer)[0][0], "camp_1")
 
+    def test_a_name_that_reads_as_false_is_still_used(self):
+        layer = _polygons([("0", SQUARE), ("  ", SQUARE), (None, SQUARE)])
+        names = [entry[0] for entry in areas.areas_from_layer(layer)]
+        self.assertEqual(names, ["0", "areas_in_2", "areas_in_3"])
+
+    def test_a_number_in_the_name_column_is_used_even_when_it_is_zero(self):
+        for kind, value, expected in (("integer", 0, "0"), ("double", 0.0, "0.0")):
+            layer = QgsVectorLayer(f"Polygon?crs=EPSG:6676&field=name:{kind}", "nums", "memory")
+            features = []
+            for name in (value, None):
+                feature = QgsFeature(layer.fields())
+                feature.setGeometry(QgsGeometry.fromWkt(SQUARE))
+                feature["name"] = name
+                features.append(feature)
+            layer.dataProvider().addFeatures(features)
+            names = [entry[0] for entry in areas.areas_from_layer(layer)]
+            self.assertEqual(names, [expected, "nums_2"], kind)
+
     def test_a_crs_without_an_epsg_code_is_refused_with_a_reason(self):
         crs = QgsCoordinateReferenceSystem.fromProj(
             "+proj=tmerc +lat_0=36 +lon_0=139.9 +k=0.9999 +x_0=0 +y_0=0 +ellps=GRS80 +units=m"

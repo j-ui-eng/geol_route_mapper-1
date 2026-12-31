@@ -23,7 +23,7 @@ from qgis.core import (
     QgsVectorLayer,
     QgsWkbTypes,
 )
-from qgis.PyQt.QtCore import QSettings
+from qgis.PyQt.QtCore import QSettings, QVariant
 
 from .basemap_generator import LEGACY_BASEMAP_GROUP_NAMES
 from .trial_groups import BASEMAP_PREFIX
@@ -200,11 +200,19 @@ def area_layer(name, extent, authid, polygon_wkt=None):
     return layer
 
 
+def _name_of(value):
+    """The text of a "name" value; "" when it is NULL or blank (0 is a name too)."""
+    if value is None or (isinstance(value, QVariant) and value.isNull()):
+        return ""
+    return str(value).strip()
+
+
 def areas_from_layer(layer):
     """Areas held by the polygons of ``layer``: ``[(name, extent, authid, wkt), ...]``.
 
     Each polygon becomes one area, named by its "name" column (as written by
-    ``area_layer``) or else "<layer name>_<number>". Holes and extra parts are
+    ``area_layer``) or else, when the column is missing, NULL or blank,
+    "<layer name>_<number>". Holes and extra parts are
     kept in the WKT.
 
     Raises:
@@ -229,7 +237,7 @@ def areas_from_layer(layer):
         geometry = feature.geometry()
         if geometry is None or geometry.isNull() or geometry.isEmpty():
             continue
-        name = str(feature["name"]).strip() if has_name and feature["name"] else ""
+        name = _name_of(feature["name"]) if has_name else ""
         box = geometry.boundingBox()
         extent = (box.xMinimum(), box.yMinimum(), box.xMaximum(), box.yMaximum())
         found.append((name or f"{layer.name()}_{number}", extent, authid, geometry.asWkt()))
