@@ -169,18 +169,8 @@ def _basin_edges(z, valid, basin, cols):
     return _lowest_pass(*joined, count)
 
 
-def _route_pits(z, valid, receivers, edge, cols):
-    """Receivers with every pit drained out through its spill point (see the module notes)."""
-    flat_z = z.ravel()
-    pits = np.flatnonzero((receivers == np.arange(z.size, dtype=np.int64)) & valid.ravel())
-    count = pits.size
-    if count == 0:
-        return receivers
-    basin = np.full(z.size, -1, dtype=np.int64)
-    basin[pits] = np.arange(count)
-    basin = basin[_pit_labels(receivers)]  # -1 on NoData
-    del pits
-
+def _basin_graph(z, valid, basin, cols, count):
+    """Basin-to-basin passes grouped by source basin, as memoryviews."""
     a, b, height, cell_a, cell_b = _basin_edges(z, valid, basin, cols)
     # Both directions, grouped by the basin they leave.
     src = np.concatenate([a, b])
@@ -195,14 +185,17 @@ def _route_pits(z, valid, receivers, edge, cols):
     del cell_a, cell_b
     heights = memoryview(np.concatenate([height, height])[order])
     del height, order
+    return start, dst, src_cell, dst_cell, heights
 
+
+def _flood_basins(flat_z, edge_cells, edge_basins, count, start, dst, src_cell, dst_cell, heights):
+    """Priority flood over basins from the grid edge; returns ``(done, spill_in, spill_out)``."""
     # Spilling out of the grid: from each edge cell, at its own height.
     heap = []
     seq = 0
-    for cell in np.flatnonzero(edge).tolist():
-        heap.append((float(flat_z[cell]), seq, int(basin[cell]), cell, -1))
+    for cell, basin_id in zip(edge_cells, edge_basins):
+        heap.append((float(flat_z[cell]), seq, basin_id, cell, -1))
         seq += 1
-    del basin
     heapq.heapify(heap)
     done = bytearray(count)
     spill_in = memoryview(np.zeros(count, dtype=np.int64))  # cell of the basin the water leaves through
@@ -219,7 +212,11 @@ def _route_pits(z, valid, receivers, edge, cols):
                 # Leaving ``there`` into ``here`` through the pass of the pair.
                 heapq.heappush(heap, (heights[k], seq, there, dst_cell[k], src_cell[k]))
                 seq += 1
+    return done, spill_in, spill_out
 
+
+def _reverse_spill_paths(receivers, count, done, spill_in, spill_out):
+    """Reverse each basin's path from its pit up to its spill cell."""
     routed = receivers.copy()
     old = memoryview(receivers)
     for here in range(count):
@@ -235,6 +232,28 @@ def _route_pits(z, valid, receivers, edge, cols):
         out = spill_out[here]
         routed[path[0]] = path[0] if out < 0 else out
     return routed
+
+
+def _route_pits(z, valid, receivers, edge, cols):
+    """Receivers with every pit drained out through its spill point (see the module notes)."""
+    flat_z = z.ravel()
+    pits = np.flatnonzero((receivers == np.arange(z.size, dtype=np.int64)) & valid.ravel())
+    count = pits.size
+    if count == 0:
+        return receivers
+    basin = np.full(z.size, -1, dtype=np.int64)
+    basin[pits] = np.arange(count)
+    basin = basin[_pit_labels(receivers)]  # -1 on NoData
+    del pits
+
+    start, dst, src_cell, dst_cell, heights = _basin_graph(z, valid, basin, cols, count)
+    edge_cells = np.flatnonzero(edge).tolist()
+    edge_basins = basin[edge_cells].tolist()
+    del basin
+    done, spill_in, spill_out = _flood_basins(
+        flat_z, edge_cells, edge_basins, count, start, dst, src_cell, dst_cell, heights
+    )
+    return _reverse_spill_paths(receivers, count, done, spill_in, spill_out)
 
 
 def flow_accumulation(z, valid=None, dx=1.0, dy=1.0):
@@ -328,6 +347,64 @@ def trace_lines(receivers, stream):
     return lines
 
 
+def _read_dem_for_streams(dem_path, allow_large):
+    """Open ``dem_path``, check cell limit, and return ``(z, valid, gt, dx, dy, wkt)``."""
+    source = gdal.Open(dem_path)
+    if source is None:
+        raise RuntimeError(f"DEM を読めません: {dem_path}")
+    if not allow_large:
+        check_stream_size(source.RasterXSize * source.RasterYSize)
+    band = source.GetRasterBand(1)
+    z = band.ReadAsArray().astype(np.float64)
+    nodata = band.GetNoDataValue()
+    valid = np.isfinite(z)
+    if nodata is not None:
+        valid &= z != nodata
+    gt = source.GetGeoTransform()
+    # Width and height of a cell, also on a rotated grid (gt[2] and gt[4] not 0).
+    dx, dy = math.hypot(gt[1], gt[4]), math.hypot(gt[2], gt[5])
+    wkt = source.GetProjection()
+    source = band = None
+    return z, valid, gt, dx, dy, wkt
+
+
+def _write_stream_gpkg(out_path, layer_name, wkt, gt, cols, lines, accumulation, cell_area, tolerance):
+    """Write simplified stream ``lines`` to a new GeoPackage and return the feature count."""
+    srs = osr.SpatialReference()
+    if wkt:
+        srs.ImportFromWkt(wkt)
+    if os.path.exists(out_path):
+        ogr.GetDriverByName("GPKG").DeleteDataSource(out_path)
+    target = ogr.GetDriverByName("GPKG").CreateDataSource(out_path)
+    if target is None:
+        raise RuntimeError(f"沢のファイルを作れません: {out_path}")
+    layer = target.CreateLayer(layer_name, srs=srs, geom_type=ogr.wkbLineString)
+    layer.CreateField(ogr.FieldDefn(AREA_FIELD, ogr.OFTReal))
+    written = 0
+    layer.StartTransaction()
+    for line in lines:
+        if len(line) < 2:
+            continue
+        cells = np.asarray(line)
+        xs = gt[0] + (cells % cols + 0.5) * gt[1] + (cells // cols + 0.5) * gt[2]
+        ys = gt[3] + (cells % cols + 0.5) * gt[4] + (cells // cols + 0.5) * gt[5]
+        geometry = ogr.Geometry(ogr.wkbLineString)
+        for x, y in zip(xs.tolist(), ys.tolist()):
+            geometry.AddPoint_2D(x, y)
+        geometry = geometry.Simplify(tolerance)
+        if geometry is None or geometry.IsEmpty():
+            continue
+        feature = ogr.Feature(layer.GetLayerDefn())
+        feature.SetField(0, round(float(accumulation[line[-1]]) * cell_area / 10000.0, 4))
+        feature.SetGeometry(geometry)
+        layer.CreateFeature(feature)
+        written += 1
+    layer.CommitTransaction()
+    target.FlushCache()
+    layer = target = None
+    return written
+
+
 def extract_streams(
     dem_path,
     out_path,
@@ -360,22 +437,7 @@ def extract_streams(
     """
     if not threshold_ha or threshold_ha <= 0:
         raise ValueError("沢の集水面積閾値は 0 より大きくしてください。")
-    source = gdal.Open(dem_path)
-    if source is None:
-        raise RuntimeError(f"DEM を読めません: {dem_path}")
-    if not allow_large:
-        check_stream_size(source.RasterXSize * source.RasterYSize)
-    band = source.GetRasterBand(1)
-    z = band.ReadAsArray().astype(np.float64)
-    nodata = band.GetNoDataValue()
-    valid = np.isfinite(z)
-    if nodata is not None:
-        valid &= z != nodata
-    gt = source.GetGeoTransform()
-    # Width and height of a cell, also on a rotated grid (gt[2] and gt[4] not 0).
-    dx, dy = math.hypot(gt[1], gt[4]), math.hypot(gt[2], gt[5])
-    wkt = source.GetProjection()
-    source = band = None
+    z, valid, gt, dx, dy, wkt = _read_dem_for_streams(dem_path, allow_large)
 
     receivers, accumulation = flow_accumulation(z, valid, dx, dy)
     cell_area = dx * dy
@@ -386,38 +448,7 @@ def extract_streams(
         stream = _even_out_runs(trace_lines(receivers, stream), stream & steep, run)
     lines = trace_lines(receivers, stream)
 
-    srs = osr.SpatialReference()
-    if wkt:
-        srs.ImportFromWkt(wkt)
-    if os.path.exists(out_path):
-        ogr.GetDriverByName("GPKG").DeleteDataSource(out_path)
-    target = ogr.GetDriverByName("GPKG").CreateDataSource(out_path)
-    if target is None:
-        raise RuntimeError(f"沢のファイルを作れません: {out_path}")
-    layer = target.CreateLayer(layer_name, srs=srs, geom_type=ogr.wkbLineString)
-    layer.CreateField(ogr.FieldDefn(AREA_FIELD, ogr.OFTReal))
-    cols = z.shape[1]
     tolerance = max(dx, dy)  # one cell: removes the D8 stair steps
-    written = 0
-    layer.StartTransaction()
-    for line in lines:
-        if len(line) < 2:
-            continue
-        cells = np.asarray(line)
-        xs = gt[0] + (cells % cols + 0.5) * gt[1] + (cells // cols + 0.5) * gt[2]
-        ys = gt[3] + (cells % cols + 0.5) * gt[4] + (cells // cols + 0.5) * gt[5]
-        geometry = ogr.Geometry(ogr.wkbLineString)
-        for x, y in zip(xs.tolist(), ys.tolist()):
-            geometry.AddPoint_2D(x, y)
-        geometry = geometry.Simplify(tolerance)
-        if geometry is None or geometry.IsEmpty():
-            continue
-        feature = ogr.Feature(layer.GetLayerDefn())
-        feature.SetField(0, round(float(accumulation[line[-1]]) * cell_area / 10000.0, 4))
-        feature.SetGeometry(geometry)
-        layer.CreateFeature(feature)
-        written += 1
-    layer.CommitTransaction()
-    target.FlushCache()
-    layer = target = None
-    return written
+    return _write_stream_gpkg(
+        out_path, layer_name, wkt, gt, z.shape[1], lines, accumulation, cell_area, tolerance
+    )
