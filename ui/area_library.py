@@ -468,6 +468,7 @@ class AreaLibraryMixin:
         except RuntimeError as exc:
             notify_user(self.iface, LOG_TAG, str(exc))
             return []
+        self._tell_area_notices()  # outlines repaired or left out
         scope, accepted = QInputDialog.getItem(
             self, "調査範囲の取り込み", f"{len(found)} 件の保存先:", SCOPES, 0, False
         )
