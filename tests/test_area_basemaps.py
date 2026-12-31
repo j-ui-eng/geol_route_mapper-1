@@ -92,6 +92,11 @@ def _layer_ids(group_name):
     return {node.layerId() for node in group.findLayers()}
 
 
+def _gpkg_names(group_name):
+    group = QgsProject.instance().layerTreeRoot().findGroup(group_name)
+    return {os.path.basename(node.layer().source().split("|")[0]) for node in group.findLayers()}
+
+
 def _corners(rect):
     return [rect.xMinimum(), rect.yMinimum(), rect.xMaximum(), rect.yMaximum()]
 
@@ -112,15 +117,20 @@ class TestAreaBasemapRun(_AreaCase):
 
     def test_the_chosen_area_names_the_basemap(self):
         self.dock.bm_fetch_roads.setChecked(False)
-        self.dock.add_area("north", (RECT, "EPSG:6676"), shared=True)
+        self.dock.add_area("north", (RECT, "EPSG:6676"), shared=False)
         self.assertEqual(self._captured_label(), "north")
         self.dock._select_area("指定なし")
         self.assertEqual(self._captured_label(), "")
 
+    def test_a_shared_area_is_named_as_the_list_shows_it(self):
+        self.dock.bm_fetch_roads.setChecked(False)
+        self.dock.add_area("north", (RECT, "EPSG:6676"), shared=True)
+        self.assertEqual(self._captured_label(), "north（共有）")
+
     def test_a_polygon_area_names_its_basemap(self):
         self.dock.bm_fetch_roads.setChecked(False)
         self.dock.add_area(
-            "camp", (RECT, "EPSG:6676"), shared=True, polygon=QgsGeometry.fromWkt(TRIANGLE)
+            "camp", (RECT, "EPSG:6676"), shared=False, polygon=QgsGeometry.fromWkt(TRIANGLE)
         )
         self.assertEqual(self._captured_label(), "camp")
 
@@ -153,7 +163,7 @@ class TestAreaBasemapRun(_AreaCase):
         dock = self.dock
         dock.bm_fetch_roads.setChecked(False)
         rect = QgsRectangle(-43800.123456789, 27700.1, -43500.3, 28000.7)
-        dock.add_area("north", (rect, "EPSG:6676"), shared=True)
+        dock.add_area("north", (rect, "EPSG:6676"), shared=False)
         dock._restore_ranges(json.loads(json.dumps(dock._range_state())))
         self.assertEqual(self._captured_label(), "north")
         # Rounding in a round trip through text is not a different range.
@@ -175,7 +185,7 @@ class TestAreaBasemapRun(_AreaCase):
     def test_drawing_elsewhere_keeps_the_basemap_of_the_area(self):
         dock = self.dock
         dock.bm_fetch_roads.setChecked(False)
-        dock.add_area("north", (RECT, "EPSG:6676"), shared=True)
+        dock.add_area("north", (RECT, "EPSG:6676"), shared=False)
         with patch_ui("default_trials_dir", lambda: self.folder), patch_ui("notify_user"):
             dock._on_generate_basemap()
             north_ids = _layer_ids("Basemap_north")
@@ -185,10 +195,27 @@ class TestAreaBasemapRun(_AreaCase):
         self.assertEqual(basemaps, ["Basemap", "Basemap_north"])
         self.assertEqual(_layer_ids("Basemap_north"), north_ids)
 
+    def test_a_project_area_and_a_shared_area_of_one_name_keep_two_basemaps(self):
+        dock = self.dock
+        dock.bm_fetch_roads.setChecked(False)
+        dock.add_area("north", (RECT, "EPSG:6676"), shared=False)
+        dock.add_area("north", (RECT, "EPSG:6676"), shared=True)
+        with patch_ui("default_trials_dir", lambda: self.folder), patch_ui("notify_user"):
+            dock._on_generate_basemap()  # the shared one, chosen last
+            shared_ids = _layer_ids("Basemap_north（共有）")
+            dock._select_area("north")
+            dock._on_generate_basemap()
+        basemaps = [name for name in self._names() if name.startswith("Basemap")]
+        self.assertEqual(basemaps, ["Basemap_north", "Basemap_north（共有）"])
+        self.assertEqual(_layer_ids("Basemap_north（共有）"), shared_ids)
+        files = {name: _gpkg_names(name) for name in basemaps}
+        self.assertEqual(files["Basemap_north"], {"basemap_north.gpkg"})
+        self.assertEqual(files["Basemap_north（共有）"], {"basemap_north（共有）.gpkg"})
+
     def test_the_api_takes_the_area_name_only_for_the_area_itself(self):
         from geol_route_mapper.core.api import GeolRouteMapperAPI
 
-        self.dock.add_area("north", (RECT, "EPSG:6676"), shared=True)
+        self.dock.add_area("north", (RECT, "EPSG:6676"), shared=False)
         api = GeolRouteMapperAPI(type("Plugin", (), {"dock_widget": self.dock})())
         run = dict(crs="EPSG:6676", fetch_roads=False, aux_interval=0)
         with patch.object(api_module, "default_trials_dir", lambda: self.folder):
@@ -200,6 +227,19 @@ class TestAreaBasemapRun(_AreaCase):
         basemaps = [name for name in self._names() if name.startswith("Basemap")]
         self.assertEqual(basemaps, ["Basemap", "Basemap_north"])
         self.assertEqual(_layer_ids("Basemap_north"), north_ids)
+
+    def test_the_api_extent_is_a_rectangle_so_a_polygon_area_gives_basemap(self):
+        from geol_route_mapper.core.api import GeolRouteMapperAPI
+
+        triangle = QgsGeometry.fromWkt(TRIANGLE)
+        self.dock.add_area("camp", (RECT, "EPSG:6676"), shared=False, polygon=triangle)
+        api = GeolRouteMapperAPI(type("Plugin", (), {"dock_widget": self.dock})())
+        run = dict(crs="EPSG:6676", fetch_roads=False, aux_interval=0)
+        with patch.object(api_module, "default_trials_dir", lambda: self.folder):
+            result = api.generate_basemap(extent=_corners(triangle.boundingBox()), **run)
+        self.assertTrue(result["ok"], result)
+        basemaps = [name for name in self._names() if name.startswith("Basemap")]
+        self.assertEqual(basemaps, ["Basemap"])
 
     def test_a_named_run_makes_its_own_group_and_file(self):
         options = bg.BasemapOptions(fetch_roads=False, group_label="north")

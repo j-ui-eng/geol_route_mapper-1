@@ -197,15 +197,17 @@ class AreaLibraryMixin:
         canvas.refresh()
 
     def _area_basemap_label(self):
-        """The chosen area's name for its own basemap group, or "" (one ``Basemap``).
+        """The chosen area's label for its own basemap group, or "" (one ``Basemap``).
 
-        The name is used only while the basemap range is that area: a range drawn
-        elsewhere (or the whole DEM) must not replace the area's basemap.
+        The label is the one the list shows, so a shared area ("name（共有）") and a
+        project area of the same name keep two basemaps. It is used only while the
+        basemap range is that area: a range drawn elsewhere (or the whole DEM) must
+        not replace the area's basemap.
         """
         data = self.area_combo.currentData()
         if data is None or not range_is_area(self.bm_range.extent, self.bm_range.polygon, self._survey_area()):
             return ""
-        return data[0]
+        return area_label(data[0], data[1])
 
     def _apply_area(self, *_):
         area = self._survey_area()

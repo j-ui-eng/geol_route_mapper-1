@@ -469,7 +469,7 @@ class BasemapOptions:
     stream_threshold: float = STREAM_THRESHOLD_HA  # catchment area (ha)
     stream_min_slope: float = STREAM_MIN_SLOPE  # degrees
     stream_allow_large: bool = False  # streams over ``streams.MAX_STREAM_CELLS`` cells
-    group_label: str = ""  # a survey area's name: the group becomes ``Basemap_<name>``
+    group_label: str = ""  # a survey area as listed ("name" or "name（共有）"): ``Basemap_<label>``
 
 
 @dataclass

@@ -193,7 +193,8 @@ OPERATIONS = {
             "extra_dems": _arg("[layer | id | name] | None", None, "入力 DEM につなげる DEM。None はパネルの「つなげる DEM」"),
         },
         "returns": "layers（id・name・crs・feature_count）、roads_missing、streams_missing、timing。extent=None は DEM 全体。"
-        "パネルで調査範囲を選んでいて、extent と crs がその範囲と同じときだけ、グループは Basemap_<範囲の名前>（ほかは Basemap）",
+        "パネルで調査範囲を選んでいて、extent と crs がその範囲と同じときだけ、グループは Basemap_<範囲の名前>"
+        "（共有の範囲は Basemap_<名前>（共有））。ほかは Basemap。extent は矩形なので、多角形の調査範囲も Basemap",
         "errors": [
             "invalid_argument: 間隔・モード",
             "road_unavailable: on_road_error='error' で道路なし",
