@@ -196,7 +196,7 @@ OPERATIONS = {
         "errors": [
             "invalid_argument: 間隔・モード",
             "road_unavailable: on_road_error='error' で道路なし",
-            f"too_many_cells: streams=True で範囲が {streams_module.MAX_STREAM_CELLS:,} セル超。cells・limit・memory_gb を返し、何も作らない",
+            f"too_many_cells: streams=True で範囲が {streams_module.MAX_STREAM_CELLS:,} セル超。cells・limit・memory_gb（通常の目安）・memory_gb_max（くぼ地が多い DEM の目安）を返し、何も作らない",
         ],
     },
     "list_outcrops": {"summary": "露頭テーブルの行を返す（x, y はモデル座標系）。", "args": {}, "returns": "outcrops（row・enabled・x・y・z・strike_deg・dip_deg・kind・label）、crs"},
@@ -761,6 +761,7 @@ class GeolRouteMapperAPI:
                 cells=exc.cells,
                 limit=exc.limit,
                 memory_gb=round(streams_module.estimated_memory_gb(exc.cells), 1),
+                memory_gb_max=round(streams_module.estimated_memory_gb_max(exc.cells), 1),
             ) from exc
         dock._add_basemap_dems(run)
         group = QgsProject.instance().layerTreeRoot().findGroup("Basemap")

@@ -34,7 +34,7 @@ from ..core.basemap_generator import (
     BasemapOptions,
     build_basemap,
 )
-from ..core.streams import MAX_STREAM_CELLS, STREAM_MIN_SLOPE, STREAM_THRESHOLD_HA, estimated_memory_gb
+from ..core.streams import MAX_STREAM_CELLS, STREAM_MIN_SLOPE, STREAM_THRESHOLD_HA, memory_range_text
 from ..core.roads import LOCAL_ROAD_FILE_FILTER
 from ..core.dem import (
     add_below,
@@ -313,7 +313,7 @@ class BasemapTabMixin:
             box.setWindowTitle("沢の抽出")
             box.setText(
                 f"沢を抽出する範囲が大きく、メモリを多く使います（{cells:,} セル、"
-                f"目安は約 {estimated_memory_gb(cells):.1f} GB）。\n"
+                f"目安は{memory_range_text(cells)}）。\n"
                 "メモリが足りないと QGIS が止まることがあります。範囲を狭めると軽くなります。\n"
                 "「やめる」を選ぶと、沢だけ作らずにベースマップを作ります。\n\n"
                 "沢の抽出を続けますか？"

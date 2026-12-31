@@ -281,7 +281,7 @@ class StreamPanelTest(unittest.TestCase):
         self.assertEqual({b.text() for b in box.buttons()}, {"続ける", "やめる"})
         self.assertEqual(box.defaultButton().text(), "やめる")
         self.assertIn("10,000 セル", box.text())
-        self.assertIn("GB", box.text())
+        self.assertIn(f"目安は{streams.memory_range_text(10_000)}", box.text())  # usual to many pits
         self.assertIn("沢だけ作らず", box.text())
         # The rest of the basemap is made; only the streams are left out, and the person is told.
         group = QgsProject.instance().layerTreeRoot().findGroup("Basemap")
@@ -306,6 +306,10 @@ class StreamSizeLimitTest(_Folder):
         self.assertAlmostEqual(
             streams.estimated_memory_gb(25_000_000), 25_000_000 * streams.BYTES_PER_CELL / 1e9
         )
+        # Many pits (white noise) cost about 128 bytes per cell: the estimate is a range.
+        self.assertEqual((streams.BYTES_PER_CELL, streams.BYTES_PER_CELL_MAX), (100, 130))
+        self.assertAlmostEqual(streams.estimated_memory_gb_max(25_000_000), 3.25)
+        self.assertEqual(streams.memory_range_text(streams.MAX_STREAM_CELLS), "約 2.0〜2.6 GB")
 
     def test_a_dem_over_the_limit_is_refused_with_the_reason(self):
         dem = write_dem(self.tmp, valley())  # 60 x 41 = 2,460 cells
@@ -316,7 +320,7 @@ class StreamSizeLimitTest(_Folder):
             self.assertIsInstance(caught.exception, ValueError)
             self.assertEqual(caught.exception.cells, 2460)
             message = str(caught.exception)
-            for part in ("2,460 セル", "上限 100 セル", "GB", "範囲を狭める"):
+            for part in ("2,460 セル", "上限 100 セル", streams.memory_range_text(2460), "範囲を狭める"):
                 self.assertIn(part, message)
             self.assertFalse(os.path.exists(out))
             self.assertGreater(streams.extract_streams(dem, out, threshold_ha=0.01, allow_large=True), 0)

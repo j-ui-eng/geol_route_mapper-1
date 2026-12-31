@@ -41,14 +41,26 @@ AREA_FIELD = "AREA_HA"
 # Memory. Measured before the routing was made lighter: 25 million cells peaked at about
 # 5.44 GB, 5.44e9 / 25e6 = about 218 bytes per cell. The lighter routing peaks at about
 # 40 % of the old one on the same DEMs (tracemalloc: 196-211 -> 71-83 bytes per cell),
-# so 218 x 0.4 = about 87, rounded up to 100 bytes per cell.
+# so 218 x 0.4 = about 87, rounded up to 100 bytes per cell. A DEM full of pits (white
+# noise) needs about 128 bytes per cell, so the worst case is taken as 130.
 BYTES_PER_CELL = 100
-MAX_STREAM_CELLS = 20_000_000  # about 2 GB; more asks first (panel) or is refused (API)
+BYTES_PER_CELL_MAX = 130
+MAX_STREAM_CELLS = 20_000_000  # about 2-3 GB; more asks first (panel) or is refused (API)
 
 
 def estimated_memory_gb(cells):
-    """Rough peak memory (GB) of a stream run over ``cells`` DEM cells."""
+    """Rough peak memory (GB) of a stream run over ``cells`` DEM cells, for a usual DEM."""
     return cells * BYTES_PER_CELL / 1e9
+
+
+def estimated_memory_gb_max(cells):
+    """Peak memory (GB) of a stream run over ``cells`` DEM cells when the DEM is full of pits."""
+    return cells * BYTES_PER_CELL_MAX / 1e9
+
+
+def memory_range_text(cells):
+    """The memory estimate as a range, usual to many pits, e.g. ``約 2.0〜2.6 GB``."""
+    return f"約 {estimated_memory_gb(cells):.1f}〜{estimated_memory_gb_max(cells):.1f} GB"
 
 
 class StreamSizeError(ValueError):
@@ -57,7 +69,7 @@ class StreamSizeError(ValueError):
     def __init__(self, cells, limit):
         super().__init__(
             f"沢を抽出するには DEM が大きすぎます（{cells:,} セル、上限 {limit:,} セル。"
-            f"必要なメモリの目安は約 {estimated_memory_gb(cells):.1f} GB）。"
+            f"必要なメモリの目安は{memory_range_text(cells)}）。"
             "範囲を狭めるか、解像度の粗い DEM を使ってください。"
         )
         self.cells = cells
