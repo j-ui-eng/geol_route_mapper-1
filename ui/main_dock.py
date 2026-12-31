@@ -102,8 +102,12 @@ class GeolRouteMapperDockWidget(
         signal.connect(slot)
         self._project_connections.append((signal, slot))
 
+    def _listen_to_canvas(self, signal, slot):
+        """Connect ``slot`` to a signal of the map canvas, which outlives the plugin too; undone by ``disconnect_project``."""
+        self._listen_to_project(signal, slot)
+
     def disconnect_project(self):
-        """Stop listening to the project (called by the plugin's ``unload``).
+        """Stop listening to the project and the map canvas (called by the plugin's ``unload``).
 
         When QGIS quits it unloads the plugin and only then destroys the project. The dock
         is still alive at that point (``deleteLater`` needs the event loop, which has
