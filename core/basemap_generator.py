@@ -414,7 +414,7 @@ class BasemapOptions:
     contour_colour: str = DEFAULT_CONTOUR_COLOUR
     fetch_roads: bool = True
     prefer_gsi: bool = True
-    group_label: str = ""  # a survey area's name: the group becomes ``Basemap_<name>``
+    group_label: str = ""  # a survey area as listed ("name" or "name（共有）"): ``Basemap_<label>``
 
 
 @dataclass
