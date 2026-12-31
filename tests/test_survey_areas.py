@@ -472,6 +472,44 @@ class TestAreaExport(_AreaCase):
         self.assertEqual(found[0].featureCount(), 1)
         self.assertEqual(found[0].crs().authid(), "EPSG:6676")
 
+    def _export_as(self, path, choice=None):
+        """Export with the file dialog giving ``path``; a question is answered with ``choice``."""
+        from geol_route_mapper.ui import area_library
+
+        asked = []
+
+        def press(box):
+            asked.append((box.text(), box.defaultButton().text()))
+            [button] = [b for b in box.buttons() if b.text() == choice]
+            button.click()
+
+        with patch.object(area_library.QFileDialog, "getSaveFileName", return_value=(path, "")), \
+                patch.object(area_library.QMessageBox, "exec_", press):
+            self.dock._on_export_area()
+        return asked
+
+    def test_an_added_extension_asks_before_writing_into_a_file_that_exists(self):
+        self.dock.add_area("north", (RECT, "EPSG:6676"), shared=False)
+        path = os.path.join(self.folder, "north")
+        # The file dialog itself asked about "north.gpkg": no second question.
+        self.assertEqual(self._export_as(path + ".gpkg"), [])
+        self.assertEqual(len(QgsProject.instance().mapLayersByName("north")), 1)
+        before = os.path.getmtime(path + ".gpkg")
+        asked = self._export_as(path, "やめる")
+        self.assertEqual(len(asked), 1)
+        self.assertIn("north.gpkg", asked[0][0])
+        self.assertEqual(asked[0][1], "やめる")  # the default is to stop
+        self.assertEqual(os.path.getmtime(path + ".gpkg"), before)
+        self.assertEqual(len(QgsProject.instance().mapLayersByName("north")), 1)
+        self.assertEqual(len(self._export_as(path, "上書きする")), 1)
+        self.assertEqual(len(QgsProject.instance().mapLayersByName("north")), 2)
+
+    def test_an_added_extension_for_a_new_file_asks_nothing(self):
+        self.dock.add_area("north", (RECT, "EPSG:6676"), shared=False)
+        path = os.path.join(self.folder, "north")
+        self.assertEqual(self._export_as(path), [])
+        self.assertTrue(os.path.exists(path + ".gpkg"))
+
     def test_no_area_or_cancel_writes_nothing(self):
         from geol_route_mapper.ui import area_library
 

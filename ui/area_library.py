@@ -339,10 +339,14 @@ class AreaLibraryMixin:
 
     def _confirm_overwrite(self, label):
         """True when the person chooses to replace the area already called ``label``."""
+        return self._ask_overwrite("調査範囲の登録", f"「{label}」は登録済みです。上書きしますか。")
+
+    def _ask_overwrite(self, title, text):
+        """True when the person presses 「上書きする」; 「やめる」 is the default."""
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Question)
-        box.setWindowTitle("調査範囲の登録")
-        box.setText(f"「{label}」は登録済みです。上書きしますか。")
+        box.setWindowTitle(title)
+        box.setText(text)
         overwrite = box.addButton("上書きする", QMessageBox.AcceptRole)
         cancel = box.addButton("やめる", QMessageBox.RejectRole)
         box.setDefaultButton(cancel)
@@ -382,6 +386,13 @@ class AreaLibraryMixin:
             return
         if not path.lower().endswith(".gpkg"):
             path += ".gpkg"
+            # the file dialog asked about the name without the extension, not this one
+            if os.path.exists(path) and not self._ask_overwrite(
+                "調査範囲の出力",
+                f"「{os.path.basename(path)}」はもうあります。上書きしますか。"
+                "同じ名前のレイヤだけを置き換え、ほかのレイヤは残します。",
+            ):
+                return
         try:
             saved = write_layers([area_layer(name, extent, authid, polygon_wkt)], path)
         except RuntimeError as exc:
