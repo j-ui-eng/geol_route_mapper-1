@@ -22,6 +22,7 @@ from qgis.core import (
 )
 from qgis.gui import QgsMapLayerComboBox
 from ..core.basemap_generator import connect_scratch_cleanup
+from .area_library import AreaLibraryMixin
 from .extra_tools import ExtraToolsMixin
 from .field_inputs import FieldInputMixin
 from .tab_basemap import BasemapTabMixin
@@ -58,6 +59,7 @@ from .theme import apply_theme, mark_status
 
 
 class GeolRouteMapperDockWidget(
+    AreaLibraryMixin,
     BasemapTabMixin,
     CompositionMixin,
     DataImportMixin,
@@ -171,6 +173,7 @@ class GeolRouteMapperDockWidget(
         self._listen_to_project(QgsProject.instance().layersAdded, self._exclude_non_dems)
         self._listen_to_project(QgsProject.instance().layersAdded, self._exclude_own_points)
         dem_form = QFormLayout()
+        dem_form.addRow("調査範囲:", self._build_area_row(container))
         dem_form.addRow("入力DEM:", self.dem_combo)
         # Off: results are saved to files as before. On: memory layers, written to no file.
         self.scratch_output = QCheckBox("一時スクラッチレイヤで作る", container)
@@ -215,6 +218,7 @@ class GeolRouteMapperDockWidget(
         export_scroll.setWidgetResizable(True)
         export_scroll.setWidget(self._build_export_tab())
         self.tabs.addTab(export_scroll, "3. 出力")
+        self._add_area_buttons()
         self.tabs.currentChanged.connect(self._on_tab_changed)
 
         layout.addWidget(self.tabs)
