@@ -412,7 +412,7 @@ def create_basemap_groups(contour_layers, road_layer=None, project=None, stream_
             parent = existing.parent()
             if name != BASEMAP_GROUP_NAME:  # an area's basemap keeps its place
                 place = (parent, parent.children().index(existing))
-            (parent if place is not None else root).removeChildNode(existing)
+            parent.removeChildNode(existing)  # also when it was moved into another group
 
     if place is not None:
         group = place[0].insertGroup(place[1], name)
