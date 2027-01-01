@@ -215,8 +215,7 @@ class TestAreaOnTheMap(_AreaCase):
 
         form = self.dock.widget().layout().itemAt(0).layout()
         self.assertIsInstance(form, QFormLayout)
-        labels = [form.itemAt(row, QFormLayout.LabelRole).widget().text() for row in range(2)]
-        self.assertEqual(labels, ["調査範囲:", "入力DEM:"])
+        self.assertEqual(form.itemAt(0, QFormLayout.LabelRole).widget().text(), "調査範囲:")
 
     def test_choosing_an_area_outlines_it_and_zooms_to_it(self):
         self.canvas.setExtent(QgsRectangle(-60000, 10000, -59000, 11000))

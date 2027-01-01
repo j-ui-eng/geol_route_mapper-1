@@ -80,6 +80,7 @@ class BasemapTabMixin:
             "座標系と解像度は選んだ DEM にそろえ、重なる所は選んだ DEM を使います。"
         )
         _shrinkable(self.bm_extra_dems)
+        src_form.addRow("入力DEM:", self.dem_combo)
         src_form.addRow("つなげる DEM:", self.bm_extra_dems)
         self._refresh_extra_dems()
         self._listen_to_project(QgsProject.instance().layersAdded, self._refresh_extra_dems)
