@@ -30,6 +30,7 @@ from qgis.core import (
     QgsVectorLayer,
     QgsVectorLayerSimpleLabeling,
 )
+from qgis.PyQt.QtCore import QTimer
 from qgis.PyQt.QtGui import QColor
 
 from .fonts import map_font
@@ -486,6 +487,9 @@ SCRATCH_PREFIXES = ("geol_contours_", "geol_streams_", "geol_roads_")
 # Rasters of a scratch basemap. An empty folder goes at once; one with files (the DEM
 # layers read them) is kept here and removed when the project is cleared.
 SCRATCH_RASTER_PREFIX = "geol_scratch_"
+# The work folders of a run. ``release_temp_folder`` removes one when no layer reads it,
+# and one that is still locked then is kept with the scratch rasters.
+REMOVABLE_PREFIXES = (SCRATCH_RASTER_PREFIX, *SCRATCH_PREFIXES, "geol_clip_", "geol_hyp_", "geol_comp_")
 # QGIS deletes the plugin's modules when the plugin is switched off and imports them
 # again when it is switched on, so the kept folders and the one connection that removes
 # them live in a module of their own, which QGIS does not unload (it has no file).
@@ -495,7 +499,7 @@ _CLEANUP_STATE = "_{}_scratch_cleanup".format(__name__.split(".")[0])
 def _cleanup_state():
     state = sys.modules.get(_CLEANUP_STATE)
     if state is None:
-        state = types.ModuleType(_CLEANUP_STATE, "Kept scratch raster folders and the slot that removes them.")
+        state = types.ModuleType(_CLEANUP_STATE, "Kept temporary folders and the slot that removes them.")
         state.folders, state.slot, state.signal = set(), None, None
         sys.modules[_CLEANUP_STATE] = state
     return state
@@ -504,20 +508,38 @@ def _cleanup_state():
 _scratch_rasters = _cleanup_state().folders
 
 
-def _is_scratch_raster_folder(folder):
-    """True only for a ``geol_scratch_`` folder right in the temporary folder: one this plugin made."""
+def _is_removable_folder(folder):
+    """True only for a folder of ``REMOVABLE_PREFIXES`` right in the temporary folder: one this plugin made."""
     real = os.path.realpath(folder)
     temp = os.path.realpath(tempfile.gettempdir())
     return (
         os.path.normcase(os.path.dirname(real)) == os.path.normcase(temp)
-        and os.path.basename(real).startswith(SCRATCH_RASTER_PREFIX)
+        and os.path.basename(real).startswith(REMOVABLE_PREFIXES)
         and os.path.isdir(real)
     )
 
 
+def _is_read_by_a_layer(folder):
+    """True while a layer of the project reads a file in ``folder``."""
+    root = os.path.normcase(os.path.realpath(folder)) + os.sep
+    return any(
+        os.path.normcase(os.path.realpath(layer.source().split("|")[0])).startswith(root)
+        for layer in QgsProject.instance().mapLayers().values()
+    )
+
+
+def _remove_unread(folder):
+    """Remove ``folder`` unless a layer reads it. One that is still locked stays: no error."""
+    if _is_removable_folder(folder) and not _is_read_by_a_layer(folder):
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def _settle_scratch_folder(folder):
-    """Remove a scratch raster folder at once when it is empty, else keep it for ``remove_scratch_rasters``."""
-    if not _is_scratch_raster_folder(folder):
+    """Remove a scratch raster folder at once when it is empty, else keep it for ``remove_scratch_rasters``.
+
+    Its DEM layers may join the project only after this call, so a folder with files is kept.
+    """
+    if not _is_removable_folder(folder):
         return
     if os.listdir(folder):
         _scratch_rasters.add(os.path.realpath(folder))
@@ -525,18 +547,38 @@ def _settle_scratch_folder(folder):
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def remove_scratch_rasters():
-    """Remove the kept scratch raster folders; call it once no layer reads them (the project is cleared).
+def release_temp_folder(folder):
+    """Remove a work folder whose files are no longer needed.
 
-    A folder still locked stays in the list and is tried again next time.
+    One that a layer reads, or that is still locked, is kept and tried again by
+    ``remove_scratch_rasters``. Folders this plugin did not make are left alone.
+    """
+    if not _is_removable_folder(folder):
+        return
+    gc.collect()
+    _remove_unread(folder)
+    if os.path.isdir(folder):
+        _scratch_rasters.add(os.path.realpath(folder))
+
+
+def remove_scratch_rasters():
+    """Remove the kept folders; called when the project is cleared, as no layer reads them then.
+
+    A folder still locked is tried once more from the event loop: QGIS may delete the layers
+    only there. One locked even then stays in the list and is tried again next time.
     """
     if not _scratch_rasters:
         return
     gc.collect()
+    _sweep_kept_folders()
+    if _scratch_rasters:
+        QTimer.singleShot(0, _sweep_kept_folders)
+
+
+def _sweep_kept_folders():
     for folder in sorted(_scratch_rasters):
-        if _is_scratch_raster_folder(folder):
-            shutil.rmtree(folder, ignore_errors=True)
-        if not _is_scratch_raster_folder(folder):
+        _remove_unread(folder)
+        if not _is_removable_folder(folder):
             _scratch_rasters.discard(folder)
 
 
@@ -587,10 +629,9 @@ def _scratch_folders(layers):
 
 
 def _remove_folders(folders):
-    """Remove ``folders`` once nothing reads them. One that is still locked stays: no error."""
-    gc.collect()
+    """``release_temp_folder`` for each of ``folders``."""
     for folder in folders:
-        shutil.rmtree(folder, ignore_errors=True)
+        release_temp_folder(folder)
 
 
 def generate_basemap(proj_dem, options, folder, iface=None, road_picker=None):
@@ -695,7 +736,6 @@ class BasemapRun:
     result: BasemapResult
     dem: object
     filled_dem: object = None  # the ``_filled`` layer when the fill changed the DEM
-    proj_dem: object = None
     mosaic_dem: object = None  # the joined DEM when other DEMs were joined to it
 
 
@@ -772,6 +812,7 @@ def build_basemap(
     else:
         folder = folder or outputs_dir(default_trials_dir())
         os.makedirs(folder, exist_ok=True)
+    clipped = None  # the DEM cut to the range: read only during the run
     try:
         source, filled = dem, None  # ``source`` stays the layer the person chose
         if fill_distance:
@@ -783,7 +824,7 @@ def build_basemap(
         if mosaic is not None:
             proj_dem = mosaic
         if extent is not None:
-            proj_dem = clip_layer(proj_dem, extent)
+            proj_dem = clipped = clip_layer(proj_dem, extent)
         skipped = None
         if options.streams and not options.stream_allow_large:
             # Before the contours, so that no basemap layer is made when the run stops here.
@@ -801,10 +842,12 @@ def build_basemap(
         result = generate_basemap(proj_dem, options, None if scratch else folder, iface, road_picker)
         if skipped is not None:
             result.streams_skipped, result.stream_limit = skipped.cells, skipped.limit
+        remember_basemap_extent(proj_dem)
     finally:
         if scratch:  # done or failed: an empty folder goes now, one with files when the project is cleared
             _settle_scratch_folder(folder)
-    remember_basemap_extent(proj_dem)
-    return BasemapRun(
-        result=result, dem=source, filled_dem=filled, proj_dem=proj_dem, mosaic_dem=mosaic
-    )
+        if clipped is not None:
+            clip_folder = os.path.dirname(clipped.source())
+            clipped = proj_dem = None  # let go of the file before its folder goes
+            release_temp_folder(clip_folder)
+    return BasemapRun(result=result, dem=source, filled_dem=filled, mosaic_dem=mosaic)

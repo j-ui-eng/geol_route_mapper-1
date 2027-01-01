@@ -33,6 +33,7 @@ from qgis.core import (
     QgsProject,
 )
 from ..core import trial_groups
+from ..core.basemap_generator import release_temp_folder
 from ..core.azimuth import (
     azimuth_correction,
     corrected_params,
@@ -425,13 +426,8 @@ class ModelTabMixin:
         params = corrected_params(
             trial_data["mode"], trial_data["params"], trial_data.get("azimuth_correction_deg", 0.0)
         )
-        surface = self._build_trial_surface(proj_dem, trial_data, params, group_name)
-        point_layers, worst_misfit, checks = self._build_point_layers(
-            proj_dem, trial_data, params, group_name, surface["stratum_path"]
-        )
-        self._register_trial_group(
-            group_name, model_name, trial_data, params, proj_dem, surface["contours"], point_layers, worst_misfit,
-            scratch=scratch,
+        notes, worst_misfit, checks = self._add_trial_layers(
+            proj_dem, trial_data, params, group_name, model_name, scratch
         )
         self.sync_hypothesis_groups(active_group_name=group_name)
         json_path = (
@@ -442,7 +438,7 @@ class ModelTabMixin:
         self._last_trial = {
             "worst_misfit_m": worst_misfit,
             "json_path": json_path,
-            "warnings": [*surface["notes"].get("warnings", []), *checks.get("warnings", [])],
+            "warnings": [*notes.get("warnings", []), *checks.get("warnings", [])],
             "side_check": checks.get("side_check"),
             "outlier_checks": checks.get("outlier_checks"),
         }
@@ -456,9 +452,29 @@ class ModelTabMixin:
         )
         return index, f"{self.TRIAL_GROUP_PREFIX}{index:02d}_{model_name}"
 
-    def _build_trial_surface(self, proj_dem, trial_data, params, group_name):
-        """Compute the stratum surface; load its contour and boundary layers (not yet in the tree)."""
+    def _add_trial_layers(self, proj_dem, trial_data, params, group_name, model_name, scratch):
+        """Compute the trial and add its group; returns ``(notes, worst misfit, checks)``.
+
+        The work folder goes afterwards: the group's layers are copies that do not read it.
+        """
         work_dir = tempfile.mkdtemp(prefix="geol_hyp_")
+        surface = None
+        try:
+            surface = self._build_trial_surface(proj_dem, trial_data, params, group_name, work_dir)
+            point_layers, worst_misfit, checks = self._build_point_layers(
+                proj_dem, trial_data, params, group_name, surface["stratum_path"]
+            )
+            self._register_trial_group(
+                group_name, model_name, trial_data, params, proj_dem, surface["contours"], point_layers,
+                worst_misfit, scratch=scratch,
+            )
+            return surface["notes"], worst_misfit, checks
+        finally:
+            surface = None  # its layers hold files of the folder open
+            release_temp_folder(work_dir)
+
+    def _build_trial_surface(self, proj_dem, trial_data, params, group_name, work_dir):
+        """Compute the stratum surface; load its contour and boundary layers (not yet in the tree)."""
         stratum_path = os.path.join(work_dir, f"{safe_stem(group_name)}_stratum.tif")
         dem_path = proj_dem.source()
         raw_res, notes = self._compute_stratum(
