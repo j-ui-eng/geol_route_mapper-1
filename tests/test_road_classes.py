@@ -68,7 +68,7 @@ def _line(symbols):
 
 class GsiRoadClassTest(unittest.TestCase):
     def setUp(self):
-        # trail, narrow road, 5.5-13 m road, 19.5 m+ road, tunnel, road edge (ZL17), unknown
+        # trail, narrow road, 5.5-13 m road, 19.5 m+ road, tunnel, road edge, unknown
         self.layer = _layer(
             ["ft_code:integer", "rnk_width:integer"],
             [(2721, 0), (2701, 0), (2701, 2), (2701, 4), (2704, 1), (2201, None), (9999, None)],
@@ -92,10 +92,17 @@ class GsiRoadClassTest(unittest.TestCase):
         self.assertFalse(wide.useCustomDashPattern())
 
     def test_widths_follow_the_gsi_style(self):
-        # GSI std.json ZL15 stops in CSS px (1 px = 25.4 / 96 mm)
+        # GSI std.json ZL15 stops in CSS px (1 px = 25.4 / 96 mm), but the widest car road
+        # is 5 px, not 9 px, so that it does not hide the contours under it
         px = 25.4 / 96
-        for index, width_px in ((0, 1), (1, 1.5), (2, 3), (3, 9), (4, 0.5)):
+        for index, width_px in ((0, 1), (1, 1.5), (2, 3), (3, 5), (4, 0.5)):
             self.assertAlmostEqual(_line(self.drawn[index]).width(), width_px * px, places=3)
+
+    def test_trail_dash_leaves_a_gap_of_two_line_widths(self):
+        # dash 6, gap 2 line widths (MapLibre line-dasharray), so it reads apart from contours
+        trail = _line(self.drawn[0])
+        dash = [d / trail.width() for d in trail.customDashVector()]
+        self.assertEqual([round(d, 3) for d in dash], [6, 2])
 
     def test_tunnel_is_dashed(self):
         self.assertTrue(_line(self.drawn[4]).useCustomDashPattern())
@@ -104,6 +111,8 @@ class GsiRoadClassTest(unittest.TestCase):
         self.assertEqual(self.drawn[5], [])
         inactive = [r for r in self.layer.renderer().rootRule().children() if not r.active()]
         self.assertEqual(len(inactive), 1)
+        # the zoom-16 tiles carry road edges too: the label must not call them zoom 17 only
+        self.assertNotIn("17", inactive[0].label())
 
     def test_unknown_code_falls_back_to_the_single_grey_line(self):
         line = _line(self.drawn[6])

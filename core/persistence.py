@@ -5,7 +5,7 @@ import os
 import tempfile
 
 from osgeo import gdal
-from qgis.core import QgsProject, QgsVectorFileWriter, QgsVectorLayer
+from qgis.core import QgsFeatureRequest, QgsProject, QgsVectorFileWriter, QgsVectorLayer
 from qgis.PyQt.QtXml import QDomDocument
 
 
@@ -77,7 +77,7 @@ def resolve_path(stored, folder):
 
 
 def persist_layers(layers, folder, stem):
-    """Copy valid vector layers into one GeoPackage and return file-backed layers.
+    """Copy valid vector layers into one new GeoPackage and return file-backed layers.
 
     Names and styles are preserved.
 
@@ -85,8 +85,31 @@ def persist_layers(layers, folder, stem):
         RuntimeError: If a layer cannot be written or reopened.
     """
     os.makedirs(folder, exist_ok=True)
-    safe = safe_stem(stem)
-    path = unused_path(folder, safe)
+    return write_layers(layers, unused_path(folder, safe_stem(stem)))
+
+
+def layer_names_in(path):
+    """Names of the layers in the GeoPackage ``path``; [] if it cannot be read."""
+    if not os.path.exists(path):
+        return []
+    container = QgsVectorLayer(path, "", "ogr")
+    if not container.isValid():
+        return []
+    return [entry.split("!!::!!")[1] for entry in container.dataProvider().subLayers()]
+
+
+def write_layers(layers, path):
+    """Write valid vector layers into the GeoPackage ``path``, each under its own name.
+
+    Other layers already in the file are kept; one of the same name is replaced.
+    Returns file-backed copies with the names and styles of the sources.
+
+    Raises:
+        RuntimeError: If a layer cannot be written or reopened.
+    """
+    folder = os.path.dirname(path)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
     saved = []
     for source in layers:
         if source is None or not source.isValid():
@@ -109,3 +132,24 @@ def persist_layers(layers, folder, stem):
         copy.importNamedStyle(style)
         saved.append(copy)
     return saved
+
+
+def scratch_copies(layers):
+    """Memory (scratch) copies of the valid vector layers, written to no file.
+
+    Like ``persist_layers``: names, styles and custom properties are kept, and
+    ``None`` or invalid layers are left out. A filtered layer keeps only its features.
+    """
+    copies = []
+    for source in layers:
+        if source is None or not source.isValid():
+            continue
+        copy = source.materialize(QgsFeatureRequest())
+        copy.setName(source.name())
+        style = QDomDocument()
+        source.exportNamedStyle(style)
+        copy.importNamedStyle(style)
+        for key in source.customPropertyKeys():
+            copy.setCustomProperty(key, source.customProperty(key))
+        copies.append(copy)
+    return copies

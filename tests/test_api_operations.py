@@ -193,7 +193,9 @@ class BasemapApiTest(ApiTestCase):
         from geol_route_mapper.core import streams as streams_module
 
         self.assertIn("allow_large_streams", OPERATIONS["generate_basemap"]["args"])
-        self.assertTrue(any("too_many_cells" in e for e in OPERATIONS["generate_basemap"]["errors"]))
+        self.assertTrue(
+            any("too_many_cells" in e and "memory_gb_max" in e for e in OPERATIONS["generate_basemap"]["errors"])
+        )
         with no_dialogs(), patch.object(streams_module, "MAX_STREAM_CELLS", 100):
             refused = self.assert_failed(
                 self.api.generate_basemap(
@@ -203,6 +205,9 @@ class BasemapApiTest(ApiTestCase):
             )
             self.assertEqual((refused["cells"], refused["limit"]), (400, 100))  # TestDEM is 20 x 20
             self.assertIn("GB", refused["message"])
+            # memory_gb stays the usual figure; memory_gb_max is the many-pits worst case.
+            self.assertEqual(refused["memory_gb"], round(streams_module.estimated_memory_gb(400), 1))
+            self.assertEqual(refused["memory_gb_max"], round(streams_module.estimated_memory_gb_max(400), 1))
             self.assertIn("allow_large_streams", refused["next_action"])
             self.assertIsNone(self.project.layerTreeRoot().findGroup("Basemap"))
             self.assert_ok(

@@ -4,11 +4,14 @@
 The style is pale grey, for a black-and-white print that is written on by hand.
 """
 
+import atexit
 import gc
 import os
 import shutil
+import sys
 import tempfile
 import time
+import types
 import uuid
 from dataclasses import dataclass, replace
 
@@ -31,7 +34,7 @@ from qgis.PyQt.QtGui import QColor
 
 from .fonts import map_font
 from .dem import check_dem, fill_nodata, mosaic_dems, with_exact_range
-from .persistence import outputs_dir, persist_layers
+from .persistence import outputs_dir, persist_layers, safe_stem, scratch_copies
 from .roads import fetch_osm_roads, set_credit
 from .streams import (
     STREAM_MIN_SLOPE,
@@ -45,7 +48,7 @@ from .trials import default_trials_dir
 from . import layer_select, trial_groups
 from .utils import crs_text, ensure_projected_dem, log_info
 
-BASEMAP_GROUP_NAME = "Basemap"
+BASEMAP_GROUP_NAME = trial_groups.BASEMAP_NAME
 # Replaced on regeneration: the earlier two-group layout and its Japanese names.
 LEGACY_BASEMAP_GROUP_NAMES = (
     "Basemap_Contours_Only",
@@ -371,32 +374,50 @@ def generate_streams(
     return layer
 
 
-def create_basemap_groups(contour_layers, road_layer=None, project=None, stream_layer=None):
-    """Register the layers in one 'Basemap' group at the top of the layer tree.
+def basemap_group_name(label=None):
+    """``Basemap_<label>`` for a survey area, or ``Basemap`` without one."""
+    label = (label or "").strip()
+    return trial_groups.BASEMAP_PREFIX + label if label else BASEMAP_GROUP_NAME
+
+
+def create_basemap_groups(contour_layers, road_layer=None, project=None, stream_layer=None, name=None):
+    """Register the layers in one basemap group of the layer tree.
 
     Top to bottom: roads, streams, index, main and auxiliary contours; the auxiliary ones
-    start switched off (print layouts add them). A previous basemap (including the older
-    two-group layout) is replaced, and its layers are removed from the project so
-    that none stay behind unseen. The group goes below trials and imported
-    data, above any background map such as GSI tiles.
+    start switched off (print layouts add them). Without ``name`` the group is
+    'Basemap': a previous one (including the older two-group layout) is replaced,
+    and its layers are removed from the project so that none stay behind unseen.
+    The group goes below trials and imported data, above any background map such
+    as GSI tiles. A ``name`` such as 'Basemap_<area>' replaces only the group of
+    that name, in its place, and leaves the other basemaps alone.
 
     Returns:
         QgsLayerTreeGroup: The created group.
     """
     proj = project or QgsProject.instance()
     root = proj.layerTreeRoot()
-    group_shown, layer_shown = None, {}
-    for name in (BASEMAP_GROUP_NAME,) + LEGACY_BASEMAP_GROUP_NAMES:
-        existing = root.findGroup(name)
+    group_shown, layer_shown, place = None, {}, None
+    if name and name != BASEMAP_GROUP_NAME:
+        replaced = (name,)
+    else:
+        name, replaced = BASEMAP_GROUP_NAME, (BASEMAP_GROUP_NAME,) + LEGACY_BASEMAP_GROUP_NAMES
+    for old_name in replaced:
+        existing = root.findGroup(old_name)
         if existing is not None:
             if group_shown is None:  # the person's choice survives a new run
                 group_shown = existing.itemVisibilityChecked()
             for node in existing.findLayers():
                 layer_shown.setdefault(node.name(), node.itemVisibilityChecked())
             proj.removeMapLayers([node.layerId() for node in existing.findLayers()])
-            root.removeChildNode(existing)
+            parent = existing.parent()
+            if name != BASEMAP_GROUP_NAME:  # an area's basemap keeps its place
+                place = (parent, parent.children().index(existing))
+            (parent if place is not None else root).removeChildNode(existing)
 
-    group = trial_groups.add_basemap_group(root)
+    if place is not None:
+        group = place[0].insertGroup(place[1], name)
+    else:
+        group = trial_groups.add_basemap_group(root, name)
     if road_layer is not None:
         set_credit(road_layer)
     for layer in (road_layer, stream_layer, *contour_layers):
@@ -448,6 +469,7 @@ class BasemapOptions:
     stream_threshold: float = STREAM_THRESHOLD_HA  # catchment area (ha)
     stream_min_slope: float = STREAM_MIN_SLOPE  # degrees
     stream_allow_large: bool = False  # streams over ``streams.MAX_STREAM_CELLS`` cells
+    group_label: str = ""  # a survey area as listed ("name" or "name（共有）"): ``Basemap_<label>``
 
 
 @dataclass
@@ -457,9 +479,95 @@ class BasemapResult:
     streams_missing: bool = False  # streams were asked for but none was found
     streams_skipped: int = 0  # cells of a range too large for streams, when the person left them out
     stream_limit: int = 0  # the cell limit at that time
+    group_name: str = BASEMAP_GROUP_NAME
 
 
 SCRATCH_PREFIXES = ("geol_contours_", "geol_streams_", "geol_roads_")
+# Rasters of a scratch basemap. An empty folder goes at once; one with files (the DEM
+# layers read them) is kept here and removed when the project is cleared.
+SCRATCH_RASTER_PREFIX = "geol_scratch_"
+# QGIS deletes the plugin's modules when the plugin is switched off and imports them
+# again when it is switched on, so the kept folders and the one connection that removes
+# them live in a module of their own, which QGIS does not unload (it has no file).
+_CLEANUP_STATE = "_{}_scratch_cleanup".format(__name__.split(".")[0])
+
+
+def _cleanup_state():
+    state = sys.modules.get(_CLEANUP_STATE)
+    if state is None:
+        state = types.ModuleType(_CLEANUP_STATE, "Kept scratch raster folders and the slot that removes them.")
+        state.folders, state.slot, state.signal = set(), None, None
+        sys.modules[_CLEANUP_STATE] = state
+    return state
+
+
+_scratch_rasters = _cleanup_state().folders
+
+
+def _is_scratch_raster_folder(folder):
+    """True only for a ``geol_scratch_`` folder right in the temporary folder: one this plugin made."""
+    real = os.path.realpath(folder)
+    temp = os.path.realpath(tempfile.gettempdir())
+    return (
+        os.path.normcase(os.path.dirname(real)) == os.path.normcase(temp)
+        and os.path.basename(real).startswith(SCRATCH_RASTER_PREFIX)
+        and os.path.isdir(real)
+    )
+
+
+def _settle_scratch_folder(folder):
+    """Remove a scratch raster folder at once when it is empty, else keep it for ``remove_scratch_rasters``."""
+    if not _is_scratch_raster_folder(folder):
+        return
+    if os.listdir(folder):
+        _scratch_rasters.add(os.path.realpath(folder))
+    else:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def remove_scratch_rasters():
+    """Remove the kept scratch raster folders; call it once no layer reads them (the project is cleared).
+
+    A folder still locked stays in the list and is tried again next time.
+    """
+    if not _scratch_rasters:
+        return
+    gc.collect()
+    for folder in sorted(_scratch_rasters):
+        if _is_scratch_raster_folder(folder):
+            shutil.rmtree(folder, ignore_errors=True)
+        if not _is_scratch_raster_folder(folder):
+            _scratch_rasters.discard(folder)
+
+
+def connect_scratch_cleanup():
+    """Run ``remove_scratch_rasters`` whenever the project is cleared, also after the plugin is off.
+
+    Connected to the project itself, not to the dock: the dock lets go of the project when
+    the plugin is unloaded, and the slot touches nothing of it. Called on every load; there
+    is only ever one connection, that of the module loaded last.
+    """
+    state = _cleanup_state()
+    if state.slot is remove_scratch_rasters:
+        return
+    _stop_scratch_cleanup()
+    signal = QgsProject.instance().cleared
+    signal.connect(remove_scratch_rasters)
+    state.slot, state.signal = remove_scratch_rasters, signal
+
+
+def _stop_scratch_cleanup():
+    """Disconnect the cleanup. Also when Python stops: no Python slot is left on the project."""
+    state = _cleanup_state()
+    if state.slot is not None:
+        try:
+            state.signal.disconnect(state.slot)
+        except (TypeError, RuntimeError):  # already gone
+            pass
+    state.slot = state.signal = None
+
+
+atexit.register(_stop_scratch_cleanup)
 
 
 def _scratch_folders(layers):
@@ -490,10 +598,12 @@ def generate_basemap(proj_dem, options, folder, iface=None, road_picker=None):
 
     ``proj_dem`` should already be cut to the target range: contours of a large
     DEM are what takes the time. ``road_picker`` returns a local road file path
-    ("" when the user cancels, which only skips the roads).
+    ("" when the user cancels, which only skips the roads). ``folder`` None makes
+    the layers as scratch (memory) layers, written to no file.
     """
     clock = StepClock()
-    os.makedirs(folder, exist_ok=True)
+    if folder is not None:
+        os.makedirs(folder, exist_ok=True)
     contours = generate_contours(
         proj_dem,
         interval=options.contour_interval,
@@ -526,19 +636,26 @@ def generate_basemap(proj_dem, options, folder, iface=None, road_picker=None):
     clock.lap("道路")
     made = [*contours, streams, roads]
     scratch = _scratch_folders(made)
-    saved = {layer.name(): layer for layer in persist_layers(made, folder, "basemap")}
+    label = (options.group_label or "").strip()
+    stem = safe_stem(f"basemap_{label}") if label else "basemap"
+    kept = scratch_copies(made) if folder is None else persist_layers(made, folder, stem)
+    saved = {layer.name(): layer for layer in kept}
+    kept = None
     contours = [saved[layer.name()] for layer in contours]
     roads = None if roads is None else saved.get(roads.name())
     streams = None if streams is None else saved.get(streams.name())
     made = None  # let go of the scratch files before their folders are removed
     _remove_folders(scratch)
-    create_basemap_groups(contours, road_layer=roads, stream_layer=streams)
+    group = create_basemap_groups(
+        contours, road_layer=roads, stream_layer=streams, name=basemap_group_name(options.group_label)
+    )
     clock.lap("保存と表示")
     log_info(f"Basemap timing: {clock.text()}")
     return BasemapResult(
         roads_missing=options.fetch_roads and roads is None,
         timing=clock.text(),
         streams_missing=options.streams and streams is None,
+        group_name=group.name(),
     )
 
 
@@ -624,6 +741,7 @@ def build_basemap(
     iface=None,
     folder=None,
     extra_dems=None,
+    scratch=False,
     confirm_large_streams=None,
 ):
     """The whole basemap run, shared by the panel and the Python API.
@@ -635,6 +753,9 @@ def build_basemap(
     a file is asked for, and ``confirm_large_streams(cells)`` (True: make them,
     False: leave out only the streams) the only way to go on with streams over
     ``streams.MAX_STREAM_CELLS`` cells.
+    ``scratch`` makes the vector layers as memory layers; the rasters (filled and
+    joined DEMs) then go to a new temporary folder instead of ``folder``, removed at
+    once when nothing was written to it, else by ``remove_scratch_rasters``.
 
     Returns:
         BasemapRun. When ``confirm_large_streams`` says no, the basemap is made
@@ -646,36 +767,43 @@ def build_basemap(
             or ``options.stream_allow_large``.
     """
     check_dem(dem)
-    folder = folder or outputs_dir(default_trials_dir())
-    os.makedirs(folder, exist_ok=True)
-    source, filled = dem, None  # ``source`` stays the layer the person chose
-    if fill_distance:
-        used = fill_nodata(dem, fill_distance, output_dir=folder, iface=iface)
-        if used is not dem:
-            filled = dem = used
-    proj_dem = ensure_projected_dem(dem, iface=iface)
-    mosaic = join_dems(proj_dem, extra_dems, folder, extent)
-    if mosaic is not None:
-        proj_dem = mosaic
-    if extent is not None:
-        proj_dem = clip_layer(proj_dem, extent)
-    skipped = None
-    if options.streams and not options.stream_allow_large:
-        # Before the contours, so that no basemap layer is made when the run stops here.
-        cells = proj_dem.width() * proj_dem.height()
-        try:
-            check_stream_size(cells)
-        except StreamSizeError as exc:
-            if confirm_large_streams is None:
-                raise
-            if confirm_large_streams(cells):
-                options = replace(options, stream_allow_large=True)
-            else:
-                options = replace(options, streams=False)
-                skipped = exc
-    result = generate_basemap(proj_dem, options, folder, iface, road_picker)
-    if skipped is not None:
-        result.streams_skipped, result.stream_limit = skipped.cells, skipped.limit
+    if scratch:
+        folder = tempfile.mkdtemp(prefix=SCRATCH_RASTER_PREFIX)
+    else:
+        folder = folder or outputs_dir(default_trials_dir())
+        os.makedirs(folder, exist_ok=True)
+    try:
+        source, filled = dem, None  # ``source`` stays the layer the person chose
+        if fill_distance:
+            used = fill_nodata(dem, fill_distance, output_dir=folder, iface=iface)
+            if used is not dem:
+                filled = dem = used
+        proj_dem = ensure_projected_dem(dem, iface=iface)
+        mosaic = join_dems(proj_dem, extra_dems, folder, extent)
+        if mosaic is not None:
+            proj_dem = mosaic
+        if extent is not None:
+            proj_dem = clip_layer(proj_dem, extent)
+        skipped = None
+        if options.streams and not options.stream_allow_large:
+            # Before the contours, so that no basemap layer is made when the run stops here.
+            cells = proj_dem.width() * proj_dem.height()
+            try:
+                check_stream_size(cells)
+            except StreamSizeError as exc:
+                if confirm_large_streams is None:
+                    raise
+                if confirm_large_streams(cells):
+                    options = replace(options, stream_allow_large=True)
+                else:
+                    options = replace(options, streams=False)
+                    skipped = exc
+        result = generate_basemap(proj_dem, options, None if scratch else folder, iface, road_picker)
+        if skipped is not None:
+            result.streams_skipped, result.stream_limit = skipped.cells, skipped.limit
+    finally:
+        if scratch:  # done or failed: an empty folder goes now, one with files when the project is cleared
+            _settle_scratch_folder(folder)
     remember_basemap_extent(proj_dem)
     return BasemapRun(
         result=result, dem=source, filled_dem=filled, proj_dem=proj_dem, mosaic_dem=mosaic

@@ -19,6 +19,7 @@ import test_asset_features  # noqa: E402,F401  (starts QGIS, sets sys.path)
 import numpy as np  # noqa: E402
 from osgeo import gdal, osr  # noqa: E402
 from qgis.core import QgsProject, QgsRasterLayer, QgsVectorLayer  # noqa: E402
+from qgis.gui import QgsMapCanvas  # noqa: E402
 from qgis.PyQt.QtWidgets import QApplication  # noqa: E402
 
 from geol_route_mapper.plugin_main import GeolRouteMapperPlugin  # noqa: E402
@@ -132,6 +133,31 @@ class TestUnloadLetsGoOfTheProject(unittest.TestCase):
             QgsProject.instance().clear()
 
         self.assertEqual(calls, dict.fromkeys(DEM_SLOTS, 0))
+
+    def test_after_unload_the_map_canvas_does_not_reach_the_dock(self):
+        # The map canvas outlives the plugin. Moving the map after unload must not run
+        # the dock's slots, but it still must while the plugin is loaded.
+        calls = {"_update_print_count": 0}
+        dock = []
+        stub = _counting_stub(calls, "_update_print_count", dock)
+        with patch.object(GeolRouteMapperDockWidget, "_update_print_count", stub):
+            canvas = QgsMapCanvas()
+            self.addCleanup(canvas.deleteLater)
+            iface = MagicMock()
+            iface.mapCanvas.return_value = canvas
+            plugin = GeolRouteMapperPlugin(iface)
+            plugin.dock_widget = GeolRouteMapperDockWidget(iface)
+            dock.append(plugin.dock_widget)
+
+            calls["_update_print_count"] = 0
+            canvas.extentsChanged.emit()
+            self.assertEqual(calls["_update_print_count"], 1)
+
+            plugin.unload()
+            calls["_update_print_count"] = 0
+            canvas.extentsChanged.emit()
+
+        self.assertEqual(calls["_update_print_count"], 0)
 
     def test_unload_runs_to_the_end(self):
         plugin = self._loaded_plugin()

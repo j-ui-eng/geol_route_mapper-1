@@ -3,6 +3,7 @@
 
 import os
 from qgis.PyQt.QtWidgets import (
+    QCheckBox,
     QDockWidget,
     QFormLayout,
     QHBoxLayout,
@@ -20,6 +21,8 @@ from qgis.core import (
     QgsRasterLayer,
 )
 from qgis.gui import QgsMapLayerComboBox
+from ..core.basemap_generator import connect_scratch_cleanup
+from .area_library import AreaLibraryMixin
 from .extra_tools import ExtraToolsMixin
 from .field_inputs import FieldInputMixin
 from .tab_basemap import BasemapTabMixin
@@ -56,6 +59,7 @@ from .theme import apply_theme, mark_status
 
 
 class GeolRouteMapperDockWidget(
+    AreaLibraryMixin,
     BasemapTabMixin,
     CompositionMixin,
     DataImportMixin,
@@ -102,8 +106,12 @@ class GeolRouteMapperDockWidget(
         signal.connect(slot)
         self._project_connections.append((signal, slot))
 
+    def _listen_to_canvas(self, signal, slot):
+        """Connect ``slot`` to a signal of the map canvas, which outlives the plugin too; undone by ``disconnect_project``."""
+        self._listen_to_project(signal, slot)
+
     def disconnect_project(self):
-        """Stop listening to the project (called by the plugin's ``unload``).
+        """Stop listening to the project and the map canvas (called by the plugin's ``unload``).
 
         When QGIS quits it unloads the plugin and only then destroys the project. The dock
         is still alive at that point (``deleteLater`` needs the event loop, which has
@@ -135,6 +143,9 @@ class GeolRouteMapperDockWidget(
         self._listen_to_project(project.layersAdded, self._on_layer_tree_changed)
         self._listen_to_project(project.layersRemoved, self._on_layer_tree_changed)
         self._listen_to_project(project.cleared, self._on_layer_tree_changed)
+        # When the project is cleared no layer reads the scratch rasters any more. Not a slot
+        # of the dock, so that the folders still go after the plugin is switched off.
+        connect_scratch_cleanup()
 
     def hideEvent(self, event):
         """Stop drawing a range when the panel is closed (not when QGIS is minimised)."""
@@ -162,7 +173,16 @@ class GeolRouteMapperDockWidget(
         self._listen_to_project(QgsProject.instance().layersAdded, self._exclude_non_dems)
         self._listen_to_project(QgsProject.instance().layersAdded, self._exclude_own_points)
         dem_form = QFormLayout()
+        dem_form.addRow("調査範囲:", self._build_area_row(container))
         dem_form.addRow("入力DEM:", self.dem_combo)
+        # Off: results are saved to files as before. On: memory layers, written to no file.
+        self.scratch_output = QCheckBox("一時スクラッチレイヤで作る", container)
+        self.scratch_output.setToolTip(
+            "ベースマップ・地層モデルのレイヤを、ファイルに保存しない一時レイヤで作ります。"
+            "試行・作図の記録（JSON）も保存しません。QGIS を閉じると消えます。"
+            "DEM などのラスタは一時フォルダに置きます。"
+        )
+        dem_form.addRow(self.scratch_output)
         layout.addLayout(dem_form)
         self.bm_dem_combo = self.st_dem_combo = self.ex_mb_dem_combo = self.dem_combo
         self.tabs = QTabWidget(container)
@@ -198,6 +218,7 @@ class GeolRouteMapperDockWidget(
         export_scroll.setWidgetResizable(True)
         export_scroll.setWidget(self._build_export_tab())
         self.tabs.addTab(export_scroll, "3. 出力")
+        self._add_area_buttons()
         self.tabs.currentChanged.connect(self._on_tab_changed)
 
         layout.addWidget(self.tabs)

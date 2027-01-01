@@ -45,6 +45,6 @@ print(result["ok"], result.get("imported"), result.get("skipped"))
 
 - **Declination**: west positive. Pass 0 (or leave the panel at 0) when the clinometer is already corrected. Grid convergence is corrected automatically.
 - **Print extent**: without `extent` the whole DEM is used. A large sheet count needs `allow_large=True`; ask the user first.
-- **Streams**: worked out inside the range only, so they stop at its edge. Over 20,000,000 cells (about 2 GB of memory) the call fails with `too_many_cells`; narrow `extent`, or ask the user before `allow_large_streams=True`.
+- **Streams**: worked out inside the range only, so they stop at its edge. Over 20,000,000 cells (about 2-3 GB of memory) the call fails with `too_many_cells`, which returns `cells`, `limit`, `memory_gb` (usual DEM, 100 bytes per cell) and `memory_gb_max` (a DEM with many pits, 130 bytes per cell); narrow `extent`, or ask the user before `allow_large_streams=True`.
 - **Paths**: give absolute paths. Each call runs inside QGIS, not in your shell's directory.
 - **Trials**: each model run adds a `Trial_NN_` group. `list_trials()` before `select_trial` or `reload_trial`.
