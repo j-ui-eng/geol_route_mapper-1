@@ -28,7 +28,17 @@ from qgis.PyQt.QtWidgets import (
 )
 
 from ..core import map_layers
-from ..core.areas import area_layer, areas_from_layer, list_areas, remove_area, save_area, take_notices
+from ..core.areas import (
+    MAX_NAME_LENGTH,
+    SHARED_SUFFIX,
+    area_layer,
+    areas_from_layer,
+    list_areas,
+    name_error,
+    remove_area,
+    save_area,
+    take_notices,
+)
 from ..core.persistence import layer_names_in, outputs_dir, safe_stem, write_layers
 from ..core.trials import default_trials_dir
 from ..core.utils import LOG_TAG, notify_user
@@ -45,7 +55,23 @@ CONFLICT_CHOICES = ("名前を変えて取り込む", "上書きする", "取り
 
 
 def area_label(name, shared):
-    return f"{name}（共有）" if shared else name
+    return f"{name}{SHARED_SUFFIX}" if shared else name
+
+
+def _shortened(name):
+    """``name`` cut for a message, so that a very long one does not fill the panel."""
+    return name if len(name) <= 20 else f"{name[:20]}…"
+
+
+def _numbered_name(name, taken):
+    """The first ``name_2``, ``name_3``... not in ``taken``, within the length limit."""
+    number = 2
+    while True:
+        suffix = f"_{number}"
+        candidate = name[: MAX_NAME_LENGTH - len(suffix)] + suffix
+        if candidate not in taken:
+            return candidate
+        number += 1
 
 
 def _same_crs(authid, other):
@@ -176,6 +202,7 @@ class AreaLibraryMixin:
 
     def _show_area_outline(self, zoom=False):
         """Outline the chosen area on the map (none for 「指定なし」); ``zoom`` shows all of it."""
+        self._shown_area = self.area_combo.currentText()
         area = self._survey_area()
         if area is None:
             map_layers.sync_range(AREA_FRAME_KEY, "", None, None)
@@ -213,6 +240,9 @@ class AreaLibraryMixin:
 
     def _apply_area(self, *_):
         area = self._survey_area()
+        # The chosen area is saved with the project: ask to save it when it changes.
+        if self.area_combo.currentText() != self._shown_area and not self._restoring:
+            QgsProject.instance().setDirty(True)
         if area is None:  # 「指定なし」: the ranges stay as they are
             self._show_area_outline()
             return
@@ -290,6 +320,10 @@ class AreaLibraryMixin:
         name = name.strip()
         if not (accepted and name):
             return
+        error = name_error(name)
+        if error:
+            notify_user(self.iface, LOG_TAG, error, level=Qgis.Warning, duration=10)
+            return
         scope, accepted = QInputDialog.getItem(
             self, "調査範囲の登録", "保存先:", SCOPES, 0, False
         )
@@ -330,6 +364,7 @@ class AreaLibraryMixin:
         if answer == QMessageBox.Yes:
             remove_area(data[0], data[1])
             self._reload_areas(select=NO_AREA)
+            QgsProject.instance().setDirty(True)  # the project keeps the chosen area
 
     def _on_export_area(self):
         """Save the chosen area as a polygon GeoPackage and add it to the map."""
@@ -426,6 +461,7 @@ class AreaLibraryMixin:
         """Save every polygon of ``layer`` as an area; returns the labels added.
 
         A name already used asks each time: rename (``_2``...), overwrite or skip.
+        A polygon whose name cannot be used (``name_error``) is skipped, with the reason.
         """
         try:
             found = areas_from_layer(layer)
@@ -439,8 +475,12 @@ class AreaLibraryMixin:
             return []
         shared = scope == SCOPES[1]
         taken = {entry[0] for entry in list_areas() if entry[1] == shared}
-        added = []
+        added, refused = [], []
         for name, extent, authid, wkt in found:
+            error = name_error(name)
+            if error:
+                refused.append(f"「{_shortened(name)}」: {error}")
+                continue
             if name in taken:
                 choice, accepted = QInputDialog.getItem(
                     self,
@@ -453,14 +493,19 @@ class AreaLibraryMixin:
                 if not accepted or choice == CONFLICT_CHOICES[2]:
                     continue
                 if choice == CONFLICT_CHOICES[0]:
-                    base, number = name, 2
-                    while f"{base}_{number}" in taken:
-                        number += 1
-                    name = f"{base}_{number}"
+                    name = _numbered_name(name, taken)
             save_area(name, extent, authid, shared, wkt)
             taken.add(name)
             added.append(area_label(name, shared))
         self._reload_areas()
+        if refused:
+            notify_user(
+                self.iface,
+                LOG_TAG,
+                f"{len(refused)} 件は取り込みませんでした。" + " / ".join(refused),
+                level=Qgis.Warning,
+                duration=15,
+            )
         if not added:
             notify_user(self.iface, LOG_TAG, "取り込んだ調査範囲はありません。", level=Qgis.Info)
             return added

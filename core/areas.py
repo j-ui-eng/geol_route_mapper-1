@@ -25,12 +25,33 @@ from qgis.core import (
 )
 from qgis.PyQt.QtCore import QSettings
 
+from .basemap_generator import LEGACY_BASEMAP_GROUP_NAMES
+from .trial_groups import BASEMAP_PREFIX
 from .utils import LOG_TAG, make_field
 
 SCOPE, KEY = "geol_route_mapper", "areas"
 SETTINGS_KEY = "GeolRouteMapper/areas"
 BROKEN_SUFFIX = "_broken"
+SHARED_SUFFIX = "（共有）"  # the list shows a shared area as its name plus this
+# The name goes into the file name of the area's basemap; longer ones can pass the
+# path length Windows allows.
+MAX_NAME_LENGTH = 64
 _notices = []
+
+
+def name_error(name):
+    """Why ``name`` cannot be given to a new area (a message for the person), or None.
+
+    Only for names being registered: areas already stored are read whatever they are called.
+    """
+    if name.endswith(SHARED_SUFFIX):
+        return f"名前の末尾に「{SHARED_SUFFIX}」は使えません（共有の調査範囲の表示と区別できなくなります）。"
+    if len(name) > MAX_NAME_LENGTH:
+        return f"名前は {MAX_NAME_LENGTH} 文字以内にしてください（{len(name)} 文字です）。"
+    # A basemap run without an area removes these groups of earlier versions.
+    if BASEMAP_PREFIX + name in LEGACY_BASEMAP_GROUP_NAMES:
+        return f"「{name}」は以前のベースマップのグループ名と重なるため、使えません。"
+    return None
 
 
 def take_notices():
@@ -131,7 +152,14 @@ def list_areas():
 
 
 def save_area(name, extent, authid, shared=False, polygon_wkt=None):
-    """Add or replace the area ``name``; ``extent`` is ``(xmin, ymin, xmax, ymax)``."""
+    """Add or replace the area ``name``; ``extent`` is ``(xmin, ymin, xmax, ymax)``.
+
+    Raises:
+        ValueError: If ``name`` cannot be used (``name_error``).
+    """
+    error = name_error(name)
+    if error:
+        raise ValueError(error)
     areas = _read(shared)
     areas[name] = {"extent": [float(v) for v in extent], "crs": authid}
     if polygon_wkt:
