@@ -15,7 +15,7 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
-from contextlib import closing
+from contextlib import closing, suppress
 
 import processing
 from osgeo import gdal
@@ -503,17 +503,21 @@ def fetch_osm_roads(
 
     work_dir = output_dir or tempfile.mkdtemp(prefix="geol_roads_")
     os.makedirs(work_dir, exist_ok=True)
-    bbox, area_km2, effective_timeout, query = _prepare_overpass_request(dem_layer, timeout, iface)
-
     try:
-        road_layer = _fetch_overpass_layer(
-            work_dir, effective_timeout, bbox, area_km2, query
-        )
-    except (OverpassError, ValueError, KeyError) as exc:
-        log_error("Overpass API request failed", exc)
-        road_layer = _fallback_road_layer(
-            dem_layer, work_dir, effective_timeout, gsi_fallback, fallback_file_picker, iface, exc
-        )
+        bbox, area_km2, effective_timeout, query = _prepare_overpass_request(dem_layer, timeout, iface)
+        try:
+            road_layer = _fetch_overpass_layer(
+                work_dir, effective_timeout, bbox, area_km2, query
+            )
+        except (OverpassError, ValueError, KeyError) as exc:
+            log_error("Overpass API request failed", exc)
+            road_layer = _fallback_road_layer(
+                dem_layer, work_dir, effective_timeout, gsi_fallback, fallback_file_picker, iface, exc
+            )
+    finally:
+        if not output_dir:
+            with suppress(OSError):  # goes only when empty: no file for a layer to read
+                os.rmdir(work_dir)
 
     if road_layer is None:
         return None

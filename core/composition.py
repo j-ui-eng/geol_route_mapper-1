@@ -10,7 +10,6 @@ what was done (trial files, ``trial_NN.json``, stay schema 4).
 """
 
 import datetime
-import gc
 import json
 import os
 import re
@@ -24,6 +23,7 @@ from qgis.core import QgsProject
 from . import geol_polygons, stratigraphy, surface_cutting, trial_groups
 from .attitude_field import check_integration, check_smoothness, side_check
 from .azimuth import corrected_params
+from .basemap_generator import release_temp_folder
 from .boundary_rows import DIP, KIND, KIND_ATTITUDE, KIND_BOUNDARY, LABEL, STRIKE, TABLE_ROW, X, Y, Z, has_attitude, normalise_rows
 from .models import get_model
 from .outcrop_points import create_attitude_layer
@@ -571,8 +571,7 @@ def _draw(dem_layer, strat, rows, corrected, crs, options, composed, raster, gro
     finally:  # done, failed or cancelled: the layers on work_dir hold their files open, so let them go first
         per_contact.clear()
         layers = marks = fills = fill_list = made = None
-        gc.collect()
-        shutil.rmtree(work_dir, ignore_errors=True)
+        release_temp_folder(work_dir)
 
 
 def _register(group_name, layers, count):
