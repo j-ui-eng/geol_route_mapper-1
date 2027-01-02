@@ -171,7 +171,7 @@ def area_layer(name, extent, authid, polygon_wkt=None):
     """A memory polygon layer holding the area ``name`` in one feature with a "name" column.
 
     The polygon is used when there is one, else the rectangle ``extent``.
-    An outline that crosses itself is repaired.
+    An outline that crosses itself or has a whisker is repaired as on import.
 
     Raises:
         RuntimeError: If no usable shape is left.
@@ -180,7 +180,7 @@ def area_layer(name, extent, authid, polygon_wkt=None):
     if geometry is None or geometry.isNull() or geometry.isEmpty():
         geometry = QgsGeometry.fromRect(QgsRectangle(*extent))
     if not geometry.isGeosValid():
-        geometry = geometry.makeValid().convertToType(QgsWkbTypes.PolygonGeometry, True)
+        geometry = _repaired(geometry)
     if geometry is None or geometry.isNull() or geometry.isEmpty():
         raise RuntimeError(f"調査範囲「{name}」の形が正しくありません。")
     geometry.convertToMultiType()

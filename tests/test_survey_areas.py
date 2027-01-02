@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_coordinates_and_trials as coords  # noqa: E402  (starts QGIS)
 
-from qgis.core import QgsGeometry, QgsProject, QgsRectangle  # noqa: E402
+from qgis.core import QgsGeometry, QgsProject, QgsRectangle, QgsWkbTypes  # noqa: E402
 from qgis.PyQt import sip  # noqa: E402
 from qgis.PyQt.QtCore import QSettings  # noqa: E402
 
@@ -454,6 +454,20 @@ class TestAreaExport(_AreaCase):
     def test_a_polygon_area_keeps_its_shape(self):
         layer = areas.area_layer("camp", (0, 0, 10, 10), "EPSG:6676", TRIANGLE)
         self.assertAlmostEqual(next(layer.getFeatures()).geometry().area(), 320000.0)
+
+    def test_a_whisker_on_a_saved_outline_is_cut_off(self):
+        # makeValid gives a polygon and a line here; the polygon must stay.
+        spiked = (
+            "Polygon((-43900 27600, -43300 27600, -43300 28000, -43100 28000,"
+            " -43300 28000, -43300 28400, -43900 28400, -43900 27600))"
+        )
+        made = QgsGeometry.fromWkt(spiked).makeValid()
+        self.assertEqual(QgsWkbTypes.flatType(made.wkbType()), QgsWkbTypes.GeometryCollection)
+        layer = areas.area_layer("spur", (0, 0, 10, 10), "EPSG:6676", spiked)
+        geometry = next(layer.getFeatures()).geometry()
+        self.assertTrue(geometry.isGeosValid())
+        self.assertAlmostEqual(geometry.area(), 480000.0)
+        self.assertEqual(geometry.boundingBox(), QgsRectangle(-43900, 27600, -43300, 28400))
 
     def test_the_chosen_area_is_saved_and_added_to_the_map(self):
         from geol_route_mapper.ui import area_library
