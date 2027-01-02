@@ -201,8 +201,20 @@ def area_layer(name, extent, authid, polygon_wkt=None):
 
 
 def _repaired(geometry):
-    """``geometry`` made valid and kept to its polygons, or None when no area is left."""
-    fixed = geometry.makeValid().convertToType(QgsWkbTypes.PolygonGeometry, True)
+    """``geometry`` made valid and kept to its polygons, or None when no area is left.
+
+    When a line is left over (a whisker on the outline, parts that overlap...),
+    ``makeValid`` gives a GeometryCollection: its polygons are kept and joined.
+    """
+    fixed = geometry.makeValid()
+    if QgsWkbTypes.flatType(fixed.wkbType()) == QgsWkbTypes.GeometryCollection:
+        polygons = [
+            part for part in fixed.asGeometryCollection()
+            if part.type() == QgsWkbTypes.PolygonGeometry
+        ]
+        fixed = QgsGeometry.unaryUnion(polygons) if polygons else None
+    else:
+        fixed = fixed.convertToType(QgsWkbTypes.PolygonGeometry, True)
     if fixed is None or fixed.isNull() or fixed.isEmpty() or not fixed.isGeosValid():
         return None
     return fixed
